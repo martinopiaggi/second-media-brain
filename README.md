@@ -2,7 +2,7 @@
 
 Native Abacus, built with GPUI. This repository is private because the port is unfinished and GPUI's API is still moving. The library format and the migration tool stay in the [abacus](https://github.com/martinopiaggi/abacus) checkout, on `gpui-port`. This crate reads that checkout beside it (`../abacus`).
 
-What this build does: open the library and scroll a grid of thumbnails. Decoding happens off the UI thread, down to the size of a tile, and only a few new images are handed to the GPU each frame. The web app is unchanged.
+What this build does: open the library, scroll a grid of thumbnails, and open an item. Space or a double-click opens it. The thumbnail is shown at once, then the original is decoded off the UI thread to fit the window. The wheel zooms, the left button pans, and the arrow keys move between items. Enter opens a video, or anything this build cannot decode, in the system player. The web app is unchanged.
 
 ```
 cargo run -p abacus-desktop -- "C:\path\to\library"

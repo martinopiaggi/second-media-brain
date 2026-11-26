@@ -5,11 +5,15 @@ use std::{
     time::Instant,
 };
 
-use abacus_desktop::{Catalog, downscale_bgra};
+use abacus_desktop::{
+    Catalog, FIT, Size, Transform, clamp_pan, clamp_scale, downscale_bgra, fitted_box, format_zoom,
+    is_at_fit, pixel_ratio, place, zoom_at_point,
+};
 use anyhow::{Context as _, bail};
 use gpui::{
-    App, Bounds, Context, ObjectFit, RenderImage, SharedString, Window, WindowBounds,
-    WindowOptions, div, img, prelude::*, px, rgb, size, uniform_list,
+    App, Bounds, Context, FocusHandle, KeyDownEvent, MouseButton, MouseMoveEvent, ObjectFit,
+    RenderImage, ScrollDelta, SharedString, Window, WindowBounds, WindowOptions, div, img,
+    prelude::*, px, rgb, size, uniform_list,
 };
 use gpui_platform::application;
 use smallvec::smallvec;
@@ -61,7 +65,12 @@ fn run() -> anyhow::Result<()> {
                 }),
                 ..Default::default()
             },
-            |_, cx| cx.new(|_| Gallery::new(catalog, library)),
+            |window, cx| {
+                let view = cx.new(|cx| Gallery::new(catalog, library, cx));
+                let focus = view.read(cx).focus.clone();
+                focus.focus(window, cx);
+                view
+            },
         )
         .expect("open window");
         cx.activate(true);
@@ -116,6 +125,7 @@ impl Args {
 struct Gallery {
     catalog: Catalog,
     library: PathBuf,
+    focus: FocusHandle,
     columns: usize,
     decode_edge: u32,
     visible: std::ops::Range<usize>,
@@ -127,10 +137,19 @@ struct Gallery {
     queued_set: HashSet<String>,
     failed: HashSet<String>,
     paths: HashMap<String, PathBuf>,
+    viewer: Option<usize>,
+    transform: Transform,
+    drag: Option<(f32, f32)>,
+    dragged: bool,
+    viewer_image: Option<Arc<RenderImage>>,
+    viewer_for: Option<String>,
+    viewer_edge: u32,
+    viewer_gen: u64,
+    stale: Vec<Arc<RenderImage>>,
 }
 
 impl Gallery {
-    fn new(catalog: Catalog, library: PathBuf) -> Self {
+    fn new(catalog: Catalog, library: PathBuf, cx: &mut Context<Self>) -> Self {
         let paths = catalog
             .tiles
             .iter()
@@ -139,6 +158,7 @@ impl Gallery {
         Self {
             catalog,
             library,
+            focus: cx.focus_handle(),
             columns: 1,
             decode_edge: 168,
             visible: 0..0,
@@ -150,6 +170,15 @@ impl Gallery {
             queued_set: HashSet::new(),
             failed: HashSet::new(),
             paths,
+            viewer: None,
+            transform: FIT,
+            drag: None,
+            dragged: false,
+            viewer_image: None,
+            viewer_for: None,
+            viewer_edge: 0,
+            viewer_gen: 0,
+            stale: Vec::new(),
         }
     }
 
@@ -264,6 +293,323 @@ impl Gallery {
         }
     }
 
+    fn open_viewer(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.catalog.tiles.len() {
+            return;
+        }
+        self.selected = Some(index);
+        self.viewer = Some(index);
+        self.transform = FIT;
+        self.drag = None;
+        self.viewer_gen += 1;
+        if let Some(image) = self.viewer_image.take() {
+            self.stale.push(image);
+        }
+        self.viewer_for = None;
+        self.viewer_edge = 0;
+        self.request_viewer(window, cx);
+        self.focus.focus(window, cx);
+        cx.notify();
+    }
+
+    fn close_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.viewer = None;
+        if let Some(image) = self.viewer_image.take() {
+            let _ = window.drop_image(image);
+        }
+        self.viewer_for = None;
+        cx.notify();
+    }
+
+    fn step_viewer(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.viewer else { return };
+        let next = index as isize + delta;
+        if next < 0 || next as usize >= self.catalog.tiles.len() {
+            return;
+        }
+        self.open_viewer(next as usize, window, cx);
+    }
+
+    fn request_viewer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.viewer else { return };
+        let tile = &self.catalog.tiles[index];
+        if !showable(tile) {
+            return;
+        }
+        let Some(path) = tile.file.clone() else {
+            return;
+        };
+        let edge = viewer_edge(window, tile);
+        if self.viewer_for.as_deref() == Some(&tile.id) && self.viewer_edge >= edge {
+            return;
+        }
+        let id = tile.id.clone();
+        let generation = self.viewer_gen;
+        let task = cx
+            .background_executor()
+            .spawn(async move { decode_file(&path, edge) });
+        cx.spawn(async move |this, cx| {
+            let result = task.await;
+            this.update(cx, |this, cx| match result {
+                Ok(image) if this.viewer_gen == generation => {
+                    if let Some(old) = this.viewer_image.replace(image) {
+                        this.stale.push(old);
+                    }
+                    this.viewer_for = Some(id);
+                    this.viewer_edge = edge;
+                    cx.notify();
+                }
+                Ok(image) => this.stale.push(image),
+                Err(_) => {}
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let mods = &event.keystroke.modifiers;
+        if mods.control || mods.alt || mods.platform {
+            return;
+        }
+        match event.keystroke.key.as_str() {
+            "escape" => self.close_viewer(window, cx),
+            "space" => match self.viewer {
+                Some(_) => self.close_viewer(window, cx),
+                None => self.open_viewer(self.selected.unwrap_or(0), window, cx),
+            },
+            "right" | "down" => self.step_viewer(1, window, cx),
+            "left" | "up" => self.step_viewer(-1, window, cx),
+            "enter" => {
+                if let Some(path) = self.current_file() {
+                    open_with_system(&path);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn current_file(&self) -> Option<PathBuf> {
+        let index = self.viewer.or(self.selected)?;
+        self.catalog.tiles.get(index)?.file.clone()
+    }
+
+    fn zoom_wheel(
+        &mut self,
+        delta_y: f32,
+        cursor: (f32, f32),
+        bounds: Size,
+        natural: Size,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(fitted) = fitted_box(bounds, natural) else {
+            return;
+        };
+        let actual = natural.w / fitted.w;
+        let factor = if delta_y > 0. { 1.1 } else { 1. / 1.1 };
+        let scale = clamp_scale(self.transform.scale * factor, actual);
+        self.transform = zoom_at_point(self.transform, cursor, scale);
+        let pan = clamp_pan((self.transform.x, self.transform.y), scale, fitted, bounds);
+        self.transform.x = pan.0;
+        self.transform.y = pan.1;
+        cx.notify();
+    }
+
+    fn toggle_zoom(&mut self, bounds: Size, natural: Size, cx: &mut Context<Self>) {
+        let Some(fitted) = fitted_box(bounds, natural) else {
+            return;
+        };
+        if is_at_fit(self.transform) {
+            let actual = natural.w / fitted.w;
+            self.transform = Transform {
+                scale: clamp_scale(actual, actual),
+                x: 0.,
+                y: 0.,
+            };
+        } else {
+            self.transform = FIT;
+        }
+        cx.notify();
+    }
+
+    fn drop_stale(&mut self, window: &mut Window) {
+        for image in self.stale.drain(..) {
+            let _ = window.drop_image(image);
+        }
+    }
+
+    fn viewer_layer(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<impl IntoElement + use<>> {
+        let index = self.viewer?;
+        let tile = self.catalog.tiles.get(index)?.clone();
+        let viewport = window.viewport_size();
+        let bounds = Size {
+            w: viewport.width.as_f32(),
+            h: (viewport.height.as_f32() - 44.).max(1.),
+        };
+        let natural = Size {
+            w: tile.width.unwrap_or(1) as f32,
+            h: tile.height.unwrap_or(1) as f32,
+        };
+        let image = self
+            .viewer_image
+            .clone()
+            .or_else(|| self.ready.get(&tile.id).cloned());
+        let placed = place(bounds, natural, self.transform);
+        let label = fitted_box(bounds, natural)
+            .map(|box_| format_zoom(pixel_ratio(self.transform.scale, box_, natural)))
+            .unwrap_or_else(|| tile.kind.clone());
+        let hint = if tile.file.is_none() {
+            "No file".to_string()
+        } else if !showable(&tile) {
+            "Enter opens this file".to_string()
+        } else if self.viewer_image.is_none() {
+            "Loading".to_string()
+        } else {
+            label
+        };
+        let view = cx.entity();
+        let title = format!(
+            "{}   {} / {}   {}",
+            tile.name,
+            index + 1,
+            self.catalog.tiles.len(),
+            hint
+        );
+
+        Some(
+            div()
+                .absolute()
+                .top_0()
+                .left_0()
+                .right_0()
+                .bottom_0()
+                .bg(rgb(0x000000))
+                .flex()
+                .flex_col()
+                .child(
+                    div()
+                        .h(px(44.))
+                        .px(px(PAD))
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .flex_shrink_0()
+                        .text_sm()
+                        .child(title)
+                        .child(
+                            div()
+                                .id("viewer-close")
+                                .px_2()
+                                .py_1()
+                                .rounded(px(6.))
+                                .cursor_pointer()
+                                .hover(|style| style.bg(rgb(0x222222)))
+                                .child("Close")
+                                .on_click({
+                                    let view = view.clone();
+                                    move |_, window, cx| {
+                                        view.update(cx, |this, cx| this.close_viewer(window, cx));
+                                    }
+                                }),
+                        ),
+                )
+                .child(
+                    div()
+                        .id("viewer-stage")
+                        .size_full()
+                        .relative()
+                        .overflow_hidden()
+                        .on_scroll({
+                            let view = view.clone();
+                            move |event, _, cx| {
+                                let delta_y = match event.delta {
+                                    ScrollDelta::Pixels(delta) => delta.y.as_f32(),
+                                    ScrollDelta::Lines(delta) => delta.y * 40.,
+                                };
+                                let position = event.position;
+                                view.update(cx, |this, cx| {
+                                    let cursor = (
+                                        position.x.as_f32() - bounds.w / 2.,
+                                        position.y.as_f32() - 44. - bounds.h / 2.,
+                                    );
+                                    this.zoom_wheel(delta_y, cursor, bounds, natural, cx);
+                                });
+                            }
+                        })
+                        .on_mouse_down(MouseButton::Left, {
+                            let view = view.clone();
+                            move |event, _, cx| {
+                                view.update(cx, |this, cx| {
+                                    if event.click_count >= 2 {
+                                        this.toggle_zoom(bounds, natural, cx);
+                                        return;
+                                    }
+                                    this.drag = Some((
+                                        event.position.x.as_f32(),
+                                        event.position.y.as_f32(),
+                                    ));
+                                    this.dragged = false;
+                                });
+                            }
+                        })
+                        .on_mouse_move({
+                            let view = view.clone();
+                            move |event: &MouseMoveEvent, _, cx| {
+                                let position =
+                                    (event.position.x.as_f32(), event.position.y.as_f32());
+                                view.update(cx, |this, cx| {
+                                    let Some(start) = this.drag else { return };
+                                    let dx = position.0 - start.0;
+                                    let dy = position.1 - start.1;
+                                    if dx.hypot(dy) > 2. {
+                                        this.dragged = true;
+                                    }
+                                    this.drag = Some(position);
+                                    this.transform.x += dx;
+                                    this.transform.y += dy;
+                                    if let Some(fitted) = fitted_box(bounds, natural) {
+                                        let pan = clamp_pan(
+                                            (this.transform.x, this.transform.y),
+                                            this.transform.scale,
+                                            fitted,
+                                            bounds,
+                                        );
+                                        this.transform.x = pan.0;
+                                        this.transform.y = pan.1;
+                                    }
+                                    cx.notify();
+                                });
+                            }
+                        })
+                        .on_mouse_up(MouseButton::Left, {
+                            let view = view.clone();
+                            move |_, _, cx| {
+                                view.update(cx, |this, _| this.drag = None);
+                            }
+                        })
+                        .children(placed.map(|(x, y, w, h)| {
+                            div()
+                                .absolute()
+                                .left(px(x))
+                                .top(px(y))
+                                .w(px(w.max(1.)))
+                                .h(px(h.max(1.)))
+                                .child(match image {
+                                    Some(image) => img(image)
+                                        .size_full()
+                                        .object_fit(ObjectFit::Fill)
+                                        .into_any_element(),
+                                    None => div().size_full().into_any_element(),
+                                })
+                        })),
+                ),
+        )
+    }
+
     fn tile(&self, index: usize, view: gpui::Entity<Self>) -> impl IntoElement {
         let tile = &self.catalog.tiles[index];
         let selected = self.selected == Some(index);
@@ -279,10 +625,15 @@ impl Gallery {
             .bg(rgb(0x1c1c1c))
             .when(selected, |tile| tile.border_1().border_color(rgb(0x3b82f6)))
             .cursor_pointer()
-            .on_click(move |_, _, cx| {
+            .on_mouse_down(MouseButton::Left, move |event, window, cx| {
+                let open = event.click_count >= 2;
                 view.update(cx, |this, cx| {
                     this.selected = Some(index);
-                    cx.notify();
+                    if open {
+                        this.open_viewer(index, window, cx);
+                    } else {
+                        cx.notify();
+                    }
                 });
             })
             .child(match image {
@@ -310,6 +661,7 @@ impl Render for Gallery {
         let scale = window.scale_factor();
         self.decode_edge = (TILE * scale).round().clamp(64., 512.) as u32;
         self.admit(window);
+        self.drop_stale(window);
         if !self.pending.is_empty() {
             window.request_animation_frame();
         }
@@ -332,8 +684,18 @@ impl Render for Gallery {
             ),
         };
 
+        let viewer = self.viewer_layer(window, cx);
+
         div()
+            .id("abacus")
+            .track_focus(&self.focus)
+            .on_key_down(
+                cx.listener(|this, event: &KeyDownEvent, window, cx| {
+                    this.on_key(event, window, cx)
+                }),
+            )
             .size_full()
+            .relative()
             .flex()
             .flex_col()
             .bg(rgb(0x0c0c0c))
@@ -384,6 +746,7 @@ impl Render for Gallery {
                     .size_full(),
                 ),
             )
+            .children(viewer)
     }
 }
 
@@ -392,6 +755,42 @@ fn decode_file(path: &Path, edge: u32) -> anyhow::Result<Arc<RenderImage>> {
     let (width, height, bgra) = downscale_bgra(&bytes, edge)?;
     let frame = abacus_desktop::frame_from_bgra(width, height, bgra)?;
     Ok(Arc::new(RenderImage::new(smallvec![frame])))
+}
+
+fn showable(tile: &abacus_desktop::Tile) -> bool {
+    matches!(tile.kind.as_str(), "image" | "gif") && tile.file.as_deref().is_some_and(decodable)
+}
+
+fn decodable(path: &Path) -> bool {
+    matches!(
+        path.extension()
+            .and_then(|ext| ext.to_str())
+            .map(|ext| ext.to_ascii_lowercase())
+            .as_deref(),
+        Some("jpg" | "jpeg" | "png" | "webp" | "gif" | "bmp")
+    )
+}
+
+fn viewer_edge(window: &Window, tile: &abacus_desktop::Tile) -> u32 {
+    let view = window.viewport_size();
+    let long = view.width.as_f32().max(view.height.as_f32()) * window.scale_factor();
+    let natural = tile.width.unwrap_or(2048).max(tile.height.unwrap_or(2048));
+    long.ceil().min(natural as f32).min(2048.).max(64.) as u32
+}
+
+fn open_with_system(path: &Path) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = std::process::Command::new("explorer")
+            .arg(path)
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
+    }
 }
 
 fn initial(name: &str) -> String {

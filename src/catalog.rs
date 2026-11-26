@@ -16,6 +16,7 @@ pub struct Tile {
     pub width: Option<u32>,
     pub height: Option<u32>,
     pub thumb: Option<PathBuf>,
+    pub file: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone)]
@@ -49,6 +50,11 @@ fn load_metadata(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalo
             continue;
         }
         let thumb = existing_thumb(&thumb_dir, &format!("{}.webp", entry.id));
+        let file = store
+            .media_path(&entry.id, &item)
+            .ok()
+            .flatten()
+            .filter(|path| path.is_file());
         rows.push((
             item.created.0,
             Tile {
@@ -58,6 +64,7 @@ fn load_metadata(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalo
                 width: item.width,
                 height: item.height,
                 thumb,
+                file,
             },
         ));
     }
@@ -78,15 +85,17 @@ fn load_legacy(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog>
         .map(Path::to_path_buf)
         .unwrap_or_else(|| library.join("thumbs"));
     let mut statement = conn.prepare(
-        "SELECT id, name, type, width, height, thumb
+        "SELECT id, name, type, width, height, thumb, file
          FROM items
          WHERE deleted_at IS NULL
          ORDER BY created_at DESC, id ASC",
     )?;
+    let files = library.join("files");
     let tiles = statement
         .query_map([], |row| {
             let id: String = row.get(0)?;
             let thumb_name: Option<String> = row.get(5)?;
+            let file_name: Option<String> = row.get(6)?;
             Ok(Tile {
                 id,
                 name: row.get(1)?,
@@ -94,6 +103,9 @@ fn load_legacy(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog>
                 width: row.get(3)?,
                 height: row.get(4)?,
                 thumb: thumb_name.and_then(|name| existing_thumb(&thumb_dir, &name)),
+                file: file_name
+                    .map(|name| files.join(name))
+                    .filter(|path| path.is_file()),
             })
         })?
         .collect::<Result<Vec<_>, _>>()
@@ -168,10 +180,10 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE items (
                 id TEXT PRIMARY KEY, name TEXT, type TEXT, width INTEGER, height INTEGER,
-                thumb TEXT, created_at INTEGER, deleted_at INTEGER
+                thumb TEXT, file TEXT, created_at INTEGER, deleted_at INTEGER
             );
-            INSERT INTO items VALUES ('a', 'Alpha', 'image', 10, 20, 'a.webp', 1, NULL);
-            INSERT INTO items VALUES ('b', 'Beta', 'image', 10, 20, NULL, 2, 9);",
+            INSERT INTO items VALUES ('a', 'Alpha', 'image', 10, 20, 'a.webp', 'a/a.jpg', 1, NULL);
+            INSERT INTO items VALUES ('b', 'Beta', 'image', 10, 20, NULL, NULL, 2, 9);",
         )
         .unwrap();
         drop(conn);
