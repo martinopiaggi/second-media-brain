@@ -11,19 +11,31 @@ A library is either the new layout (`metadata/` and `files/`) or the old one (`l
 
 ## What it does
 
-- **Browse:** All, Uncategorized, Untagged, Trash, nested folders and tags, with counts. Waterfall, justified or grid layout, with or without names. Search reads names, notes, post text and tags (`#tag` matches tags only). Sort, type and rating filters.
-- **Select and edit:** click, Ctrl+click, Shift+click, a rubber band, Ctrl+A, arrow keys. Rating, name, tags, notes and folders for one item or many. Trash, restore, delete forever, empty the trash.
-- **Folders:** create, nest, rename, colour, move by dragging, delete. Drag tiles onto a folder to add them, onto Trash to trash them.
+- **Browse:** All, Uncategorized, Untagged, Trash, folders and tags, with counts. Waterfall, justified or grid layout, with or without names. Search reads names, notes, post text and tags (`#tag` matches tags only). Sort; filter by type, source and rating.
+- **Scroll:** the wheel glides; the scrollbar drags; Page Up, Page Down, Home and End jump. Tiles never show up empty, however fast or far the grid moves (see below).
+- **Folders nest:** open and close them in the sidebar (it remembers which are open), see a folder's subfolders as cards above its items, go back up through the path in the toolbar. Create, rename (double-click), colour, delete. Drag a folder onto another to nest it, onto FOLDERS for the top level.
+- **Select and edit:** click, Ctrl+click, Shift+click, a rubber band, Ctrl+A, arrow keys. Rating, name, tags, notes and folders for one item or many, in text fields with a cursor, selection and the clipboard. Trash, restore, delete forever, empty the trash.
+- **Drag tiles** onto a folder, a subfolder card or a tag to file them, onto Trash to trash them, out of the window to copy the files.
 - **Right-click** on items, folders and the grid for every command that applies there.
-- **Viewer:** the thumbnail at once, then the original decoded to fit the window; wheel zoom, drag to pan. Videos, AVIF and HEIC show the still Windows makes of them; Enter opens them in the default app.
+- **Viewer:** the thumbnail at once, then the original decoded to fit the window; GIFs play; wheel zoom, drag to pan, double-click for actual pixels. Videos, AVIF and HEIC show the still Windows makes of them; Enter opens them in the default app.
 - **Boards:** a folder's board, saved in the web app's format, or a board of the selection. Drag to arrange, drag the corner to resize, wheel to zoom.
-- **Import:** drop files on the window, or right-click, Import. Drag tiles out to other apps.
+- **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder.
 - Press `?` in the app for every shortcut.
 
-Grid thumbnails are 256 px JPEGs kept in `%LOCALAPPDATA%\Abacus\thumbs\256`, made once from the library's thumbnails, or from the file when there is none. Preferences live in `%LOCALAPPDATA%\Abacus\desktop.json`.
+## How it stays fast
+
+The library opens without asking the disk about each file: on Windows that alone took more than a second and a half for four thousand items. Thumbnails come from threads below normal priority, so the grid always gets the processor first: those on screen, then the screens the grid is heading towards, then every other item in the background, into a memory budget of a twelfth of the RAM (between 0.5 and 2 GB; the GPU holds a copy of the same size). A library that fits is entirely in memory a few seconds after it opens. Every item also keeps a tiny preview that never leaves memory, so a tile whose thumbnail isn't ready shows a soft version of itself rather than a hole.
+
+Only what is on screen is built each frame, found with a binary search over the layout, which is computed again only when it changes. The window is split into views that GPUI caches: scrolling redraws the grid and nothing else.
+
+Thumbnails are JPEGs with as many pixels as a 224, 320 or 448 pixel square, whichever is the smallest that fills the tiles, kept in `%LOCALAPPDATA%\Abacus\thumbs\a224`, `a320` and `a448`, made once from the library's thumbnails, or from the file when there is none. The previews of a library are one file beside them, `previews-<hash>.bin`, read at startup. Deleting any of these only costs the time to make them again. Preferences live in `%LOCALAPPDATA%\Abacus\desktop.json`.
+
+To measure:
+
+- `cargo run --release --example bench` times opening the library and making every thumbnail. Run it twice: the first run may be filling the cache, the second reads it.
+- `ABACUS_BENCH=scroll` makes the app scroll itself, a long glide and then jumps like a dragged scrollbar, and print how long frames took and how many tiles were drawn sharp, as a preview, or blank.
+- `cargo run --release --example probe` decodes every video, AVIF and SVG in the default library and reports what fails.
 
 ## Not ported yet
 
-Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Masonry and grid modes on boards. Settings: appearance, providers, semantic search, API keys.
-
-`cargo run --release --example probe` decodes every video, AVIF and SVG in the default library and reports what fails.
+Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Masonry and grid modes on boards. Search by colour and semantic search, which need the server's indexes. Settings: appearance, providers, API keys.
