@@ -297,7 +297,9 @@ impl TextInput {
         cx.emit(InputEvent::Cancelled);
     }
 
+    /// A click in the field stays in it; a click anywhere else takes the keyboard away (see the gallery).
     fn on_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        cx.stop_propagation();
         let at = self.index_at(event.position);
         if !self.focus.is_focused(window) {
             window.focus(&self.focus, cx);

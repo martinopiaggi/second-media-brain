@@ -24,7 +24,7 @@ use abacus_desktop::{
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px, rgb,
+    MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px, rgb,
 };
 
 use board::Board;
@@ -83,6 +83,9 @@ pub struct Gallery {
     picker: Option<Picker>,
     confirm: Option<Confirm>,
     help: bool,
+    /// The status line's message, and when it was last seen to change: it fades after a while.
+    status_seen: SharedString,
+    status_timer: Option<gpui::Task<()>>,
     focus: FocusHandle,
     pub(super) thumbs: Entity<Thumbs>,
     toolbar: Entity<Toolbar>,
@@ -113,11 +116,14 @@ impl Gallery {
         let sidebar = cx.new(|cx| Sidebar::new(this.downgrade(), window, cx));
         let grid = cx.new(|cx| Grid::new(this.downgrade(), thumbs.clone(), focus.clone(), cx));
         let inspector = cx.new(|cx| Inspector::new(this.downgrade(), thumbs.clone(), window, cx));
-        let subscriptions = vec![cx.subscribe(&thumbs, |this, _, event: &ThumbsEvent, cx| {
-            let ThumbsEvent::Failed(message) = event;
-            this.status = message.clone().into();
-            cx.notify();
-        })];
+        let subscriptions = vec![
+            cx.subscribe(&thumbs, |this, _, event: &ThumbsEvent, cx| {
+                let ThumbsEvent::Failed(message) = event;
+                this.status = message.clone().into();
+                cx.notify();
+            }),
+            cx.observe_self(|this, cx| this.expire_status(cx)),
+        ];
         let mut gallery = Gallery {
             store: Store::open(&catalog.library),
             tiles: catalog.tiles,
@@ -142,6 +148,8 @@ impl Gallery {
             picker: None,
             confirm: None,
             help: false,
+            status_seen: SharedString::default(),
+            status_timer: None,
             focus,
             thumbs,
             toolbar,
@@ -221,6 +229,26 @@ impl Gallery {
                 None
             }
         }
+    }
+
+    /// Clears a status message a while after it appears, unless another replaced it meanwhile.
+    fn expire_status(&mut self, cx: &mut Context<Self>) {
+        if self.status == self.status_seen {
+            return;
+        }
+        self.status_seen = self.status.clone();
+        let message = self.status.clone();
+        self.status_timer = (!message.is_empty()).then(|| {
+            cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(std::time::Duration::from_secs(8)).await;
+                let _ = this.update(cx, |this, cx| {
+                    if this.status == message {
+                        this.status = SharedString::default();
+                        cx.notify();
+                    }
+                });
+            })
+        });
     }
 
     fn save_prefs(&mut self) {
@@ -1113,6 +1141,7 @@ impl Render for Gallery {
             .id("gallery")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| window.focus(&this.focus, cx)))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.import(paths.paths().to_vec(), cx)))
             .size_full()
             .relative()
