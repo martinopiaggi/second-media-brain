@@ -112,10 +112,10 @@ impl Gallery {
         let this = cx.entity();
         let focus = cx.focus_handle();
         let thumbs = cx.new(|cx| Thumbs::new(&catalog.library, cx));
-        let toolbar = cx.new(|cx| Toolbar::new(this.downgrade(), window, cx));
-        let sidebar = cx.new(|cx| Sidebar::new(this.downgrade(), window, cx));
-        let grid = cx.new(|cx| Grid::new(this.downgrade(), thumbs.clone(), focus.clone(), cx));
-        let inspector = cx.new(|cx| Inspector::new(this.downgrade(), thumbs.clone(), window, cx));
+        let toolbar = cx.new(|cx| Toolbar::new(&this, window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(&this, window, cx));
+        let grid = cx.new(|cx| Grid::new(&this, thumbs.clone(), focus.clone(), cx));
+        let inspector = cx.new(|cx| Inspector::new(&this, thumbs.clone(), window, cx));
         let subscriptions = vec![
             cx.subscribe(&thumbs, |this, _, event: &ThumbsEvent, cx| {
                 let ThumbsEvent::Failed(message) = event;

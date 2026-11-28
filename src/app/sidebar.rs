@@ -29,13 +29,12 @@ struct Rename {
 }
 
 impl Sidebar {
-    pub fn new(gallery: WeakEntity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let strong = gallery.upgrade().expect("the gallery makes its sidebar while it exists");
-        let observe = cx.observe_in(&strong, window, |this, gallery, window, cx| {
+    pub fn new(gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let observe = cx.observe_in(gallery, window, |this, gallery, window, cx| {
             this.sync_rename(&gallery, window, cx);
             cx.notify();
         });
-        Sidebar { gallery, rename: None, _observe: observe }
+        Sidebar { gallery: gallery.downgrade(), rename: None, _observe: observe }
     }
 
     fn sync_rename(&mut self, gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) {

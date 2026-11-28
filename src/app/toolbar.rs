@@ -22,11 +22,10 @@ pub struct Toolbar {
 }
 
 impl Toolbar {
-    pub fn new(gallery: WeakEntity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let strong = gallery.upgrade().expect("the gallery makes its toolbar while it exists");
+    pub fn new(gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let search = cx.new(|cx| TextInput::new("Search    /", window, cx));
         let subscriptions = [
-            cx.observe_in(&strong, window, |this, gallery, window, cx| {
+            cx.observe_in(gallery, window, |this, gallery, window, cx| {
                 let text = gallery.read(cx).query.text.clone();
                 this.search.update(cx, |search, cx| {
                     if !search.is_focused(window) {
@@ -39,7 +38,7 @@ impl Toolbar {
                 this.on_search(search, *event, window, cx)
             }),
         ];
-        Toolbar { gallery, search, _subscriptions: subscriptions }
+        Toolbar { gallery: gallery.downgrade(), search, _subscriptions: subscriptions }
     }
 
     pub fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

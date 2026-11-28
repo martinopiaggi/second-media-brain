@@ -97,20 +97,14 @@ struct Press {
 }
 
 impl Grid {
-    pub fn new(
-        gallery: WeakEntity<Gallery>,
-        thumbs: Entity<Thumbs>,
-        focus: FocusHandle,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let strong = gallery.upgrade().expect("the gallery makes its grid while it exists");
+    pub fn new(gallery: &Entity<Gallery>, thumbs: Entity<Thumbs>, focus: FocusHandle, cx: &mut Context<Self>) -> Self {
         let subscriptions = [
-            cx.observe(&strong, |_, _, cx| cx.notify()),
+            cx.observe(gallery, |_, _, cx| cx.notify()),
             cx.observe(&thumbs, |_, _, cx| cx.notify()),
-            cx.subscribe(&strong, |this, _, event: &GalleryEvent, cx| this.on_gallery(event, cx)),
+            cx.subscribe(gallery, |this, _, event: &GalleryEvent, cx| this.on_gallery(event, cx)),
         ];
         Grid {
-            gallery,
+            gallery: gallery.downgrade(),
             thumbs,
             focus,
             arrangement: Arrangement::default(),
