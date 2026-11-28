@@ -254,9 +254,11 @@ impl Gallery {
     pub(super) fn set_query(&mut self, change: impl FnOnce(&mut Query), cx: &mut Context<Self>) {
         change(&mut self.query);
         self.refresh();
-        self.prefs.sort = self.query.sort;
-        self.prefs.descending = self.query.descending;
-        self.save_prefs();
+        if (self.prefs.sort, self.prefs.descending) != (self.query.sort, self.query.descending) {
+            self.prefs.sort = self.query.sort;
+            self.prefs.descending = self.query.descending;
+            self.save_prefs();
+        }
         cx.emit(GalleryEvent::ViewChanged);
         cx.notify();
     }

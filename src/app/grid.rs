@@ -824,7 +824,7 @@ fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
 
 fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
     let query = &gallery.query;
-    let filtered = !query.text.is_empty() || !query.kinds.is_empty() || query.min_rating > 0;
+    let filtered = query.is_filtered();
     let (title, hint) = if filtered {
         ("No matches", "Try other words, or clear the filters.")
     } else {

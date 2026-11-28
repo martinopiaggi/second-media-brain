@@ -1,5 +1,5 @@
 use abacus_desktop::{
-    query::{KINDS, SortKey, View},
+    query::{KINDS, SOURCES, SortKey, View},
     store::FOLDER_COLORS,
 };
 use gpui::{
@@ -20,8 +20,8 @@ pub enum MenuKind {
     Folder(String),
     Grid,
     Sort,
-    Kind,
-    Rating,
+    /// Types, source and rating together, as the web app's filter popover has them.
+    Filter,
     App,
 }
 
@@ -54,7 +54,22 @@ type Run = Box<dyn Fn(&mut Gallery, &mut Window, &mut Context<Gallery>)>;
 enum Entry {
     Action { label: SharedString, hint: &'static str, danger: bool, checked: Option<bool>, keep_open: bool, run: Run },
     Colors(String),
+    /// A small heading over the entries that follow.
+    Label(&'static str),
+    Sources,
+    Stars,
     Separator,
+}
+
+impl Entry {
+    fn height(&self) -> f32 {
+        match self {
+            Entry::Separator => SEPARATOR,
+            Entry::Label(_) => 24.,
+            Entry::Sources => 64.,
+            _ => ROW,
+        }
+    }
 }
 
 fn action(
@@ -112,8 +127,7 @@ impl Gallery {
             MenuKind::Folder(id) => self.folder_entries(id),
             MenuKind::Grid => self.grid_entries(),
             MenuKind::Sort => self.sort_entries(),
-            MenuKind::Kind => self.kind_entries(),
-            MenuKind::Rating => self.rating_entries(),
+            MenuKind::Filter => self.filter_entries(),
             MenuKind::App => vec![
                 action("Open another library\u{2026}", "", |this, _, cx| this.choose_library(cx)),
                 action("Show the library in Explorer", "", |this, _, cx| {
@@ -150,13 +164,9 @@ impl Gallery {
         entries
     }
 
-    fn kind_entries(&self) -> Vec<Entry> {
-        let mut entries = vec![
-            choice("All types", self.query.kinds.is_empty(), |this, _, cx| {
-                this.set_query(|query| query.kinds.clear(), cx)
-            }),
-            Entry::Separator,
-        ];
+    /// Every filter at once, the menu staying open while they change, as in the web app.
+    fn filter_entries(&self) -> Vec<Entry> {
+        let mut entries = vec![Entry::Label("TYPE")];
         for kind in KINDS {
             let on = self.query.kinds.iter().any(|have| have == kind);
             entries.push(tick(kind_label(kind), on, move |this, _, cx| {
@@ -171,22 +181,22 @@ impl Gallery {
                 )
             }));
         }
+        entries.extend([Entry::Separator, Entry::Label("SOURCE"), Entry::Sources]);
+        entries.extend([Entry::Separator, Entry::Label("MINIMUM RATING"), Entry::Stars]);
+        if self.query.filters() > 0 {
+            entries.push(Entry::Separator);
+            entries.push(action("Clear all filters", "", |this, _, cx| {
+                this.set_query(
+                    |query| {
+                        query.kinds.clear();
+                        query.source = None;
+                        query.min_rating = 0;
+                    },
+                    cx,
+                )
+            }));
+        }
         entries
-    }
-
-    fn rating_entries(&self) -> Vec<Entry> {
-        (0..=5u8)
-            .map(|rating| {
-                let label = if rating == 0 {
-                    "Any rating".to_string()
-                } else {
-                    format!("{}  and up", "\u{2605}".repeat(rating as usize))
-                };
-                choice(label, rating == self.query.min_rating, move |this, _, cx| {
-                    this.set_query(|query| query.min_rating = rating, cx)
-                })
-            })
-            .collect()
     }
 
     fn item_entries(&self) -> Vec<Entry> {
@@ -309,9 +319,7 @@ impl Gallery {
         if entries.is_empty() {
             return None;
         }
-        let height: f32 =
-            entries.iter().map(|entry| if matches!(entry, Entry::Separator) { SEPARATOR } else { ROW }).sum::<f32>()
-                + 12.;
+        let height: f32 = entries.iter().map(Entry::height).sum::<f32>() + 12.;
         let ticks = entries.iter().any(|entry| matches!(entry, Entry::Action { checked: Some(_), .. }));
         let viewport = window.viewport_size();
         let x = menu.at.0.min(viewport.width.as_f32() - MENU_WIDTH - 8.).max(4.);
@@ -322,6 +330,17 @@ impl Gallery {
             .map(|(index, entry)| match entry {
                 Entry::Separator => div().my(px(4.)).h(px(1.)).bg(rgb(BORDER)).into_any_element(),
                 Entry::Colors(id) => self.color_row(id, cx),
+                Entry::Label(text) => div()
+                    .h(px(24.))
+                    .px(px(10.))
+                    .pt(px(8.))
+                    .text_xs()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(FAINT))
+                    .child(text)
+                    .into_any_element(),
+                Entry::Sources => self.source_row(cx),
+                Entry::Stars => self.rating_row(cx),
                 Entry::Action { label, hint, danger, checked, keep_open, run } => div()
                     .id(("menu", index))
                     .h(px(ROW))
@@ -399,6 +418,64 @@ impl Gallery {
                 )
                 .into_any_element(),
         )
+    }
+
+    /// One source at a time, or any: chips, the current one lit.
+    fn source_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.query.source.clone();
+        let chips = std::iter::once((None, "Any")).chain(SOURCES.iter().map(|&(key, label)| (Some(key), label)));
+        div()
+            .px(px(8.))
+            .py(px(4.))
+            .flex()
+            .flex_row()
+            .flex_wrap()
+            .gap(px(4.))
+            .children(chips.enumerate().map(|(index, (key, label))| {
+                let on = current.as_deref() == key;
+                div()
+                    .id(("source", index))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .rounded(px(5.))
+                    .cursor_pointer()
+                    .text_xs()
+                    .border_1()
+                    .border_color(rgb(if on { ACCENT } else { BORDER }))
+                    .bg(rgb(if on { ACTIVE } else { RAISED }))
+                    .hover(|style| style.bg(rgb(HOVER)))
+                    .child(label)
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_query(|query| query.source = key.map(str::to_string), cx)
+                    }))
+            }))
+            .into_any_element()
+    }
+
+    /// Five stars: clicking one shows that rating and up, clicking it again shows every rating.
+    fn rating_row(&self, cx: &mut Context<Self>) -> AnyElement {
+        let current = self.query.min_rating;
+        div()
+            .h(px(ROW))
+            .px(px(8.))
+            .flex()
+            .flex_row()
+            .items_center()
+            .gap(px(2.))
+            .children((1..=5u8).map(|stars| {
+                div()
+                    .id(("min-rating", stars as usize))
+                    .px(px(3.))
+                    .cursor_pointer()
+                    .text_base()
+                    .text_color(rgb(if stars <= current { STAR } else { FAINT }))
+                    .hover(|style| style.text_color(rgb(STAR)))
+                    .child("\u{2605}")
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.set_query(|query| query.min_rating = if query.min_rating == stars { 0 } else { stars }, cx)
+                    }))
+            }))
+            .into_any_element()
     }
 
     fn color_row(&self, id: String, cx: &mut Context<Self>) -> AnyElement {

@@ -10,7 +10,7 @@ use gpui::{
 use super::{
     Gallery,
     input::{InputEvent, TextInput},
-    menu::{MenuKind, kind_label, sort_summary},
+    menu::{MenuKind, sort_summary},
     read,
     theme::*,
 };
@@ -149,14 +149,9 @@ impl Render for Toolbar {
         let Some(gallery) = read(&self.gallery, cx) else { return div() };
         let query = &gallery.query;
         let prefs = &gallery.prefs;
-        let kinds = match query.kinds.as_slice() {
-            [] => "Type: All".to_string(),
-            [one] => format!("Type: {}", kind_label(one)),
-            many => format!("Type: {} kinds", many.len()),
-        };
-        let rating = match query.min_rating {
-            0 => "Rating: Any".to_string(),
-            stars => format!("{}+", "\u{2605}".repeat(stars as usize)),
+        let filters = match query.filters() {
+            0 => "Filter".to_string(),
+            count => format!("Filter \u{00b7} {count}"),
         };
         let layouts: Vec<(&'static str, bool, Click)> = Layout::ALL
             .into_iter()
@@ -192,8 +187,7 @@ impl Render for Toolbar {
                 query.sort != SortKey::Created || !query.descending,
                 self.dropdown_menu(MenuKind::Sort, cx),
             ))
-            .child(dropdown("kinds", kinds, !query.kinds.is_empty(), self.dropdown_menu(MenuKind::Kind, cx)))
-            .child(dropdown("rating", rating, query.min_rating > 0, self.dropdown_menu(MenuKind::Rating, cx)))
+            .child(dropdown("filter", filters, query.filters() > 0, self.dropdown_menu(MenuKind::Filter, cx)))
             .child(div().w(px(6.)).flex_shrink_0())
             .child(segmented("layout", layouts))
             .child(checkbox(

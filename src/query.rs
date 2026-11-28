@@ -42,11 +42,16 @@ impl SortKey {
 
 pub const KINDS: [&str; 5] = ["image", "gif", "video", "bookmark", "file"];
 
+/// Where items came from, with the names the web app shows for them.
+pub const SOURCES: [(&str, &str); 6] =
+    [("x", "X"), ("social", "Social"), ("web", "Web"), ("arena", "Are.na"), ("upload", "Upload"), ("api", "API")];
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub view: View,
     pub text: String,
     pub kinds: Vec<String>,
+    pub source: Option<String>,
     pub min_rating: u8,
     pub sort: SortKey,
     pub descending: bool,
@@ -59,11 +64,24 @@ impl Default for Query {
             view: View::All,
             text: String::new(),
             kinds: Vec::new(),
+            source: None,
             min_rating: 0,
             sort: SortKey::Created,
             descending: true,
             seed: 1,
         }
+    }
+}
+
+impl Query {
+    /// How many filters narrow the view, each type counting as one, as the web app counts them.
+    pub fn filters(&self) -> usize {
+        self.kinds.len() + usize::from(self.source.is_some()) + usize::from(self.min_rating > 0)
+    }
+
+    /// Whether words or filters hide part of the view, so an empty grid means "no matches", not "nothing here".
+    pub fn is_filtered(&self) -> bool {
+        !self.text.trim().is_empty() || self.filters() > 0
     }
 }
 
@@ -84,6 +102,7 @@ pub fn matching(tiles: &[Tile], folders: &HashSet<String>, query: &Query) -> Vec
         .enumerate()
         .filter(|(_, tile)| in_view(tile, folders, &query.view))
         .filter(|(_, tile)| query.kinds.is_empty() || query.kinds.iter().any(|kind| kind == &tile.kind))
+        .filter(|(_, tile)| query.source.as_ref().is_none_or(|source| &tile.source == source))
         .filter(|(_, tile)| tile.rating >= query.min_rating)
         .filter(|(_, tile)| words.iter().all(|word| word.matches(tile)))
         .map(|(index, _)| index)
@@ -273,15 +292,25 @@ fn sort(shown: &mut [usize], tiles: &[Tile], query: &Query) {
         shown.sort_by(|a, b| tiles[*b].trashed.cmp(&tiles[*a].trashed));
         return;
     }
+    // Keys that cost something to make are made once per item, not once per comparison: ten thousand items take
+    // a hundred thousand comparisons, and search sorts again on every key.
     if query.sort == SortKey::Random {
-        shown.sort_by_key(|index| shuffle_key(&tiles[*index].id, query.seed));
+        shown.sort_by_cached_key(|index| shuffle_key(&tiles[*index].id, query.seed));
+        return;
+    }
+    if query.sort == SortKey::Name {
+        let newest = |index: usize| std::cmp::Reverse(tiles[index].created);
+        if query.descending {
+            shown.sort_by_cached_key(|&index| (std::cmp::Reverse(tiles[index].name.to_lowercase()), newest(index)));
+        } else {
+            shown.sort_by_cached_key(|&index| (tiles[index].name.to_lowercase(), newest(index)));
+        }
         return;
     }
     shown.sort_by(|a, b| {
         let (left, right) = (&tiles[*a], &tiles[*b]);
         let order = match query.sort {
-            SortKey::Created | SortKey::Random => left.created.cmp(&right.created),
-            SortKey::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
+            SortKey::Created | SortKey::Random | SortKey::Name => left.created.cmp(&right.created),
             SortKey::Size => left.size.cmp(&right.size),
             SortKey::Dimensions => area(left).cmp(&area(right)),
             SortKey::Rating => left.rating.cmp(&right.rating),
@@ -368,7 +397,19 @@ mod tests {
         let run = |query: Query| ids(&tiles, &matching(&tiles, &HashSet::new(), &query));
         assert_eq!(run(Query { min_rating: 2, ..Query::default() }), ["a", "b"]);
         assert_eq!(run(Query { kinds: vec!["video".into()], ..Query::default() }), ["c"]);
+        let mut sourced = tiles.clone();
+        sourced[1].source = "x".into();
+        let query = Query { source: Some("x".into()), min_rating: 1, ..Query::default() };
+        assert_eq!(ids(&sourced, &matching(&sourced, &HashSet::new(), &query)), ["a"]);
+        assert_eq!(query.filters(), 2);
+        assert!(query.is_filtered() && !Query::default().is_filtered());
         assert_eq!(run(Query { sort: SortKey::Name, descending: false, ..Query::default() }), ["a", "b", "c"]);
+        assert_eq!(run(Query { sort: SortKey::Name, descending: true, ..Query::default() }), ["c", "b", "a"]);
+        let mut twins = vec![tile("x", 1), tile("y", 2)];
+        twins[1].name = "X".into();
+        let shown =
+            matching(&twins, &HashSet::new(), &Query { sort: SortKey::Name, descending: false, ..Query::default() });
+        assert_eq!(ids(&twins, &shown), ["y", "x"], "names equal but for case: the newer first");
         assert_eq!(run(Query { sort: SortKey::Rating, ..Query::default() }), ["b", "a", "c"]);
         let random = run(Query { sort: SortKey::Random, ..Query::default() });
         assert_eq!(random, run(Query { sort: SortKey::Random, ..Query::default() }));
