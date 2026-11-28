@@ -1,348 +1,780 @@
-use std::collections::HashSet;
+use std::{collections::HashSet, time::Instant};
 
-use abacus_desktop::{Direction, Rect, Tile, View, arrange, aspect, neighbor};
+use abacus_desktop::{
+    catalog::Tile,
+    layout::{self, Arrangement, Direction, Layout, Rect},
+    query::View,
+    thumbs::Level,
+};
 use gpui::{
-    AnyElement, Context, ExternalDragPayload, FileDragPaths, MouseButton, MouseDownEvent, MouseMoveEvent,
-    MouseUpEvent, ObjectFit, Pixels, Point, SharedString, div, img, point, prelude::*, px, rgb, rgba,
+    AnyElement, Context, DispatchPhase, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
+    MouseUpEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Subscription, WeakEntity, Window,
+    canvas, div, img, prelude::*, px, rgb, rgba,
 };
 
 use super::{
-    BAR, DragPreview, Dragged, Gallery, INSPECTOR, PAD, SIDEBAR, STATUS, menu::MenuKind, widgets::*,
+    DragChip, DraggedFolder, DraggedItems, Gallery, GalleryEvent, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command,
+    files_payload, menu::MenuKind, read, theme::*, thumbs::Thumbs,
 };
 
-/// Room for the name and a line of details under each tile, when captions are on.
+const PAD: f32 = 16.0;
 const CAPTION: f32 = 40.0;
-/// How far beyond the visible part of the grid tiles are built and their thumbnails loaded.
-const OVERSCAN: f32 = 700.0;
-const SCROLLBAR: f32 = 12.0;
+/// Room on the right for the scrollbar.
+const GUTTER: f32 = 14.0;
+/// Pixels a wheel line scrolls: three lines a notch makes about a row of tiles.
+const LINE: f32 = 40.0;
+/// Seconds for smooth scrolling to cover two thirds of the way left: quick, but enough to follow with the eye.
+const EASE: f32 = 0.05;
+/// Screens of thumbnails decoded ahead in the direction of scrolling, and behind it.
+const AHEAD: f32 = 3.0;
+const BEHIND: f32 = 1.0;
+const CARD_MIN: f32 = 150.0;
+const CARD_COVER: f32 = 84.0;
+const CARD_INFO: f32 = 34.0;
+const CARD_GAP: f32 = 12.0;
+const STRIP_MARGIN: f32 = 22.0;
 
-/// A rubber band dragged over the grid, in content coordinates. Items it touches join what was selected before.
-pub(super) struct Band {
+/// The items of the view as tiles. It owns the scroll position, so scrolling redraws this view and nothing else.
+pub struct Grid {
+    gallery: WeakEntity<Gallery>,
+    thumbs: Entity<Thumbs>,
+    /// The gallery's: a click in the grid takes the keyboard back from text fields.
+    focus: FocusHandle,
+    arrangement: Arrangement,
+    shape: Option<Shape>,
+    viewport: (f32, f32),
+    strip: f32,
+    scroll: f32,
+    target: Option<f32>,
+    tick: Instant,
+    direction: f32,
+    band: Option<Band>,
+    /// Where the scrollbar's thumb was grabbed, while it is dragged.
+    grab: Option<f32>,
+    press: Option<Press>,
+    pointer: Point<Pixels>,
+    plan: Option<Plan>,
+    warmed: Option<(u64, Level)>,
+    _subscriptions: [Subscription; 3],
+}
+
+/// What the arrangement was computed from.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Shape {
+    revision: u64,
+    width: u32,
+    layout: Layout,
+    tile: u32,
+    captions: bool,
+}
+
+/// What the thumbnail plan was made for.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Plan {
+    first: usize,
+    last: usize,
+    down: bool,
+    level: Level,
+    generation: u64,
+    revision: u64,
+}
+
+/// A rubber band, in content coordinates. What it touches joins what was selected before it started.
+struct Band {
     start: (f32, f32),
     end: (f32, f32),
     before: HashSet<String>,
 }
 
-impl Gallery {
-    fn grid_size(&self) -> (f32, f32) {
-        let inspector = if self.inspector_open() { INSPECTOR } else { 0. };
-        let width = self.viewport.0 - SIDEBAR - inspector - PAD * 2. - SCROLLBAR;
-        (width.max(self.tile_size), (self.viewport.1 - BAR - STATUS).max(1.))
-    }
+/// A button pressed on a tile: released without moving, it is a click.
+struct Press {
+    id: String,
+    modifiers: gpui::Modifiers,
+    at: Point<Pixels>,
+    moved: bool,
+}
 
-    /// Lays out every shown item. Cheap enough to run each frame: a few thousand additions.
-    pub(super) fn arrange_grid(&mut self) {
-        let aspects: Vec<f32> = self.shown.iter().map(|index| aspect(&self.tiles[*index])).collect();
-        let caption = if self.captions { CAPTION } else { 0. };
-        let (width, _) = self.grid_size();
-        let (boxes, height) = arrange(&aspects, width, self.layout, self.tile_size, caption);
-        self.boxes = boxes;
-        self.content_height = height;
-    }
-
-    fn scroll_top(&self) -> f32 {
-        (-self.scroll.offset().y.as_f32()).max(0.)
-    }
-
-    pub(super) fn scroll_to_top(&self) {
-        self.scroll.set_offset(point(px(0.), px(0.)));
-    }
-
-    /// Scrolls just enough to show the item at `place`.
-    fn reveal(&self, place: usize) {
-        let Some(rect) = self.boxes.get(place) else { return };
-        let top = self.scroll_top();
-        let (_, height) = self.grid_size();
-        let (upper, lower) = (rect.y, rect.y + rect.h + PAD * 2.);
-        if upper < top {
-            self.scroll.set_offset(point(px(0.), px(-upper)));
-        } else if lower > top + height {
-            self.scroll.set_offset(point(px(0.), px(-(lower - height))));
+impl Grid {
+    pub fn new(
+        gallery: WeakEntity<Gallery>,
+        thumbs: Entity<Thumbs>,
+        focus: FocusHandle,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let strong = gallery.upgrade().expect("the gallery makes its grid while it exists");
+        let subscriptions = [
+            cx.observe(&strong, |_, _, cx| cx.notify()),
+            cx.observe(&thumbs, |_, _, cx| cx.notify()),
+            cx.subscribe(&strong, |this, _, event: &GalleryEvent, cx| this.on_gallery(event, cx)),
+        ];
+        Grid {
+            gallery,
+            thumbs,
+            focus,
+            arrangement: Arrangement::default(),
+            shape: None,
+            viewport: (800., 600.),
+            strip: 0.,
+            scroll: 0.,
+            target: None,
+            tick: Instant::now(),
+            direction: 1.,
+            band: None,
+            grab: None,
+            press: None,
+            pointer: Point::default(),
+            plan: None,
+            warmed: None,
+            _subscriptions: subscriptions,
         }
     }
 
-    pub(super) fn move_selection(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
-            return;
-        }
-        let current = self
-            .anchor
-            .as_deref()
-            .and_then(|anchor| self.shown.iter().position(|index| self.tiles[*index].id == anchor));
-        let next = match current {
-            Some(place) => neighbor(&self.boxes, place, direction).unwrap_or(place),
-            None => 0,
+    pub fn neighbor(&self, place: usize, direction: Direction) -> Option<usize> {
+        layout::neighbor(&self.arrangement.boxes, place, direction)
+    }
+
+    pub fn scroll_by_key(&mut self, key: &str, cx: &mut Context<Self>) {
+        let page = self.viewport.1 * 0.9;
+        let goal = match key {
+            "pagedown" => self.goal() + page,
+            "pageup" => self.goal() - page,
+            "home" => 0.,
+            "end" => self.max_scroll(),
+            _ => return,
         };
-        let id = self.tiles[self.shown[next]].id.clone();
-        self.select_only(&id);
-        self.reveal(next);
+        self.glide_to(goal);
         cx.notify();
     }
 
-    /// Where a window position falls inside the grid's content, scrolling included.
+    fn on_gallery(&mut self, event: &GalleryEvent, cx: &mut Context<Self>) {
+        match event {
+            GalleryEvent::ViewChanged => {
+                self.scroll = 0.;
+                self.target = None;
+                self.band = None;
+            }
+            GalleryEvent::Reveal(id) => {
+                let Some(place) = read(&self.gallery, cx).and_then(|gallery| gallery.place(id)) else { return };
+                let Some(rect) = self.arrangement.boxes.get(place) else { return };
+                let top = PAD + self.strip + rect.y;
+                let bottom = top + rect.h + PAD;
+                let goal = self.goal();
+                if top - PAD < goal {
+                    self.glide_to(top - PAD);
+                } else if bottom > goal + self.viewport.1 {
+                    self.glide_to(bottom - self.viewport.1);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn content_height(&self) -> f32 {
+        PAD * 2. + self.strip + self.arrangement.height
+    }
+
+    fn max_scroll(&self) -> f32 {
+        (self.content_height() - self.viewport.1).max(0.)
+    }
+
+    fn goal(&self) -> f32 {
+        self.target.unwrap_or(self.scroll)
+    }
+
+    fn glide_to(&mut self, goal: f32) {
+        if self.target.is_none() {
+            self.tick = Instant::now();
+        }
+        self.target = Some(goal.clamp(0., self.max_scroll()));
+    }
+
+    fn jump_to(&mut self, scroll: f32) {
+        self.direction = if scroll >= self.scroll { 1. } else { -1. };
+        self.scroll = scroll.clamp(0., self.max_scroll());
+        self.target = None;
+    }
+
+    /// A step of smooth scrolling: the distance left shrinks by the same share every millisecond.
+    fn animate(&mut self, window: &mut Window) {
+        let Some(target) = self.target else { return };
+        let now = Instant::now();
+        let elapsed = now.duration_since(self.tick).as_secs_f32().min(0.05);
+        self.tick = now;
+        let step = (target - self.scroll) * (1. - (-elapsed / EASE).exp());
+        if step != 0. {
+            self.direction = step.signum();
+        }
+        self.scroll += step;
+        if (target - self.scroll).abs() < 0.5 {
+            self.scroll = target;
+            self.target = None;
+        } else {
+            window.request_animation_frame();
+        }
+    }
+
+    fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event.delta {
+            ScrollDelta::Lines(lines) => self.glide_to(self.goal() - lines.y * LINE),
+            ScrollDelta::Pixels(pixels) => self.jump_to(self.scroll - pixels.y.as_f32()),
+        }
+        cx.notify();
+    }
+
+    fn local(&self, position: Point<Pixels>) -> (f32, f32) {
+        (position.x.as_f32() - SIDEBAR, position.y.as_f32() - TOOLBAR)
+    }
+
     fn content_point(&self, position: Point<Pixels>) -> (f32, f32) {
-        let origin = self.scroll.bounds().origin;
-        (
-            position.x.as_f32() - origin.x.as_f32() - PAD,
-            position.y.as_f32() - origin.y.as_f32() + self.scroll_top() - PAD,
+        let (x, y) = self.local(position);
+        (x - PAD, y + self.scroll - PAD - self.strip)
+    }
+
+    /// The scrollbar's thumb: where it starts, how tall it is, and the room it moves in.
+    fn thumb(&self) -> Option<(f32, f32, f32)> {
+        let content = self.content_height();
+        if content <= self.viewport.1 + 1. {
+            return None;
+        }
+        let track = self.viewport.1 - 8.;
+        let height = (self.viewport.1 / content * track).max(36.).min(track);
+        let room = track - height;
+        Some((4. + self.scroll / self.max_scroll() * room, height, room))
+    }
+
+    fn on_left_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(gallery) = self.gallery.upgrade() else { return };
+        let (x, y) = self.local(event.position);
+        if x >= self.viewport.0 - GUTTER
+            && let Some((top, height, room)) = self.thumb()
+        {
+            let grab = if (top..top + height).contains(&y) { y - top } else { height / 2. };
+            self.grab = Some(grab);
+            self.jump_to((y - grab - 4.) / room.max(1.) * self.max_scroll());
+            cx.notify();
+            return;
+        }
+        let point = self.content_point(event.position);
+        if point.1 < 0. {
+            return;
+        }
+        match self.arrangement.at(point) {
+            Some(place) => {
+                let id = gallery.read(cx).shown_tile(place).id.clone();
+                if event.click_count >= 2 {
+                    gallery.update(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
+                    return;
+                }
+                gallery.update(cx, |gallery, cx| gallery.click_tile(&id, event.modifiers, cx));
+                self.press = Some(Press { id, modifiers: event.modifiers, at: event.position, moved: false });
+            }
+            None => {
+                if !command(&event.modifiers) && !event.modifiers.shift {
+                    gallery.update(cx, |gallery, cx| gallery.clear_selection(cx));
+                }
+                let before = gallery.read(cx).selection.clone();
+                self.pointer = event.position;
+                self.band = Some(Band { start: point, end: point, before });
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_right_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(gallery) = self.gallery.upgrade() else { return };
+        let point = self.content_point(event.position);
+        if point.1 < 0. {
+            return;
+        }
+        let hit = self.arrangement.at(point).map(|place| gallery.read(cx).shown_tile(place).id.clone());
+        gallery.update(cx, |gallery, cx| match hit {
+            Some(id) => {
+                if !gallery.selection.contains(&id) {
+                    gallery.select_only(&id, cx);
+                }
+                gallery.open_menu(MenuKind::Items, event.position, cx);
+            }
+            None => gallery.open_menu(MenuKind::Grid, event.position, cx),
+        });
+    }
+
+    fn on_track(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        self.pointer = event.position;
+        if !event.dragging() {
+            self.finish_tracking(cx);
+            return;
+        }
+        if let Some(grab) = self.grab {
+            if let Some((_, _, room)) = self.thumb() {
+                let (_, y) = self.local(event.position);
+                self.jump_to((y - grab - 4.) / room.max(1.) * self.max_scroll());
+            }
+        } else if let Some(press) = &mut self.press {
+            let (dx, dy) = ((event.position.x - press.at.x).as_f32(), (event.position.y - press.at.y).as_f32());
+            press.moved |= dx.hypot(dy) > 4.;
+        } else if self.band.is_some() {
+            self.update_band(cx);
+        }
+        cx.notify();
+    }
+
+    fn finish_tracking(&mut self, cx: &mut Context<Self>) {
+        if let Some(press) = self.press.take()
+            && !press.moved
+            && let Some(gallery) = self.gallery.upgrade()
+        {
+            gallery.update(cx, |gallery, cx| gallery.release_tile(&press.id, press.modifiers, cx));
+        }
+        self.grab = None;
+        self.band = None;
+        cx.notify();
+    }
+
+    fn update_band(&mut self, cx: &mut Context<Self>) {
+        let end = self.content_point(self.pointer);
+        let Some(band) = &mut self.band else { return };
+        band.end = end;
+        let area = band_rect(band);
+        let mut selection = band.before.clone();
+        let Some(gallery) = self.gallery.upgrade() else { return };
+        {
+            let gallery = gallery.read(cx);
+            for place in self.arrangement.within(area.y, area.bottom()) {
+                if self.arrangement.boxes[place].intersects(&area) {
+                    selection.insert(gallery.shown_tile(place).id.clone());
+                }
+            }
+        }
+        gallery.update(cx, |gallery, cx| gallery.set_selection(selection, cx));
+    }
+
+    /// Dragging the band against the top or bottom edge scrolls, faster the further past the edge.
+    fn edge_scroll(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.band.is_none() {
+            return;
+        }
+        let (_, y) = self.local(self.pointer);
+        let edge = if y < 24. {
+            y - 24.
+        } else if y > self.viewport.1 - 24. {
+            y - (self.viewport.1 - 24.)
+        } else {
+            0.
+        };
+        if edge == 0. {
+            return;
+        }
+        cx.on_next_frame(window, move |this, window, cx| {
+            if this.band.is_none() {
+                return;
+            }
+            let now = Instant::now();
+            let elapsed = now.duration_since(this.tick).as_secs_f32().min(0.05);
+            this.tick = now;
+            this.jump_to(this.scroll + edge.clamp(-200., 200.) * 14. * elapsed);
+            this.update_band(cx);
+            window.refresh();
+            cx.notify();
+        });
+    }
+
+    /// Lays out the items, scrolls, and decides which thumbnails matter: everything but drawing.
+    fn prepare(&mut self, gallery: &Gallery, generation: u64, window: &mut Window) -> Frame {
+        let size = window.viewport_size();
+        let inspector = if gallery.inspector_open() { INSPECTOR } else { 0. };
+        self.viewport =
+            ((size.width.as_f32() - SIDEBAR - inspector).max(120.), (size.height.as_f32() - TOOLBAR - STATUS).max(60.));
+        let width = (self.viewport.0 - PAD * 2. - GUTTER).max(60.);
+        let prefs = &gallery.prefs;
+        let shape = Shape {
+            revision: gallery.revision,
+            width: width as u32,
+            layout: prefs.layout,
+            tile: prefs.tile as u32,
+            captions: prefs.captions,
+        };
+        if self.shape != Some(shape) {
+            let aspects: Vec<f32> = gallery.shown.iter().map(|&at| layout::aspect(&gallery.tiles[at])).collect();
+            let caption = if prefs.captions { CAPTION } else { 0. };
+            self.arrangement = layout::arrange(&aspects, width, prefs.layout, prefs.tile, caption);
+            self.shape = Some(shape);
+        }
+        let cards = subfolders(gallery);
+        self.strip = strip_height(cards.len(), width);
+        self.animate(window);
+        self.scroll = self.scroll.clamp(0., self.max_scroll());
+
+        let top = self.scroll - PAD - self.strip;
+        let height = self.viewport.1;
+        let visible: Vec<usize> = self.arrangement.within(top, top + height).collect();
+        let level = Level::for_width(prefs.tile * window.scale_factor());
+        let down = self.direction >= 0.;
+        let plan = Plan {
+            first: visible.first().copied().unwrap_or(0),
+            last: visible.last().copied().unwrap_or(0),
+            down,
+            level,
+            generation,
+            revision: gallery.revision,
+        };
+        let urgent = (self.plan != Some(plan)).then(|| {
+            self.plan = Some(plan);
+            let (ahead, behind) = if down { (AHEAD, BEHIND) } else { (BEHIND, AHEAD) };
+            let below: Vec<usize> = self.arrangement.within(top + height, top + height * (1. + ahead)).collect();
+            let mut above: Vec<usize> = self.arrangement.within(top - height * behind, top).collect();
+            above.reverse();
+            let (first, second) = if down { (below, above) } else { (above, below) };
+            let covers = cards.iter().filter_map(|&folder| gallery.covers.get(&gallery.folders[folder].id).copied());
+            covers
+                .chain(visible.iter().chain(&first).chain(&second).map(|&place| gallery.shown[place]))
+                .collect::<Vec<_>>()
+        });
+        let warm = (self.warmed != Some((gallery.revision, level))).then(|| {
+            self.warmed = Some((gallery.revision, level));
+            let shown: HashSet<usize> = gallery.shown.iter().copied().collect();
+            gallery
+                .shown
+                .iter()
+                .copied()
+                .chain((0..gallery.tiles.len()).filter(|at| !shown.contains(at)))
+                .collect::<Vec<_>>()
+        });
+        Frame { visible, cards, level, urgent, warm }
+    }
+
+    fn tile(&self, gallery: &Gallery, thumbs: &Thumbs, place: usize) -> AnyElement {
+        let at = gallery.shown[place];
+        let tile = &gallery.tiles[at];
+        let rect = self.arrangement.boxes[place];
+        let selected = gallery.selection.contains(&tile.id);
+        let captions = gallery.prefs.captions;
+        let face_height = rect.h - if captions { CAPTION } else { 0. };
+        let fit = if gallery.prefs.layout == Layout::Grid { ObjectFit::Contain } else { ObjectFit::Cover };
+        let count = if selected { gallery.selection.len() } else { 1 };
+        let weak = self.gallery.clone();
+        let picture = match thumbs.picture(&tile.id) {
+            Some(image) => img(image.clone()).size_full().object_fit(fit).rounded(px(8.)).into_any_element(),
+            None => placeholder(tile, thumbs.has_failed(&tile.id)).into_any_element(),
+        };
+
+        div()
+            .id(("tile", at))
+            .absolute()
+            .left(px(PAD + rect.x))
+            .top(px(PAD + self.strip + rect.y - self.scroll))
+            .w(px(rect.w))
+            .h(px(rect.h))
+            .on_drag(DraggedItems { id: tile.id.clone(), count }, |dragged, _, _, cx| {
+                cx.new(|_| DragChip(plural(dragged.count).into()))
+            })
+            .external_drag_payload(move |dragged: &DraggedItems, _, cx| {
+                let gallery = read(&weak, cx)?;
+                files_payload(gallery.files_of(&gallery.drag_set(&dragged.id)))
+            })
+            .child(
+                div()
+                    .relative()
+                    .w_full()
+                    .h(px(face_height))
+                    .rounded(px(8.))
+                    .bg(rgb(RAISED))
+                    .child(picture)
+                    .children(badges(tile))
+                    .when(selected, |face| {
+                        face.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .rounded(px(8.))
+                                .border_2()
+                                .border_color(rgb(ACCENT)),
+                        )
+                    }),
+            )
+            .when(captions, |card| card.child(caption(tile, selected)))
+            .into_any_element()
+    }
+
+    fn strip_cards(&self, gallery: &Gallery, thumbs: &Thumbs, cards: &[usize], cx: &Context<Self>) -> Vec<AnyElement> {
+        let width = (self.viewport.0 - PAD * 2. - GUTTER).max(60.);
+        let columns = card_columns(width);
+        let card_width = (width - CARD_GAP * (columns - 1) as f32) / columns as f32;
+        cards
+            .iter()
+            .enumerate()
+            .map(|(index, &folder)| {
+                let folder = &gallery.folders[folder];
+                let (column, row) = (index % columns, index / columns);
+                let cover =
+                    gallery.covers.get(&folder.id).and_then(|&at| thumbs.picture(&gallery.tiles[at].id)).cloned();
+                let count = gallery.folder_counts.get(&folder.id).copied().unwrap_or(0);
+                let (open, menu, drop, nest) =
+                    (folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone());
+                div()
+                    .id(("subfolder", index))
+                    .absolute()
+                    .left(px(PAD + column as f32 * (card_width + CARD_GAP)))
+                    .top(px(PAD + row as f32 * (CARD_COVER + CARD_INFO + CARD_GAP) - self.scroll))
+                    .w(px(card_width))
+                    .h(px(CARD_COVER + CARD_INFO))
+                    .rounded(px(10.))
+                    .overflow_hidden()
+                    .bg(rgb(PANEL))
+                    .border_1()
+                    .border_color(rgb(BORDER))
+                    .cursor_pointer()
+                    .hover(|style| style.border_color(rgb(FAINT)))
+                    .drag_over::<DraggedItems>(|style, _, _, _| style.border_color(rgb(ACCENT)).bg(rgb(ACTIVE)))
+                    .drag_over::<DraggedFolder>(|style, _, _, _| style.border_color(rgb(ACCENT)).bg(rgb(ACTIVE)))
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if let Some(gallery) = this.gallery.upgrade() {
+                            gallery.update(cx, |gallery, cx| gallery.set_view(View::Folder(open.clone()), cx));
+                        }
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            if let Some(gallery) = this.gallery.upgrade() {
+                                gallery.update(cx, |gallery, cx| {
+                                    gallery.open_menu(MenuKind::Folder(menu.clone()), event.position, cx)
+                                });
+                            }
+                        }),
+                    )
+                    .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
+                        if let Some(gallery) = this.gallery.upgrade() {
+                            gallery.update(cx, |gallery, cx| {
+                                let ids = gallery.drag_set(&dragged.id);
+                                gallery.add_to_folder(ids, &drop, cx);
+                            });
+                        }
+                    }))
+                    .on_drop(cx.listener(move |this, dragged: &DraggedFolder, _, cx| {
+                        if let Some(gallery) = this.gallery.upgrade() {
+                            gallery.update(cx, |gallery, cx| gallery.move_folder(&dragged.id, Some(nest.clone()), cx));
+                        }
+                    }))
+                    .on_drag(
+                        DraggedFolder { id: folder.id.clone(), name: folder.name.clone().into() },
+                        |dragged, _, _, cx| cx.new(|_| DragChip(dragged.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .h(px(CARD_COVER))
+                            .w_full()
+                            .bg(rgb(RAISED))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .text_color(rgb(FAINT))
+                            .child(match cover {
+                                Some(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                                None => div().text_xl().child("\u{1f4c1}").into_any_element(),
+                            }),
+                    )
+                    .child(
+                        div()
+                            .h(px(CARD_INFO))
+                            .px(px(10.))
+                            .flex()
+                            .flex_row()
+                            .items_center()
+                            .gap(px(6.))
+                            .text_xs()
+                            .children(
+                                folder
+                                    .color
+                                    .as_deref()
+                                    .and_then(hex)
+                                    .map(|color| div().flex_shrink_0().size(px(8.)).rounded_full().bg(rgb(color))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .child(folder.name.clone()),
+                            )
+                            .child(div().flex_shrink_0().text_color(rgb(FAINT)).child(count.to_string())),
+                    )
+                    .into_any_element()
+            })
+            .collect()
+    }
+
+    fn scrollbar(&self) -> Option<AnyElement> {
+        let (top, height, _) = self.thumb()?;
+        let lit = self.grab.is_some();
+        Some(
+            div()
+                .absolute()
+                .right(px(3.))
+                .top(px(top))
+                .w(px(8.))
+                .h(px(height))
+                .rounded(px(4.))
+                .bg(rgba(if lit { 0xffffff66 } else { 0xffffff2e }))
+                .into_any_element(),
         )
     }
 
-    fn band_start(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.blur(cx);
-        let additive = event.modifiers.control || event.modifiers.shift || event.modifiers.platform;
-        if !additive {
-            self.selection.clear();
-            self.anchor = None;
-        }
-        let at = self.content_point(event.position);
-        self.band = Some(Band { start: at, end: at, before: self.selection.clone() });
-        cx.notify();
+    /// While a button is held down for the band, the scrollbar or a tile, follows the pointer anywhere in the window.
+    fn tracker(&self, cx: &Context<Self>) -> AnyElement {
+        let grid = cx.entity();
+        canvas(
+            |_, _, _| {},
+            move |_, _, window, _| {
+                let moved = grid.clone();
+                window.on_mouse_event(move |event: &MouseMoveEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        moved.update(cx, |grid, cx| grid.on_track(event, cx));
+                    }
+                });
+                let released = grid.clone();
+                window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                    if phase == DispatchPhase::Capture {
+                        released.update(cx, |grid, cx| grid.finish_tracking(cx));
+                    }
+                });
+            },
+        )
+        .absolute()
+        .size_full()
+        .into_any_element()
     }
+}
 
-    fn band_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.band = None;
-            return;
-        }
-        let at = self.content_point(event.position);
-        let Some(band) = &mut self.band else { return };
-        band.end = at;
-        let area = band_rect(band);
-        let mut selection = band.before.clone();
-        for (place, rect) in self.boxes.iter().enumerate() {
-            if rect.intersects(&area) {
-                selection.insert(self.tiles[self.shown[place]].id.clone());
+/// What `prepare` found out for this frame: places in the grid, and indexes of tiles for the thumbnails.
+struct Frame {
+    visible: Vec<usize>,
+    cards: Vec<usize>,
+    level: Level,
+    urgent: Option<Vec<usize>>,
+    warm: Option<Vec<usize>>,
+}
+
+impl Render for Grid {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(gallery_entity) = self.gallery.upgrade() else { return div().into_any_element() };
+        let generation = self.thumbs.read(cx).generation;
+        let frame = self.prepare(gallery_entity.read(cx), generation, window);
+        self.thumbs.update(cx, |thumbs, cx| {
+            thumbs.begin_frame(window);
+            let gallery = gallery_entity.read(cx);
+            for &place in &frame.visible {
+                thumbs.touch(&gallery.shown_tile(place).id);
             }
-        }
-        self.selection = selection;
-        cx.notify();
-    }
+            if let Some(urgent) = &frame.urgent {
+                thumbs.plan(urgent.iter().map(|&at| &gallery.tiles[at]), frame.level);
+            }
+            if let Some(warm) = &frame.warm {
+                thumbs.warm(warm.iter().map(|&at| &gallery.tiles[at]));
+            }
+        });
+        self.edge_scroll(window, cx);
 
-    fn band_end(&mut self, cx: &mut Context<Self>) {
-        if self.band.take().is_some() {
-            cx.notify();
-        }
-    }
-
-    pub(super) fn drag_payload(&self, ids: Vec<String>) -> Dragged {
-        let files = ids.iter().filter_map(|id| self.tile(id)?.file.clone()).collect();
-        Dragged { ids: std::sync::Arc::new(ids), files: std::sync::Arc::new(files) }
-    }
-
-    pub(super) fn grid(&mut self, cx: &mut Context<Self>) -> AnyElement {
-        if self.shown.is_empty() {
-            let message = if self.query.text.is_empty() && self.query.kinds.is_empty() && self.query.min_rating == 0 {
-                "Nothing here yet. Drop files on the window, or right-click to import."
-            } else {
-                "Nothing matches the search and filters."
-            };
-            return div()
-                .id("grid-empty")
-                .size_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_color(rgb(DIM))
-                .child(message)
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(|this, event: &MouseDownEvent, _, cx| this.open_menu(MenuKind::Grid, event.position, cx)),
-                )
-                .into_any_element();
-        }
-        let top = self.scroll_top();
-        let (_, height) = self.grid_size();
-        let (low, high) = (top - OVERSCAN, top + height + OVERSCAN);
-        let on_screen: Vec<usize> = self
-            .boxes
-            .iter()
-            .enumerate()
-            .filter(|(_, rect)| rect.y + rect.h >= low && rect.y <= high)
-            .map(|(place, _)| place)
-            .collect();
-        let ids: Vec<String> = on_screen.iter().map(|place| self.tiles[self.shown[*place]].id.clone()).collect();
-        self.on_screen = ids.clone();
-        self.want(ids, cx);
-
-        let group = self.drag_payload(self.selected_ids());
-        let tiles: Vec<AnyElement> = on_screen
-            .into_iter()
-            .map(|place| self.grid_tile(self.shown[place], self.boxes[place], &group, cx))
-            .collect();
+        let gallery = gallery_entity.read(cx);
+        let thumbs = self.thumbs.read(cx);
+        let tiles: Vec<AnyElement> = frame.visible.iter().map(|&place| self.tile(gallery, thumbs, place)).collect();
+        let cards = self.strip_cards(gallery, thumbs, &frame.cards, cx);
         let band = self.band.as_ref().map(band_rect).map(|rect| {
             div()
                 .absolute()
                 .left(px(PAD + rect.x))
-                .top(px(PAD + rect.y))
+                .top(px(PAD + self.strip + rect.y - self.scroll))
                 .w(px(rect.w))
                 .h(px(rect.h))
+                .rounded(px(2.))
                 .border_1()
                 .border_color(rgb(ACCENT))
-                .bg(rgba(0x3b82f633))
+                .bg(rgba(0x5b8cff22))
         });
+        let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery));
+        let tracking = self.band.is_some() || self.grab.is_some() || self.press.is_some();
 
         div()
             .id("grid")
             .size_full()
-            .overflow_y_scroll()
-            .track_scroll(&self.scroll)
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, event: &MouseDownEvent, _, cx| this.band_start(event, cx)))
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.band_move(event, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.band_end(cx)))
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| this.open_menu(MenuKind::Grid, event.position, cx)),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(self.content_height + PAD * 2.))
-                    .children(tiles)
-                    .children(band),
-            )
+            .relative()
+            .overflow_hidden()
+            .on_scroll(cx.listener(Self::on_wheel))
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
+            .children(cards)
+            .children(tiles)
+            .children(band)
+            .children(self.scrollbar())
+            .children(empty)
+            .when(tracking, |grid| grid.child(self.tracker(cx)))
             .into_any_element()
     }
+}
 
-    /// `group` is what dragging a selected tile carries: the whole selection.
-    fn grid_tile(&self, index: usize, rect: Rect, group: &Dragged, cx: &mut Context<Self>) -> AnyElement {
-        let tile = &self.tiles[index];
-        let selected = self.selection.contains(&tile.id);
-        let image = self.thumbs.ready.get(&tile.id).cloned();
-        let failed = self.thumbs.failed.contains(&tile.id);
-        let caption = if self.captions { CAPTION } else { 0. };
-        let id = tile.id.clone();
-        let menu_id = tile.id.clone();
-        let dragged = if selected { group.clone() } else { self.drag_payload(vec![tile.id.clone()]) };
-        let video = tile.kind == "video";
-
-        div()
-            .id(SharedString::from(tile.id.clone()))
-            .absolute()
-            .left(px(PAD + rect.x))
-            .top(px(PAD + rect.y))
-            .w(px(rect.w))
-            .h(px(rect.h))
-            .flex()
-            .flex_col()
-            .cursor_pointer()
-            .on_drag(dragged, |dragged, _, _, cx| {
-                let count = dragged.ids.len();
-                cx.new(|_| DragPreview { count })
-            })
-            .external_drag_payload(|dragged: &Dragged, _, _| {
-                if dragged.files.is_empty() {
-                    return None;
-                }
-                let files = dragged.files.iter().map(|path| (path.clone(), false));
-                Some(ExternalDragPayload::Files(FileDragPaths::new(files)))
-            })
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.blur(cx);
-                    if event.click_count >= 2 {
-                        this.open_viewer(id.clone(), window, cx);
-                        return;
-                    }
-                    this.click_tile(&id, event.modifiers);
-                    cx.notify();
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                    cx.stop_propagation();
-                    this.blur(cx);
-                    if !this.selection.contains(&menu_id) {
-                        this.select_only(&menu_id);
-                    }
-                    this.open_menu(MenuKind::Items, event.position, cx);
-                }),
-            )
-            .child(
-                div()
-                    .relative()
-                    .w_full()
-                    .h(px(rect.h - caption))
-                    .rounded(px(6.))
-                    .overflow_hidden()
-                    .bg(rgb(0x1c1c1c))
-                    .border_2()
-                    .border_color(if selected { rgb(ACCENT) } else { rgb(0x1c1c1c) })
-                    .child(match image {
-                        Some(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
-                        None => placeholder(tile, failed).into_any_element(),
-                    })
-                    .when(video, |frame| {
-                        frame.child(
-                            div()
-                                .absolute()
-                                .top(px(6.))
-                                .left(px(6.))
-                                .px(px(5.))
-                                .rounded(px(4.))
-                                .bg(rgba(0x000000aa))
-                                .text_xs()
-                                .child("\u{25b6} video"),
-                        )
-                    })
-                    .when(tile.rating > 0 && !self.captions, |frame| {
-                        frame.child(
-                            div()
-                                .absolute()
-                                .bottom(px(4.))
-                                .left(px(6.))
-                                .text_xs()
-                                .text_color(rgb(STAR))
-                                .child("\u{2605}".repeat(tile.rating as usize)),
-                        )
-                    }),
-            )
-            .when(self.captions, |card| card.child(caption_lines(tile, selected)))
-            .into_any_element()
+/// The folders inside the folder on screen, shown as cards above its items.
+fn subfolders(gallery: &Gallery) -> Vec<usize> {
+    match &gallery.query.view {
+        View::Folder(id) => gallery.tree.find(id).map(|at| gallery.tree.children(at).to_vec()).unwrap_or_default(),
+        _ => Vec::new(),
     }
+}
 
-    pub(super) fn inspector_open(&self) -> bool {
-        !self.selection.is_empty() || matches!(self.query.view, View::Folder(_) | View::Trash)
+fn card_columns(width: f32) -> usize {
+    (((width + CARD_GAP) / (CARD_MIN + CARD_GAP)).floor() as usize).max(1)
+}
+
+fn strip_height(cards: usize, width: f32) -> f32 {
+    if cards == 0 {
+        return 0.;
     }
+    let rows = cards.div_ceil(card_columns(width)) as f32;
+    rows * (CARD_COVER + CARD_INFO) + (rows - 1.) * CARD_GAP + STRIP_MARGIN
 }
 
 fn band_rect(band: &Band) -> Rect {
-    let (x0, y0) = band.start;
-    let (x1, y1) = band.end;
+    let ((x0, y0), (x1, y1)) = (band.start, band.end);
     Rect { x: x0.min(x1), y: y0.min(y1), w: (x1 - x0).abs(), h: (y1 - y0).abs() }
 }
 
-fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
-    div()
-        .size_full()
-        .flex()
-        .flex_col()
-        .items_center()
-        .justify_center()
-        .gap(px(4.))
-        .p(px(8.))
-        .text_color(rgb(FAINT))
-        .text_sm()
-        .child(if failed { format!("No preview  \u{00b7}  {}", tile.ext.to_uppercase()) } else { tile.ext.to_uppercase() })
-        .when(tile.kind == "bookmark", |face| face.child(div().text_xs().child(tile.name.clone())))
+fn badges(tile: &Tile) -> Vec<AnyElement> {
+    let badge = |text: String| {
+        div().px(px(5.)).py(px(1.)).rounded(px(4.)).bg(rgba(0x000000b0)).text_xs().text_color(rgb(TEXT)).child(text)
+    };
+    let mut corners = Vec::new();
+    let kind = match tile.kind.as_str() {
+        "video" => Some(format!("\u{25b6} {}", tile.duration.map(clock).unwrap_or_else(|| "Video".into()))),
+        "gif" => Some("GIF".to_string()),
+        _ => None,
+    };
+    if let Some(kind) = kind {
+        corners.push(div().absolute().top(px(6.)).left(px(6.)).child(badge(kind)).into_any_element());
+    }
+    if tile.rating > 0 {
+        let stars = badge(format!("\u{2605} {}", tile.rating)).text_color(rgb(STAR));
+        corners.push(div().absolute().top(px(6.)).right(px(6.)).child(stars).into_any_element());
+    }
+    corners
 }
 
-fn caption_lines(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
-    let dimensions = match (tile.width, tile.height) {
-        (Some(w), Some(h)) => format!("  \u{00b7}  {w}\u{00d7}{h}"),
-        _ => String::new(),
-    };
-    let stars = if tile.rating > 0 { format!("  {}", "\u{2605}".repeat(tile.rating as usize)) } else { String::new() };
+fn caption(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
+    let mut meta = tile.ext.to_uppercase();
+    if let (Some(w), Some(h)) = (tile.width, tile.height) {
+        meta.push_str(&format!("  \u{00b7}  {w}\u{00d7}{h}"));
+    }
     div()
         .h(px(CAPTION))
-        .pt(px(4.))
+        .pt(px(6.))
         .px(px(2.))
         .flex()
         .flex_col()
+        .gap(px(1.))
         .overflow_hidden()
         .child(
             div()
@@ -350,16 +782,54 @@ fn caption_lines(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(if selected { rgb(TEXT) } else { rgb(0xc8c8c8) })
+                .text_color(rgb(if selected { TEXT } else { 0xcfd0d5 }))
                 .child(tile.name.clone()),
         )
-        .child(
-            div()
-                .text_xs()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(rgb(DIM))
-                .child(format!("{}{}{}", tile.ext.to_uppercase(), dimensions, stars)),
-        )
+        .child(div().text_xs().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(rgb(FAINT)).child(meta))
+}
+
+/// A tile without a picture yet, or without one at all: a link shows its words, anything else its kind.
+fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
+    let label: SharedString = match tile.ext.as_str() {
+        "" => tile.kind.to_uppercase().into(),
+        ext => ext.to_uppercase().into(),
+    };
+    let face = div().size_full().flex().flex_col().p(px(10.)).gap(px(6.)).overflow_hidden().text_color(rgb(FAINT));
+    if tile.kind == "bookmark" {
+        let site = tile.author.clone();
+        return face
+            .text_xs()
+            .child(div().text_color(rgb(DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(site))
+            .child(div().text_sm().text_color(rgb(TEXT)).font_weight(FontWeight::MEDIUM).child(tile.name.clone()))
+            .child(div().text_color(rgb(DIM)).child(tile.text.chars().take(280).collect::<String>()));
+    }
+    face.items_center().justify_center().text_xs().child(label).when(failed, |face| face.child("No preview"))
+}
+
+fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
+    let query = &gallery.query;
+    let filtered = !query.text.is_empty() || !query.kinds.is_empty() || query.min_rating > 0;
+    let (title, hint) = if filtered {
+        ("No matches", "Try other words, or clear the filters.")
+    } else {
+        match &query.view {
+            View::Trash => ("The trash is empty", "Deleted items wait here until the trash is emptied."),
+            View::Folder(_) => {
+                ("This folder is empty", "Drag items onto it, or drop files here to import them into it.")
+            }
+            _ => ("Nothing here yet", "Drop images and videos on the window, or press Ctrl+O to import."),
+        }
+    };
+    div()
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(6.))
+        .child(div().text_base().text_color(rgb(TEXT)).child(title))
+        .child(div().text_sm().text_color(rgb(DIM)).child(hint))
 }

@@ -1,10 +1,12 @@
 use std::path::Path;
 
+use crate::decode::Bgra;
+
 /// The thumbnail Windows Explorer would show for the file, as BGRA fitted inside `edge`. It covers what the
 /// `image` crate can't read: videos, and AVIF or HEIC when their codecs are installed. Fails rather than
 /// returning a generic file icon.
 #[cfg(windows)]
-pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
     use anyhow::{Context, bail};
     use windows::{
         Win32::{
@@ -14,7 +16,9 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> 
                 DeleteObject, GetDIBits, GetObjectW, HGDIOBJ,
             },
             System::Com::{COINIT_MULTITHREADED, CoInitializeEx},
-            UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY},
+            UI::Shell::{
+                IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_RESIZETOFIT, SIIGBF_THUMBNAILONLY,
+            },
         },
         core::HSTRING,
     };
@@ -57,15 +61,8 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> 
             };
             let mut pixels = vec![0u8; width as usize * height as usize * 4];
             let dc = CreateCompatibleDC(None);
-            let lines = GetDIBits(
-                dc,
-                bitmap,
-                0,
-                height as u32,
-                Some(pixels.as_mut_ptr().cast()),
-                &mut header,
-                DIB_RGB_COLORS,
-            );
+            let lines =
+                GetDIBits(dc, bitmap, 0, height as u32, Some(pixels.as_mut_ptr().cast()), &mut header, DIB_RGB_COLORS);
             let _ = DeleteDC(dc);
             if lines != height {
                 bail!("copying the thumbnail's pixels");
@@ -74,7 +71,7 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> 
             if pixels.chunks_exact(4).all(|pixel| pixel[3] == 0) {
                 pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
             }
-            Ok((width as u32, height as u32, pixels))
+            Ok(Bgra { width: width as u32, height: height as u32, pixels })
         })();
         let _ = DeleteObject(object);
         result
@@ -82,6 +79,6 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> 
 }
 
 #[cfg(not(windows))]
-pub fn thumbnail(path: &Path, _edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+pub fn thumbnail(path: &Path, _edge: u32) -> anyhow::Result<Bgra> {
     anyhow::bail!("no thumbnailer for {} on this system", path.display())
 }

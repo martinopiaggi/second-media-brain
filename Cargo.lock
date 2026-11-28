@@ -18,13 +18,19 @@ version = "0.1.0"
 dependencies = [
  "abacus-core",
  "anyhow",
+ "futures",
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "rayon",
  "rusqlite",
+ "serde",
  "serde_json",
  "smallvec",
+ "tempfile",
+ "unicode-segmentation",
  "windows 0.62.2",
+ "zune-jpeg",
 ]
 
 [[package]]

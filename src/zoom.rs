@@ -12,11 +12,7 @@ pub struct Transform {
     pub y: f32,
 }
 
-pub const FIT: Transform = Transform {
-    scale: 1.0,
-    x: 0.0,
-    y: 0.0,
-};
+pub const FIT: Transform = Transform { scale: 1.0, x: 0.0, y: 0.0 };
 const MIN_VIEW_SCALE: f32 = 0.05;
 
 pub fn fitted_box(bounds: Size, natural: Size) -> Option<Size> {
@@ -24,10 +20,7 @@ pub fn fitted_box(bounds: Size, natural: Size) -> Option<Size> {
         return None;
     }
     let scale = (bounds.w / natural.w).min(bounds.h / natural.h).min(1.);
-    Some(Size {
-        w: natural.w * scale,
-        h: natural.h * scale,
-    })
+    Some(Size { w: natural.w * scale, h: natural.h * scale })
 }
 
 pub fn clamp_scale(scale: f32, actual: f32) -> f32 {
@@ -39,27 +32,15 @@ pub fn clamp_pan(point: (f32, f32), scale: f32, fitted: Size, bounds: Size) -> (
     let max_x = ((fitted.w * scale - bounds.w) / 2.).max(0.);
     let max_y = ((fitted.h * scale - bounds.h) / 2.).max(0.);
     (
-        if max_x > 0. {
-            point.0.clamp(-max_x, max_x)
-        } else {
-            0.
-        },
-        if max_y > 0. {
-            point.1.clamp(-max_y, max_y)
-        } else {
-            0.
-        },
+        if max_x > 0. { point.0.clamp(-max_x, max_x) } else { 0. },
+        if max_y > 0. { point.1.clamp(-max_y, max_y) } else { 0. },
     )
 }
 
 /// Keep the image point under `cursor` (relative to the viewport center) when the scale changes.
 pub fn zoom_at_point(previous: Transform, cursor: (f32, f32), scale: f32) -> Transform {
     let ratio = scale / previous.scale;
-    Transform {
-        scale,
-        x: cursor.0 - (cursor.0 - previous.x) * ratio,
-        y: cursor.1 - (cursor.1 - previous.y) * ratio,
-    }
+    Transform { scale, x: cursor.0 - (cursor.0 - previous.x) * ratio, y: cursor.1 - (cursor.1 - previous.y) * ratio }
 }
 
 pub fn is_at_fit(transform: Transform) -> bool {
@@ -72,11 +53,7 @@ pub fn pixel_ratio(scale: f32, fitted: Size, natural: Size) -> f32 {
 
 pub fn format_zoom(ratio: f32) -> String {
     let percent = ratio * 100.;
-    if percent < 10. {
-        format!("{percent:.1}%")
-    } else {
-        format!("{}%", percent.round() as i32)
-    }
+    if percent < 10. { format!("{percent:.1}%") } else { format!("{}%", percent.round() as i32) }
 }
 
 /// Where to put the image inside the stage, origin at the stage's top left.
@@ -103,47 +80,24 @@ mod tests {
             fitted_box(Size { w: 1000., h: 600. }, Size { w: 1000., h: 2000. }),
             Some(Size { w: 300., h: 600. })
         );
-        assert_eq!(
-            fitted_box(Size { w: 1000., h: 600. }, Size { w: 200., h: 100. }),
-            Some(Size { w: 200., h: 100. })
-        );
-        assert_eq!(
-            fitted_box(Size { w: 0., h: 600. }, Size { w: 200., h: 100. }),
-            None
-        );
+        assert_eq!(fitted_box(Size { w: 1000., h: 600. }, Size { w: 200., h: 100. }), Some(Size { w: 200., h: 100. }));
+        assert_eq!(fitted_box(Size { w: 0., h: 600. }, Size { w: 200., h: 100. }), None);
     }
 
     #[test]
     fn zoom_keeps_the_point_under_the_cursor() {
-        let previous = Transform {
-            scale: 2.,
-            x: 80.,
-            y: -50.,
-        };
+        let previous = Transform { scale: 2., x: 80., y: -50. };
         let cursor = (-170., 130.);
         let next = zoom_at_point(previous, cursor, 3.5);
-        assert_eq!(
-            (cursor.0 - previous.x) / previous.scale,
-            (cursor.0 - next.x) / next.scale
-        );
-        assert_eq!(
-            (cursor.1 - previous.y) / previous.scale,
-            (cursor.1 - next.y) / next.scale
-        );
+        assert_eq!((cursor.0 - previous.x) / previous.scale, (cursor.0 - next.x) / next.scale);
+        assert_eq!((cursor.1 - previous.y) / previous.scale, (cursor.1 - next.y) / next.scale);
     }
 
     #[test]
     fn zooming_in_and_out_restores_the_transform() {
-        let previous = Transform {
-            scale: 1.,
-            x: 40.,
-            y: 20.,
-        };
+        let previous = Transform { scale: 1., x: 40., y: 20. };
         let point = (100., 80.);
-        assert_eq!(
-            zoom_at_point(zoom_at_point(previous, point, 4.), point, 1.),
-            previous
-        );
+        assert_eq!(zoom_at_point(zoom_at_point(previous, point, 4.), point, 1.), previous);
     }
 
     #[test]
@@ -157,23 +111,11 @@ mod tests {
     #[test]
     fn panning_stops_at_the_edges() {
         let bounds = Size { w: 1000., h: 600. };
-        assert_eq!(
-            clamp_pan((5000., -5000.), 2., Size { w: 1000., h: 500. }, bounds),
-            (500., -200.)
-        );
-        assert_eq!(
-            clamp_pan((5000., -5000.), 0.05, Size { w: 100., h: 100. }, bounds),
-            (0., 0.)
-        );
+        assert_eq!(clamp_pan((5000., -5000.), 2., Size { w: 1000., h: 500. }, bounds), (500., -200.));
+        assert_eq!(clamp_pan((5000., -5000.), 0.05, Size { w: 100., h: 100. }, bounds), (0., 0.));
         assert_eq!(clamp_pan((100., 100.), 1., bounds, bounds), (0., 0.));
-        assert_eq!(
-            clamp_pan((100., 100.), 1., Size { w: 400., h: 1000. }, bounds),
-            (0., 100.)
-        );
-        assert_eq!(
-            clamp_pan((100., 100.), 1., Size { w: 1400., h: 300. }, bounds),
-            (100., 0.)
-        );
+        assert_eq!(clamp_pan((100., 100.), 1., Size { w: 400., h: 1000. }, bounds), (0., 100.));
+        assert_eq!(clamp_pan((100., 100.), 1., Size { w: 1400., h: 300. }, bounds), (100., 0.));
     }
 
     #[test]

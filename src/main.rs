@@ -2,8 +2,9 @@ mod app;
 
 use std::{path::PathBuf, time::Instant};
 
+use abacus_desktop::catalog;
 use anyhow::{Context as _, bail};
-use gpui::{App, Bounds, SharedString, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, Focusable, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 
 fn main() {
@@ -16,40 +17,33 @@ fn main() {
 fn run() -> anyhow::Result<()> {
     let args = Args::parse()?;
     let started = Instant::now();
-    let catalog = abacus_desktop::load(&args.library, args.thumbs.as_deref())?;
-    let loaded = started.elapsed();
+    let catalog = catalog::load(&args.library, args.thumbs.as_deref())?;
     let trashed = catalog.tiles.iter().filter(|tile| tile.trashed.is_some()).count();
-    let with_thumb = catalog.tiles.iter().filter(|tile| tile.thumb.is_some()).count();
     println!(
-        "catalog: {} items ({} in the trash, {} with a thumbnail) from {} in {} ms",
+        "catalog: {} items ({trashed} in the trash) and {} folders from {} in {} ms",
         catalog.tiles.len(),
-        trashed,
-        with_thumb,
+        catalog.folders.len(),
         catalog.source,
-        loaded.as_millis()
+        started.elapsed().as_millis()
     );
-    let folders = abacus_desktop::list_folders(&catalog.library)?;
-    println!("folders: {}", folders.len());
     if args.check {
         return Ok(());
     }
 
     application().run(move |cx: &mut App| {
-        let bounds = Bounds::centered(None, size(px(1400.0), px(900.0)), cx);
+        cx.bind_keys(app::input_bindings());
+        let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                titlebar: Some(gpui::TitlebarOptions {
-                    title: Some(SharedString::from("Abacus")),
-                    ..Default::default()
-                }),
+                window_min_size: Some(size(px(960.), px(560.))),
+                titlebar: Some(TitlebarOptions { title: Some(SharedString::from("Abacus")), ..Default::default() }),
                 ..Default::default()
             },
             |window, cx| {
-                let view = cx.new(|cx| app::Gallery::new(catalog, folders, cx));
-                let focus = view.read(cx).focus_handle();
-                focus.focus(window, cx);
-                view
+                let gallery = cx.new(|cx| app::Gallery::new(catalog, window, cx));
+                gallery.read(cx).focus_handle(cx).focus(window, cx);
+                gallery
             },
         );
         if let Err(err) = opened {
@@ -77,26 +71,20 @@ impl Args {
         while let Some(arg) = args.next() {
             match arg.as_str() {
                 "--check" => check = true,
-                "--thumbs" => {
-                    thumbs = Some(PathBuf::from(args.next().context("--thumbs needs a folder")?));
-                }
+                "--thumbs" => thumbs = Some(PathBuf::from(args.next().context("--thumbs needs a folder")?)),
                 "--help" | "-h" => {
                     println!("abacus-desktop [library] [--thumbs folder] [--check]");
                     std::process::exit(0);
                 }
                 other if other.starts_with('-') => bail!("unknown argument {other}"),
-                other => {
-                    if library.is_some() {
-                        bail!("only one library folder");
-                    }
-                    library = Some(PathBuf::from(other));
-                }
+                other if library.is_some() => bail!("only one library folder, not also {other}"),
+                other => library = Some(PathBuf::from(other)),
             }
         }
         let library = library
             .or_else(|| std::env::var_os("ABACUS_LIBRARY").map(PathBuf::from))
             .or_else(app::remembered_library)
-            .or_else(abacus_desktop::default_library)
+            .or_else(catalog::default_library)
             .context("pass the library folder, or set ABACUS_LIBRARY")?;
         Ok(Args { library, thumbs, check })
     }

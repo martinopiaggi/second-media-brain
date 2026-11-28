@@ -1,206 +1,276 @@
 mod board;
 mod grid;
+mod input;
+mod inspector;
 mod menu;
-mod panels;
+mod prefs;
+mod sidebar;
+mod system;
+mod theme;
+mod thumbs;
+mod toolbar;
 mod viewer;
-mod widgets;
 
 use std::{
-    collections::{HashMap, HashSet, VecDeque},
-    path::{Path, PathBuf},
-    sync::Arc,
+    collections::{HashMap, HashSet},
+    path::PathBuf,
 };
 
 use abacus_desktop::{
-    Catalog, Direction, Layout, LibraryFolder, Query, Rect, SortKey, Stats, Tile, View, create_folder,
-    delete_folders, delete_forever, folder_counts, grid_thumb, import_file, matching, rename_folder, restore,
-    set_folders, set_name, set_notes, set_rating, set_tags, stats, subtree, tag_counts, trash,
+    catalog::{self, Catalog, Folder, Tile},
+    layout::{Direction, Layout},
+    query::{self, Query, SortKey, Stats, Tree, View},
+    store::{self, Field, Store},
 };
 use gpui::{
-    ClipboardItem, Context, ExternalPaths, FocusHandle, KeyDownEvent, Modifiers, RenderImage, ScrollHandle, Window,
-    div, prelude::*, px, rgb,
+    App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers,
+    Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px, rgb,
 };
-use smallvec::smallvec;
 
 use board::Board;
-use grid::Band;
-use menu::{Menu, Picker};
+use grid::Grid;
+use inspector::Inspector;
+use menu::{Confirm, Menu, MenuKind, Picker};
+use prefs::{MAX_TILE, MIN_TILE, Prefs};
+use sidebar::Sidebar;
+use theme::*;
+use thumbs::{Thumbs, ThumbsEvent};
+use toolbar::Toolbar;
 use viewer::Viewer;
-use widgets::*;
 
-const TILE: f32 = 168.0;
-const MIN_TILE: f32 = 96.0;
-const MAX_TILE: f32 = 320.0;
-const PAD: f32 = 12.0;
-const BAR: f32 = 48.0;
-const STATUS: f32 = 26.0;
-const SIDEBAR: f32 = 220.0;
-const INSPECTOR: f32 = 290.0;
-const MAX_IN_FLIGHT: usize = 6;
-const ADMIT_PER_FRAME: usize = 6;
-const CACHE_LIMIT: usize = 480;
+pub use input::bindings as input_bindings;
+pub use prefs::remembered_library;
 
-#[derive(Clone, PartialEq, Eq)]
-enum Field {
-    None,
-    Search,
-    Name,
-    Tag,
-    Notes,
-    FolderName(String),
+pub const SIDEBAR: f32 = 232.0;
+pub const INSPECTOR: f32 = 300.0;
+pub const TOOLBAR: f32 = 48.0;
+pub const STATUS: f32 = 26.0;
+const TILE_STEP: f32 = 24.0;
+
+/// What the grid should do after the gallery changed: it owns the scroll position.
+pub enum GalleryEvent {
+    ViewChanged,
+    Reveal(String),
 }
 
-enum Confirm {
-    DeleteForever(Vec<String>),
-    EmptyTrash,
-    DeleteFolder(String),
-}
-
-#[derive(Default)]
-struct Thumbs {
-    ready: HashMap<String, Arc<RenderImage>>,
-    pending: VecDeque<(String, Arc<RenderImage>)>,
-    in_flight: HashSet<String>,
-    queued: VecDeque<String>,
-    queued_set: HashSet<String>,
-    failed: HashSet<String>,
-}
-
+/// The library on screen: its items and folders, what is shown and selected, and the views that draw them. Views
+/// read this and are told when it changes; whatever moves at frame rate (scrolling, zooming, dragging) lives in the
+/// view it belongs to, so the rest of the window isn't drawn again for it.
 pub struct Gallery {
-    library: PathBuf,
-    tiles: Vec<Tile>,
+    store: Store,
+    pub(super) tiles: Vec<Tile>,
     index: HashMap<String, usize>,
-    folders: Vec<LibraryFolder>,
+    pub(super) folders: Vec<Folder>,
+    pub(super) tree: Tree,
     folder_ids: HashSet<String>,
-    query: Query,
-    shown: Vec<usize>,
-    stats: Stats,
-    tags: Vec<(String, usize)>,
-    folder_counts: HashMap<String, usize>,
-    selection: HashSet<String>,
+    pub(super) query: Query,
+    pub(super) shown: Vec<usize>,
+    places: HashMap<String, usize>,
+    pub(super) stats: Stats,
+    pub(super) tags: Vec<(String, usize)>,
+    pub(super) folder_counts: HashMap<String, usize>,
+    /// The item each folder shows on its card: the newest one with a picture.
+    pub(super) covers: HashMap<String, usize>,
+    pub(super) selection: HashSet<String>,
     anchor: Option<String>,
-    focus: FocusHandle,
-    scroll: ScrollHandle,
-    viewport: (f32, f32),
-    layout: Layout,
-    captions: bool,
-    /// Where each shown item sits in the grid, in `shown` order, and the height they take.
-    boxes: Vec<Rect>,
-    content_height: f32,
-    /// Ids of the tiles built in the last frame: their thumbnails are the ones worth keeping.
-    on_screen: Vec<String>,
-    band: Option<Band>,
+    pub(super) prefs: Prefs,
+    pub(super) status: SharedString,
+    /// Bumped whenever what the grid shows changes.
+    pub(super) revision: u64,
+    /// The folder being renamed in the sidebar.
+    pub(super) renaming: Option<String>,
     menu: Option<Menu>,
     picker: Option<Picker>,
-    tile_size: f32,
-    thumbs: Thumbs,
-    viewer: Option<Viewer>,
-    viewer_gen: u64,
-    stale: Vec<Arc<RenderImage>>,
-    board: Option<Board>,
-    field: Field,
-    draft: String,
-    status: String,
     confirm: Option<Confirm>,
-    /// The keyboard shortcuts sheet is open.
     help: bool,
+    focus: FocusHandle,
+    pub(super) thumbs: Entity<Thumbs>,
+    toolbar: Entity<Toolbar>,
+    sidebar: Entity<Sidebar>,
+    grid: Entity<Grid>,
+    inspector: Entity<Inspector>,
+    viewer: Option<Entity<Viewer>>,
+    board: Option<Entity<Board>>,
+    _subscriptions: Vec<Subscription>,
+}
+
+impl EventEmitter<GalleryEvent> for Gallery {}
+
+impl Focusable for Gallery {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
 }
 
 impl Gallery {
-    pub fn new(catalog: Catalog, folders: Vec<LibraryFolder>, cx: &mut Context<Self>) -> Self {
-        let prefs = Prefs::load();
-        let mut gallery = Self {
-            library: catalog.library,
+    pub fn new(catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut prefs = Prefs::load();
+        prefs.library = Some(catalog.library.clone());
+        let this = cx.entity();
+        let focus = cx.focus_handle();
+        let thumbs = cx.new(|cx| Thumbs::new(&catalog.library, cx));
+        let toolbar = cx.new(|cx| Toolbar::new(this.downgrade(), window, cx));
+        let sidebar = cx.new(|cx| Sidebar::new(this.downgrade(), window, cx));
+        let grid = cx.new(|cx| Grid::new(this.downgrade(), thumbs.clone(), focus.clone(), cx));
+        let inspector = cx.new(|cx| Inspector::new(this.downgrade(), thumbs.clone(), window, cx));
+        let subscriptions = vec![cx.subscribe(&thumbs, |this, _, event: &ThumbsEvent, cx| {
+            let ThumbsEvent::Failed(message) = event;
+            this.status = message.clone().into();
+            cx.notify();
+        })];
+        let mut gallery = Gallery {
+            store: Store::open(&catalog.library),
             tiles: catalog.tiles,
             index: HashMap::new(),
-            folders,
+            folders: catalog.folders,
+            tree: Tree::default(),
             folder_ids: HashSet::new(),
             query: Query { sort: prefs.sort, descending: prefs.descending, ..Query::default() },
             shown: Vec::new(),
+            places: HashMap::new(),
             stats: Stats::default(),
             tags: Vec::new(),
             folder_counts: HashMap::new(),
+            covers: HashMap::new(),
             selection: HashSet::new(),
             anchor: None,
-            focus: cx.focus_handle(),
-            scroll: ScrollHandle::new(),
-            viewport: (1400., 900.),
-            layout: prefs.layout,
-            captions: prefs.captions,
-            boxes: Vec::new(),
-            content_height: 0.,
-            on_screen: Vec::new(),
-            band: None,
+            prefs,
+            status: SharedString::default(),
+            revision: 0,
+            renaming: None,
             menu: None,
             picker: None,
-            tile_size: prefs.tile,
-            thumbs: Thumbs::default(),
-            viewer: None,
-            viewer_gen: 0,
-            stale: Vec::new(),
-            board: None,
-            field: Field::None,
-            draft: String::new(),
-            status: String::new(),
             confirm: None,
             help: false,
+            focus,
+            thumbs,
+            toolbar,
+            sidebar,
+            grid,
+            inspector,
+            viewer: None,
+            board: None,
+            _subscriptions: subscriptions,
         };
         gallery.refresh();
+        gallery.save_prefs();
         gallery
     }
 
-    pub fn focus_handle(&self) -> FocusHandle {
-        self.focus.clone()
-    }
-
-    /// Recomputes everything derived from the tiles, the folders and the query. Call it after any change to them.
+    /// Everything derived from the items, the folders and the query. Run it after changing any of them.
     fn refresh(&mut self) {
-        self.index = self.tiles.iter().enumerate().map(|(index, tile)| (tile.id.clone(), index)).collect();
+        self.index = self.tiles.iter().enumerate().map(|(at, tile)| (tile.id.clone(), at)).collect();
         self.folder_ids = self.folders.iter().map(|folder| folder.id.clone()).collect();
+        self.tree = Tree::new(&self.folders);
         if let View::Folder(id) = &self.query.view
             && !self.folder_ids.contains(id)
         {
             self.query.view = View::All;
         }
-        self.shown = matching(&self.tiles, &self.folder_ids, &self.query);
-        self.stats = stats(&self.tiles, &self.folder_ids);
-        self.tags = tag_counts(&self.tiles);
-        self.folder_counts = folder_counts(&self.tiles);
+        self.shown = query::matching(&self.tiles, &self.folder_ids, &self.query);
+        self.places = self.shown.iter().enumerate().map(|(place, &at)| (self.tiles[at].id.clone(), place)).collect();
+        self.stats = query::stats(&self.tiles, &self.folder_ids);
+        self.tags = query::tag_counts(&self.tiles);
+        self.folder_counts = query::folder_counts(&self.tiles);
+        self.covers.clear();
+        for (at, tile) in self.tiles.iter().enumerate().filter(|(_, tile)| tile.trashed.is_none() && tile.is_visual()) {
+            for folder in &tile.folders {
+                let newer = self.covers.get(folder).is_none_or(|&have| self.tiles[have].created < tile.created);
+                if newer {
+                    self.covers.insert(folder.clone(), at);
+                }
+            }
+        }
         let index = &self.index;
         self.selection.retain(|id| index.contains_key(id));
-        let viewed_gone = self.viewer.as_ref().is_some_and(|viewer| !index.contains_key(&viewer.id));
-        if viewed_gone {
-            self.drop_viewer();
+        self.revision += 1;
+    }
+
+    pub(super) fn tile(&self, id: &str) -> Option<&Tile> {
+        self.index.get(id).map(|&at| &self.tiles[at])
+    }
+
+    pub(super) fn folder(&self, id: &str) -> Option<&Folder> {
+        self.tree.find(id).map(|at| &self.folders[at])
+    }
+
+    pub(super) fn place(&self, id: &str) -> Option<usize> {
+        self.places.get(id).copied()
+    }
+
+    pub(super) fn shown_tile(&self, place: usize) -> &Tile {
+        &self.tiles[self.shown[place]]
+    }
+
+    pub(super) fn inspector_open(&self) -> bool {
+        !self.selection.is_empty() || matches!(self.query.view, View::Folder(_) | View::Trash)
+    }
+
+    pub(super) fn board_open(&self) -> bool {
+        self.board.is_some()
+    }
+
+    fn report<T>(&mut self, result: anyhow::Result<T>, done: impl Into<SharedString>) -> Option<T> {
+        match result {
+            Ok(value) => {
+                self.status = done.into();
+                Some(value)
+            }
+            Err(err) => {
+                self.status = format!("{err:#}").into();
+                None
+            }
         }
     }
 
-    fn tile(&self, id: &str) -> Option<&Tile> {
-        self.index.get(id).and_then(|index| self.tiles.get(*index))
+    fn save_prefs(&mut self) {
+        if let Err(err) = self.prefs.save() {
+            self.status = format!("{err:#}").into();
+        }
     }
 
-    fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
-        self.blur(cx);
-        self.save_board();
-        self.board = None;
+    // Views and queries.
+
+    pub(super) fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
+        self.close_board(cx);
+        if let View::Folder(id) = &view
+            && let Some(at) = self.tree.find(id)
+        {
+            let ancestors: Vec<String> =
+                self.tree.ancestors(at).into_iter().map(|at| self.folders[at].id.clone()).collect();
+            if ancestors.iter().any(|id| !self.prefs.expanded.contains(id)) {
+                self.prefs.expanded.extend(ancestors);
+                self.save_prefs();
+            }
+        }
         self.query.view = view;
         self.selection.clear();
         self.anchor = None;
         self.refresh();
-        self.scroll_to_top();
+        cx.emit(GalleryEvent::ViewChanged);
         cx.notify();
     }
 
-    fn set_query(&mut self, change: impl FnOnce(&mut Query), cx: &mut Context<Self>) {
+    pub(super) fn set_query(&mut self, change: impl FnOnce(&mut Query), cx: &mut Context<Self>) {
         change(&mut self.query);
         self.refresh();
-        self.scroll_to_top();
+        self.prefs.sort = self.query.sort;
+        self.prefs.descending = self.query.descending;
         self.save_prefs();
+        cx.emit(GalleryEvent::ViewChanged);
         cx.notify();
     }
 
-    /// A new sort key starts in the direction people expect of it: names A to Z, everything else largest first.
-    fn set_sort(&mut self, key: SortKey, descending: Option<bool>, cx: &mut Context<Self>) {
-        let descending = descending.unwrap_or(if key == self.query.sort { self.query.descending } else { key != SortKey::Name });
+    pub(super) fn set_search(&mut self, text: String, cx: &mut Context<Self>) {
+        if text != self.query.text {
+            self.set_query(|query| query.text = text, cx);
+        }
+    }
+
+    /// A new sort key starts the way people expect of it: names A to Z, everything else largest first.
+    pub(super) fn set_sort(&mut self, key: SortKey, descending: Option<bool>, cx: &mut Context<Self>) {
+        let descending =
+            descending.unwrap_or(if key == self.query.sort { self.query.descending } else { key != SortKey::Name });
         self.set_query(
             |query| {
                 query.sort = key;
@@ -211,19 +281,468 @@ impl Gallery {
         );
     }
 
-    fn save_prefs(&self) {
-        Prefs {
-            tile: self.tile_size,
-            sort: self.query.sort,
-            descending: self.query.descending,
-            layout: self.layout,
-            captions: self.captions,
-            library: Some(self.library.clone()),
-        }
-        .save();
+    pub(super) fn set_layout(&mut self, layout: Layout, cx: &mut Context<Self>) {
+        self.prefs.layout = layout;
+        self.save_prefs();
+        cx.notify();
     }
 
-    fn choose_library(&mut self, cx: &mut Context<Self>) {
+    pub(super) fn toggle_captions(&mut self, cx: &mut Context<Self>) {
+        self.prefs.captions = !self.prefs.captions;
+        self.save_prefs();
+        cx.notify();
+    }
+
+    pub(super) fn resize_tiles(&mut self, steps: f32, cx: &mut Context<Self>) {
+        self.prefs.tile = (self.prefs.tile + steps * TILE_STEP).clamp(MIN_TILE, MAX_TILE);
+        self.save_prefs();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_expanded(&mut self, folder: &str, cx: &mut Context<Self>) {
+        if !self.prefs.expanded.remove(folder) {
+            self.prefs.expanded.insert(folder.to_string());
+        }
+        self.save_prefs();
+        cx.notify();
+    }
+
+    pub(super) fn toggle_tags(&mut self, cx: &mut Context<Self>) {
+        self.prefs.tags_open = !self.prefs.tags_open;
+        self.save_prefs();
+        cx.notify();
+    }
+
+    // Selection.
+
+    /// The selected ids in the order the grid shows them; selected items the grid doesn't show come last.
+    pub(super) fn selected_ids(&self) -> Vec<String> {
+        let mut ids: Vec<(usize, &String)> =
+            self.selection.iter().map(|id| (self.places.get(id).copied().unwrap_or(usize::MAX), id)).collect();
+        ids.sort_unstable();
+        ids.into_iter().map(|(_, id)| id.clone()).collect()
+    }
+
+    pub(super) fn single(&self) -> Option<&Tile> {
+        match self.selection.len() {
+            1 => self.selection.iter().next().and_then(|id| self.tile(id)),
+            _ => None,
+        }
+    }
+
+    /// What dragging the item carries: the selection when the item is part of it, else the item alone.
+    pub(super) fn drag_set(&self, id: &str) -> Vec<String> {
+        if self.selection.contains(id) { self.selected_ids() } else { vec![id.to_string()] }
+    }
+
+    pub(super) fn files_of(&self, ids: &[String]) -> Vec<PathBuf> {
+        ids.iter().filter_map(|id| self.tile(id)?.file.clone()).collect()
+    }
+
+    pub(super) fn select_only(&mut self, id: &str, cx: &mut Context<Self>) {
+        self.selection = HashSet::from([id.to_string()]);
+        self.anchor = Some(id.to_string());
+        cx.notify();
+    }
+
+    pub(super) fn set_selection(&mut self, selection: HashSet<String>, cx: &mut Context<Self>) {
+        if selection != self.selection {
+            self.selection = selection;
+            cx.notify();
+        }
+    }
+
+    pub(super) fn click_tile(&mut self, id: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
+        if command(&modifiers) {
+            if !self.selection.remove(id) {
+                self.selection.insert(id.to_string());
+            }
+            self.anchor = Some(id.to_string());
+        } else if modifiers.shift
+            && let Some((from, to)) =
+                self.anchor.as_deref().and_then(|anchor| Some((self.place(anchor)?, self.place(id)?)))
+        {
+            let (low, high) = (from.min(to), from.max(to));
+            self.selection = (low..=high).map(|place| self.shown_tile(place).id.clone()).collect();
+        } else if !self.selection.contains(id) || self.selection.len() == 1 {
+            self.selection = HashSet::from([id.to_string()]);
+            self.anchor = Some(id.to_string());
+        }
+        cx.notify();
+    }
+
+    /// A plain click on a tile of a selection selects only it, once the button comes up without a drag: pressing
+    /// it must leave the selection whole, to drag them all.
+    pub(super) fn release_tile(&mut self, id: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
+        if !command(&modifiers) && !modifiers.shift && self.selection.len() > 1 && self.selection.contains(id) {
+            self.select_only(id, cx);
+        }
+    }
+
+    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
+        self.selection = self.shown.iter().map(|&at| self.tiles[at].id.clone()).collect();
+        cx.notify();
+    }
+
+    pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
+        self.selection.clear();
+        self.anchor = None;
+        cx.notify();
+    }
+
+    fn move_selection(&mut self, direction: Direction, cx: &mut Context<Self>) {
+        if self.shown.is_empty() {
+            return;
+        }
+        let current = self.anchor.as_deref().and_then(|anchor| self.place(anchor));
+        let next = match current {
+            Some(place) => self.grid.read(cx).neighbor(place, direction).unwrap_or(place),
+            None => 0,
+        };
+        let id = self.shown_tile(next).id.clone();
+        self.select_only(&id, cx);
+        cx.emit(GalleryEvent::Reveal(id));
+    }
+
+    // Edits. Each change is written first and kept only once it is written.
+
+    fn edit(&mut self, ids: &[String], field: Field, done: impl Into<SharedString>, change: impl Fn(&mut Tile)) {
+        let changed: Vec<Tile> = ids
+            .iter()
+            .filter_map(|id| self.tile(id))
+            .map(|tile| {
+                let mut tile = tile.clone();
+                change(&mut tile);
+                tile
+            })
+            .collect();
+        let refs: Vec<&Tile> = changed.iter().collect();
+        if self.report(self.store.save(&refs, field), done).is_some() {
+            for tile in changed {
+                if let Some(&at) = self.index.get(&tile.id) {
+                    self.tiles[at] = tile;
+                }
+            }
+        }
+        self.refresh();
+    }
+
+    pub(super) fn rate(&mut self, rating: u8, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return;
+        }
+        let rating = match self.single() {
+            Some(tile) if tile.rating == rating => 0,
+            _ => rating.min(5),
+        };
+        self.edit(&ids, Field::Rating, if rating == 0 { "Rating cleared" } else { "Rating saved" }, |tile| {
+            tile.rating = rating
+        });
+        cx.notify();
+    }
+
+    pub(super) fn set_name(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        let name = store::clean_name(name, 120);
+        if self.tile(id).is_some_and(|tile| tile.name != name) {
+            self.edit(&[id.to_string()], Field::Name, "Name saved", |tile| tile.name = name.clone());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_notes(&mut self, id: &str, notes: &str, cx: &mut Context<Self>) {
+        let notes = notes.trim().to_string();
+        if self.tile(id).is_some_and(|tile| tile.notes != notes) {
+            self.edit(&[id.to_string()], Field::Notes, "Notes saved", |tile| tile.notes = notes.clone());
+            cx.notify();
+        }
+    }
+
+    pub(super) fn add_tag(&mut self, ids: Vec<String>, tag: &str, cx: &mut Context<Self>) {
+        let tag = tag.trim().trim_start_matches('#').trim().to_string();
+        if tag.is_empty() || ids.is_empty() {
+            return;
+        }
+        let done = format!("Tagged {} with #{tag}", plural(ids.len()));
+        self.edit(&ids, Field::Tags, done, |tile| {
+            let mut tags = tile.tags.clone();
+            tags.push(tag.clone());
+            tile.tags = store::normalize_tags(&tags);
+        });
+        cx.notify();
+    }
+
+    pub(super) fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        self.edit(&ids, Field::Tags, format!("Removed #{tag}"), |tile| {
+            tile.tags.retain(|have| !have.eq_ignore_ascii_case(tag))
+        });
+        cx.notify();
+    }
+
+    /// For one item, toggles the folder. For many, adds them all unless all are in it already.
+    pub(super) fn toggle_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        let all_in =
+            ids.iter().filter_map(|id| self.tile(id)).all(|tile| tile.folders.iter().any(|have| have == folder));
+        let done = if all_in { "Removed from the folder" } else { "Added to the folder" };
+        self.edit(&ids, Field::Folders, done, |tile| {
+            tile.folders.retain(|have| have != folder);
+            if !all_in {
+                tile.folders.push(folder.to_string());
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn add_to_folder(&mut self, ids: Vec<String>, folder: &str, cx: &mut Context<Self>) {
+        let name = self.folder(folder).map(|have| have.name.clone()).unwrap_or_default();
+        self.edit(&ids, Field::Folders, format!("Added {} to {name}", plural(ids.len())), |tile| {
+            if !tile.folders.iter().any(|have| have == folder) {
+                tile.folders.push(folder.to_string());
+            }
+        });
+        cx.notify();
+    }
+
+    /// Moving takes the items out of the folder on screen, or out of every folder when the view isn't one, as the
+    /// web app does.
+    pub(super) fn move_to_folder(&mut self, ids: Vec<String>, folder: &str, cx: &mut Context<Self>) {
+        let from = match &self.query.view {
+            View::Folder(id) => Some(id.clone()),
+            _ => None,
+        };
+        let name = self.folder(folder).map(|have| have.name.clone()).unwrap_or_default();
+        self.edit(&ids, Field::Folders, format!("Moved {} to {name}", plural(ids.len())), |tile| {
+            match &from {
+                Some(from) => tile.folders.retain(|have| have != from),
+                None => tile.folders.clear(),
+            }
+            if !tile.folders.iter().any(|have| have == folder) {
+                tile.folders.push(folder.to_string());
+            }
+        });
+        cx.notify();
+    }
+
+    pub(super) fn remove_from_folder(&mut self, ids: Vec<String>, folder: &str, cx: &mut Context<Self>) {
+        self.edit(&ids, Field::Folders, format!("Removed {} from the folder", plural(ids.len())), |tile| {
+            tile.folders.retain(|have| have != folder)
+        });
+        cx.notify();
+    }
+
+    pub(super) fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let ids: Vec<String> =
+            ids.into_iter().filter(|id| self.tile(id).is_some_and(|tile| tile.trashed.is_none())).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let stamp = abacus_core::Millis::now().0;
+        self.edit(&ids, Field::Trashed, format!("Moved {} to the trash", plural(ids.len())), |tile| {
+            tile.trashed = Some(stamp)
+        });
+        self.close_viewer(cx);
+        cx.notify();
+    }
+
+    /// In the trash, deleting is for good, so it asks first.
+    pub(super) fn trash_selection(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        if ids.is_empty() {
+            return;
+        }
+        if self.query.view == View::Trash {
+            self.ask(Confirm::DeleteForever(ids), cx);
+        } else {
+            self.trash(ids, cx);
+        }
+    }
+
+    pub(super) fn restore_selection(&mut self, cx: &mut Context<Self>) {
+        let ids = self.selected_ids();
+        self.edit(&ids, Field::Trashed, format!("Restored {}", plural(ids.len())), |tile| tile.trashed = None);
+        cx.notify();
+    }
+
+    pub(super) fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.confirm = Some(confirm);
+        cx.notify();
+    }
+
+    fn run_confirmed(&mut self, cx: &mut Context<Self>) {
+        let Some(confirm) = self.confirm.take() else { return };
+        match confirm {
+            Confirm::DeleteForever(ids) => self.delete_forever(ids, cx),
+            Confirm::EmptyTrash => {
+                let ids = self.tiles.iter().filter(|tile| tile.trashed.is_some()).map(|tile| tile.id.clone()).collect();
+                self.delete_forever(ids, cx);
+            }
+            Confirm::DeleteFolder(id) => {
+                let ids: Vec<String> = match self.tree.find(&id) {
+                    Some(at) => self.tree.subtree(at).into_iter().map(|at| self.folders[at].id.clone()).collect(),
+                    None => vec![id],
+                };
+                if self.report(self.store.delete_folders(&ids), "Folder deleted").is_some() {
+                    self.folders.retain(|folder| !ids.contains(&folder.id));
+                }
+                self.refresh();
+            }
+        }
+        cx.notify();
+    }
+
+    fn delete_forever(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        let doomed: Vec<&Tile> = ids.iter().filter_map(|id| self.tile(id)).collect();
+        let count = doomed.len();
+        let result = self.store.delete_forever(&doomed, self.thumbs.read(cx).cache());
+        if self.report(result, format!("Deleted {} for good", plural(count))).is_some() {
+            let gone: HashSet<&String> = ids.iter().collect();
+            self.tiles.retain(|tile| !gone.contains(&tile.id));
+            self.thumbs.update(cx, |thumbs, _| thumbs.forget(&ids));
+        }
+        self.close_viewer(cx);
+        self.refresh();
+    }
+
+    // Folders.
+
+    pub(super) fn new_folder(&mut self, parent: Option<String>, cx: &mut Context<Self>) {
+        let created = self.store.create_folder("New folder", parent.as_deref());
+        let Some(folder) = self.report(created, "Folder created") else {
+            cx.notify();
+            return;
+        };
+        if let Some(parent) = parent {
+            self.prefs.expanded.insert(parent);
+            self.save_prefs();
+        }
+        let id = folder.id.clone();
+        self.folders.push(folder);
+        self.refresh();
+        self.renaming = Some(id);
+        cx.notify();
+    }
+
+    pub(super) fn start_rename(&mut self, folder: &str, cx: &mut Context<Self>) {
+        self.renaming = Some(folder.to_string());
+        cx.notify();
+    }
+
+    pub(super) fn rename_folder(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
+        self.renaming = None;
+        let name = name.trim();
+        if !name.is_empty() && self.folder(id).is_some_and(|folder| folder.name != name) {
+            let renamed = self.store.rename_folder(id, name);
+            if let Some(name) = self.report(renamed, "Folder renamed")
+                && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
+            {
+                folder.name = name;
+            }
+        }
+        cx.notify();
+    }
+
+    /// Nests the folder in `parent`, or brings it to the top level.
+    pub(super) fn move_folder(&mut self, id: &str, parent: Option<String>, cx: &mut Context<Self>) {
+        let current = self.folder(id).and_then(|folder| folder.parent.clone());
+        if current == parent || parent.as_deref() == Some(id) {
+            return;
+        }
+        if self.report(self.store.set_folder_parent(id, parent.as_deref()), "Folder moved").is_some() {
+            if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
+                folder.parent = parent.clone();
+            }
+            if let Some(parent) = parent {
+                self.prefs.expanded.insert(parent);
+                self.save_prefs();
+            }
+        }
+        self.refresh();
+        cx.notify();
+    }
+
+    pub(super) fn set_folder_color(&mut self, id: &str, color: Option<&str>, cx: &mut Context<Self>) {
+        if self.report(self.store.set_folder_color(id, color), "Colour saved").is_some()
+            && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
+        {
+            folder.color = color.map(str::to_string);
+        }
+        cx.notify();
+    }
+
+    // Import and libraries.
+
+    pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        if files.is_empty() {
+            self.status = "Only files can be imported".into();
+            cx.notify();
+            return;
+        }
+        let root = self.store.root().to_path_buf();
+        let folder = match &self.query.view {
+            View::Folder(id) => Some(id.clone()),
+            _ => None,
+        };
+        self.status = format!("Importing {}…", plural(files.len())).into();
+        cx.notify();
+        let task = cx.background_executor().spawn(async move {
+            let store = Store::open(&root);
+            files
+                .iter()
+                .map(|path| store.import(path, folder.as_deref()).map_err(|err| format!("{}: {err:#}", path.display())))
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let results = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let mut added = 0;
+                let mut failures = Vec::new();
+                for result in results {
+                    match result {
+                        Ok(tile) => {
+                            this.tiles.push(tile);
+                            added += 1;
+                        }
+                        Err(err) => failures.push(err),
+                    }
+                }
+                this.status = match failures.first() {
+                    Some(err) => format!("Imported {added}, {} failed: {err}", failures.len()),
+                    None => format!("Imported {}", plural(added)),
+                }
+                .into();
+                this.refresh();
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn import_dialog(&mut self, cx: &mut Context<Self>) {
+        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Import".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            let picked = chosen.await;
+            let _ = this.update(cx, |this, cx| match picked {
+                Ok(Ok(Some(paths))) => this.import(paths, cx),
+                Ok(Ok(None)) | Err(_) => {}
+                Ok(Err(err)) => {
+                    this.status = format!("Couldn't open the file dialog: {err:#}").into();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub(super) fn choose_library(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -233,479 +752,257 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let Ok(Ok(Some(mut paths))) = chosen.await else { return };
             let Some(library) = paths.pop() else { return };
-            this.update(cx, |this, cx| {
-                this.status = format!("Opening {}", library.display());
+            let _ = this.update(cx, |this, cx| {
+                this.status = format!("Opening {}…", library.display()).into();
                 cx.notify();
-            })
-            .ok();
-            let task = cx.background_executor().spawn(async move {
-                let catalog = abacus_desktop::load(&library, None)?;
-                let folders = abacus_desktop::list_folders(&catalog.library)?;
-                anyhow::Ok((catalog, folders))
             });
-            let result = task.await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok((catalog, folders)) => this.switch_library(catalog, folders),
-                    Err(err) => this.status = format!("Couldn't open that library: {err:#}"),
+            let loaded = cx.background_executor().spawn(async move { catalog::load(&library, None) }).await;
+            let _ = this.update(cx, |this, cx| {
+                match loaded {
+                    Ok(catalog) => this.switch_library(catalog, cx),
+                    Err(err) => this.status = format!("Couldn't open that library: {err:#}").into(),
                 }
                 cx.notify();
-            })
-            .ok();
+            });
         })
         .detach();
     }
 
-    /// Shows another library in place of this one. Decoded thumbnails go back to the window to be freed.
-    fn switch_library(&mut self, catalog: Catalog, folders: Vec<LibraryFolder>) {
-        self.save_board();
-        self.board = None;
-        self.drop_viewer();
-        let thumbs = std::mem::take(&mut self.thumbs);
-        self.stale.extend(thumbs.ready.into_values());
-        self.stale.extend(thumbs.pending.into_iter().map(|(_, image)| image));
-        self.library = catalog.library;
+    fn switch_library(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
+        self.close_board(cx);
+        self.close_viewer(cx);
+        self.thumbs.update(cx, |thumbs, cx| thumbs.switch(&catalog.library, cx));
+        self.store = Store::open(&catalog.library);
+        self.prefs.library = Some(catalog.library.clone());
+        self.save_prefs();
+        self.status = format!("Opened {}", catalog.library.display()).into();
         self.tiles = catalog.tiles;
-        self.folders = folders;
+        self.folders = catalog.folders;
         self.query.view = View::All;
         self.query.text.clear();
         self.selection.clear();
         self.anchor = None;
-        self.field = Field::None;
         self.refresh();
-        self.scroll_to_top();
-        self.save_prefs();
-        self.status = format!("Opened {}", self.library.display());
+        cx.emit(GalleryEvent::ViewChanged);
     }
 
-    fn set_layout(&mut self, layout: Layout, captions: bool, cx: &mut Context<Self>) {
-        self.layout = layout;
-        self.captions = captions;
-        self.save_prefs();
-        cx.notify();
+    pub(super) fn library_path(&self) -> PathBuf {
+        self.store.root().to_path_buf()
     }
 
-    fn set_tile_size(&mut self, size: f32, cx: &mut Context<Self>) {
-        self.tile_size = size.clamp(MIN_TILE, MAX_TILE);
-        self.save_prefs();
-        cx.notify();
-    }
+    // The viewer and the board.
 
-    // ---------- selection ----------
-
-    /// The selected ids in the order the grid shows them; selected items the grid doesn't show come last.
-    fn selected_ids(&self) -> Vec<String> {
-        let mut ids: Vec<String> = self
-            .shown
-            .iter()
-            .map(|index| &self.tiles[*index].id)
-            .filter(|id| self.selection.contains(*id))
-            .cloned()
-            .collect();
-        if ids.len() < self.selection.len() {
-            let listed: HashSet<&String> = ids.iter().collect();
-            let rest: Vec<String> = self.selection.iter().filter(|id| !listed.contains(id)).cloned().collect();
-            ids.extend(rest);
-        }
-        ids
-    }
-
-    fn single(&self) -> Option<&Tile> {
-        if self.selection.len() != 1 {
-            return None;
-        }
-        self.selection.iter().next().and_then(|id| self.tile(id))
-    }
-
-    fn select_only(&mut self, id: &str) {
-        self.selection = HashSet::from([id.to_string()]);
-        self.anchor = Some(id.to_string());
-    }
-
-    fn click_tile(&mut self, id: &str, modifiers: Modifiers) {
-        if modifiers.control || modifiers.platform {
-            if !self.selection.remove(id) {
-                self.selection.insert(id.to_string());
-            }
-            self.anchor = Some(id.to_string());
+    pub(super) fn open_viewer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
+        if self.tile(id).is_none() {
             return;
         }
-        if modifiers.shift
-            && let Some(anchor) = self.anchor.clone()
-        {
-            let place = |id: &str| self.shown.iter().position(|index| self.tiles[*index].id == id);
-            if let (Some(from), Some(to)) = (place(&anchor), place(id)) {
-                let (low, high) = if from <= to { (from, to) } else { (to, from) };
-                self.selection = self.shown[low..=high].iter().map(|index| self.tiles[*index].id.clone()).collect();
-                return;
+        self.select_only(id, cx);
+        let id = id.to_string();
+        match &self.viewer {
+            Some(viewer) => viewer.update(cx, |viewer, cx| viewer.show(id, window, cx)),
+            None => {
+                let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
+                self.viewer = Some(cx.new(|cx| Viewer::new(gallery, thumbs, id, window, cx)));
             }
         }
-        self.select_only(id);
-    }
-
-    fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection = self.shown.iter().map(|index| self.tiles[*index].id.clone()).collect();
+        window.focus(&self.focus, cx);
         cx.notify();
     }
 
-    // ---------- edits ----------
-
-    fn report<T>(&mut self, result: anyhow::Result<T>, done: impl Into<String>) -> Option<T> {
-        match result {
-            Ok(value) => {
-                self.status = done.into();
-                Some(value)
-            }
-            Err(err) => {
-                self.status = format!("{err:#}");
-                None
-            }
+    pub(super) fn close_viewer(&mut self, cx: &mut Context<Self>) {
+        if let Some(viewer) = self.viewer.take() {
+            viewer.update(cx, |viewer, cx| viewer.release(cx));
+            cx.notify();
         }
     }
 
-    /// Changes each tile, writes it, and keeps the change only once it is written. Stops at the first failure.
-    fn edit_tiles(
-        &mut self,
-        ids: &[String],
-        done: &str,
-        change: impl Fn(&mut Tile),
-        write: impl Fn(&Path, &Tile) -> anyhow::Result<()>,
-    ) {
-        let mut result = Ok(());
-        for id in ids {
-            let Some(&index) = self.index.get(id) else { continue };
-            let mut next = self.tiles[index].clone();
-            change(&mut next);
-            if let Err(err) = write(&self.library, &next) {
-                result = Err(err);
-                break;
-            }
-            self.tiles[index] = next;
-        }
-        self.report(result, done);
-        self.refresh();
+    pub(super) fn step_viewer(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(viewer) = &self.viewer else { return };
+        let Some(place) = self.place(viewer.read(cx).id()) else { return };
+        let Some(next) = place.checked_add_signed(delta).filter(|&next| next < self.shown.len()) else { return };
+        let id = self.shown_tile(next).id.clone();
+        self.open_viewer(&id, window, cx);
+        cx.emit(GalleryEvent::Reveal(id));
     }
 
-    fn rate(&mut self, rating: u8, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if ids.is_empty() {
+    pub(super) fn toggle_board(&mut self, cx: &mut Context<Self>) {
+        if self.board.is_some() {
+            self.close_board(cx);
             return;
         }
-        let rating = match self.single() {
-            Some(tile) if tile.rating == rating => 0,
-            _ => rating,
-        };
-        self.edit_tiles(
-            &ids,
-            "Rating saved",
-            |tile| tile.rating = rating,
-            |library, tile| set_rating(library, &tile.id, tile.rating),
-        );
-        cx.notify();
-    }
-
-    fn add_tag(&mut self, tag: String, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        self.edit_tiles(
-            &ids,
-            "Tag added",
-            |tile| {
-                if !tile.tags.iter().any(|have| have.eq_ignore_ascii_case(&tag)) {
-                    tile.tags.push(tag.clone());
-                }
-            },
-            |library, tile| set_tags(library, &tile.id, &tile.tags),
-        );
-        cx.notify();
-    }
-
-    fn remove_tag(&mut self, tag: String, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        self.edit_tiles(
-            &ids,
-            "Tag removed",
-            |tile| tile.tags.retain(|have| !have.eq_ignore_ascii_case(&tag)),
-            |library, tile| set_tags(library, &tile.id, &tile.tags),
-        );
-        cx.notify();
-    }
-
-    /// For one item, toggles the folder. For many, adds them all unless all are in it already.
-    fn toggle_folder(&mut self, folder: String, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        let all_in = ids
-            .iter()
-            .filter_map(|id| self.tile(id))
-            .all(|tile| tile.folders.contains(&folder));
-        self.edit_tiles(
-            &ids,
-            if all_in { "Removed from the folder" } else { "Added to the folder" },
-            |tile| {
-                tile.folders.retain(|have| have != &folder);
-                if !all_in {
-                    tile.folders.push(folder.clone());
-                }
-            },
-            |library, tile| set_folders(library, &tile.id, &tile.folders),
-        );
-        cx.notify();
-    }
-
-    fn add_to_folder(&mut self, ids: Vec<String>, folder: String, cx: &mut Context<Self>) {
-        let name = self.folders.iter().find(|have| have.id == folder).map(|have| have.name.clone()).unwrap_or_default();
-        self.edit_tiles(
-            &ids,
-            &format!("Added {} to {name}", plural(ids.len())),
-            |tile| {
-                if !tile.folders.contains(&folder) {
-                    tile.folders.push(folder.clone());
-                }
-            },
-            |library, tile| set_folders(library, &tile.id, &tile.folders),
-        );
-        cx.notify();
-    }
-
-    fn trash_selection(&mut self, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if self.query.view == View::Trash {
-            if !ids.is_empty() {
-                self.confirm = Some(Confirm::DeleteForever(ids));
-                cx.notify();
-            }
-            return;
-        }
-        self.trash_ids(ids, cx);
-    }
-
-    fn trash_ids(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let ids: Vec<String> = ids.into_iter().filter(|id| self.tile(id).is_some_and(|tile| tile.trashed.is_none())).collect();
-        if ids.is_empty() {
-            return;
-        }
-        let count = ids.len();
-        if let Some(stamp) = self.report(trash(&self.library, &ids), format!("Moved {} to the trash", plural(count))) {
-            for id in &ids {
-                if let Some(&index) = self.index.get(id) {
-                    self.tiles[index].trashed = Some(stamp);
-                }
-            }
-        }
-        self.drop_viewer();
-        self.refresh();
-        cx.notify();
-    }
-
-    fn restore_selection(&mut self, cx: &mut Context<Self>) {
-        let ids = self.selected_ids();
-        if ids.is_empty() {
-            return;
-        }
-        if self.report(restore(&self.library, &ids), format!("Restored {}", plural(ids.len()))).is_some() {
-            for id in &ids {
-                if let Some(&index) = self.index.get(id) {
-                    self.tiles[index].trashed = None;
-                }
-            }
-        }
-        self.refresh();
-        cx.notify();
-    }
-
-    fn run_confirmed(&mut self, cx: &mut Context<Self>) {
-        let Some(confirm) = self.confirm.take() else { return };
-        match confirm {
-            Confirm::DeleteForever(ids) => self.delete_tiles(ids),
-            Confirm::EmptyTrash => {
-                let ids = self.tiles.iter().filter(|tile| tile.trashed.is_some()).map(|tile| tile.id.clone()).collect();
-                self.delete_tiles(ids);
-            }
-            Confirm::DeleteFolder(id) => {
-                let ids = subtree(&self.folders, &id);
-                if self.report(delete_folders(&self.library, &ids), "Folder deleted").is_some() {
-                    self.folders.retain(|folder| !ids.contains(&folder.id));
-                    if let Some(board) = &self.board
-                        && board.folder.as_ref().is_some_and(|folder| ids.contains(folder))
-                    {
-                        self.board = None;
-                    }
-                }
-                self.refresh();
-            }
-        }
-        cx.notify();
-    }
-
-    fn delete_tiles(&mut self, ids: Vec<String>) {
-        let doomed: Vec<&Tile> = ids.iter().filter_map(|id| self.tile(id)).collect();
-        let count = doomed.len();
-        let result = delete_forever(&self.library, &doomed);
-        if self.report(result, format!("Deleted {} for good", plural(count))).is_some() {
-            let gone: HashSet<String> = ids.into_iter().collect();
-            self.tiles.retain(|tile| !gone.contains(&tile.id));
-            for id in &gone {
-                if let Some(image) = self.thumbs.ready.remove(id) {
-                    self.stale.push(image);
-                }
-            }
-        }
-        self.refresh();
-    }
-
-    fn new_folder(&mut self, parent: Option<String>, cx: &mut Context<Self>) {
-        let created = create_folder(&self.library, "New folder", parent.as_deref());
-        if let Some(folder) = self.report(created, "Folder created") {
-            let id = folder.id.clone();
-            self.draft = folder.name.clone();
-            self.folders.push(folder);
-            self.set_view(View::Folder(id.clone()), cx);
-            self.field = Field::FolderName(id);
-        }
-        cx.notify();
-    }
-
-    // ---------- typing ----------
-
-    /// Leaving a field keeps what was typed in it, as the web app saves on blur. A half-typed tag is dropped.
-    fn blur(&mut self, cx: &mut Context<Self>) {
-        match self.field {
-            Field::None => {}
-            Field::Search | Field::Tag => self.field = Field::None,
-            Field::Name | Field::Notes | Field::FolderName(_) => self.commit_field(cx),
-        }
-    }
-
-    fn start_field(&mut self, field: Field, cx: &mut Context<Self>) {
-        if self.field == field {
-            return;
-        }
-        self.blur(cx);
-        self.draft = match &field {
-            Field::Search => self.query.text.clone(),
-            Field::Name => self.single().map(|tile| tile.name.clone()).unwrap_or_default(),
-            Field::Notes => self.single().map(|tile| tile.notes.clone()).unwrap_or_default(),
-            Field::FolderName(id) => self
-                .folders
+        let (folder, members, saved) = if self.selection.len() > 1 {
+            let members = self
+                .selected_ids()
                 .iter()
-                .find(|folder| &folder.id == id)
-                .map(|folder| folder.name.clone())
-                .unwrap_or_default(),
-            Field::Tag | Field::None => String::new(),
+                .filter_map(|id| self.tile(id))
+                .filter(|tile| tile.is_visual())
+                .cloned()
+                .collect();
+            (None, members, None)
+        } else if let View::Folder(folder) = self.query.view.clone() {
+            let saved = match self.store.read_board(&folder) {
+                Ok(saved) => saved,
+                Err(err) => {
+                    self.status = format!("Couldn't read the board: {err:#}").into();
+                    cx.notify();
+                    return;
+                }
+            };
+            let mut members: Vec<Tile> = self
+                .tiles
+                .iter()
+                .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(&folder))
+                .cloned()
+                .collect();
+            members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
+            (Some(folder), members, saved)
+        } else {
+            self.status = "Select several items, or open a folder, to see them on a board".into();
+            cx.notify();
+            return;
         };
-        self.field = field;
+        let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
+        self.board = Some(cx.new(|cx| Board::new(gallery, thumbs, folder, members, saved, cx)));
         cx.notify();
     }
 
-    fn commit_field(&mut self, cx: &mut Context<Self>) {
-        let field = std::mem::replace(&mut self.field, Field::None);
-        let draft = self.draft.trim().to_string();
+    fn close_board(&mut self, cx: &mut Context<Self>) {
+        let Some(board) = self.board.take() else { return };
+        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes()) {
+            if let Err(err) = self.store.write_board(&folder, &saved) {
+                self.status = format!("Couldn't save the board: {err:#}").into();
+            }
+        }
+        cx.notify();
+    }
+
+    pub(super) fn save_board(&mut self, folder: &str, board: &abacus_core::Board) {
+        if let Err(err) = self.store.write_board(folder, board) {
+            self.status = format!("Couldn't save the board: {err:#}").into();
+        }
+    }
+
+    // Files.
+
+    fn current(&self, cx: &App) -> Vec<String> {
+        match &self.viewer {
+            Some(viewer) => vec![viewer.read(cx).id().to_string()],
+            None => self.selected_ids(),
+        }
+    }
+
+    pub(super) fn open_current(&mut self, cx: &mut Context<Self>) {
+        let ids = self.current(cx);
+        let Some(file) = ids.first().and_then(|id| self.tile(id)?.file.clone()) else { return };
+        if let Err(err) = system::open(&file) {
+            self.status = format!("Couldn't open {}: {err}", file.display()).into();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn reveal_current(&mut self, cx: &mut Context<Self>) {
+        let ids = self.current(cx);
+        let Some(file) = ids.first().and_then(|id| self.tile(id)?.file.clone()) else { return };
+        if let Err(err) = system::reveal(&file) {
+            self.status = format!("Couldn't show {}: {err}", file.display()).into();
+            cx.notify();
+        }
+    }
+
+    pub(super) fn copy_paths(&mut self, cx: &mut Context<Self>) {
+        let ids = self.current(cx);
+        let paths: Vec<String> =
+            self.files_of(&ids).iter().map(|path| system::native(path).display().to_string()).collect();
+        if paths.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
+        self.status =
+            if paths.len() == 1 { "Path copied".into() } else { format!("{} paths copied", paths.len()).into() };
+        cx.notify();
+    }
+
+    pub(super) fn open_link(&mut self, url: &str, cx: &mut Context<Self>) {
+        if let Err(err) = system::open_url(url) {
+            self.status = format!("Couldn't open {url}: {err}").into();
+            cx.notify();
+        }
+    }
+
+    // Menus and overlays.
+
+    pub(super) fn open_menu(&mut self, kind: MenuKind, position: Point<Pixels>, cx: &mut Context<Self>) {
+        self.menu = Some(Menu::new(kind, position));
+        cx.notify();
+    }
+
+    pub(super) fn open_picker(&mut self, moving: bool, cx: &mut Context<Self>) {
         let ids = self.selected_ids();
-        match field {
-            Field::None | Field::Search => {}
-            Field::Name if !draft.is_empty() => self.edit_tiles(
-                &ids[..ids.len().min(1)],
-                "Name saved",
-                |tile| tile.name = draft.clone(),
-                |library, tile| set_name(library, &tile.id, &tile.name),
-            ),
-            Field::Name => {}
-            Field::Notes => self.edit_tiles(
-                &ids[..ids.len().min(1)],
-                "Notes saved",
-                |tile| tile.notes = draft.clone(),
-                |library, tile| set_notes(library, &tile.id, &tile.notes),
-            ),
-            Field::Tag if !draft.is_empty() => {
-                self.add_tag(draft, cx);
-                self.field = Field::Tag;
-                self.draft.clear();
-            }
-            Field::Tag => {}
-            Field::FolderName(id) if !draft.is_empty() => {
-                if self.report(rename_folder(&self.library, &id, &draft), "Folder renamed").is_some()
-                    && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
-                {
-                    folder.name = draft;
-                }
-            }
-            Field::FolderName(_) => {}
+        self.menu = None;
+        if !ids.is_empty() {
+            self.picker = Some(Picker { ids, moving });
         }
         cx.notify();
     }
 
-    fn type_into_field(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
-        let keystroke = &event.keystroke;
-        let command = keystroke.modifiers.control || keystroke.modifiers.platform;
-        let searching = self.field == Field::Search;
-        match keystroke.key.as_str() {
-            "escape" => {
-                if searching {
-                    self.draft.clear();
-                }
-                self.field = Field::None;
-            }
-            "enter" => self.commit_field(cx),
-            "backspace" if command => self.draft.clear(),
-            "backspace" => {
-                self.draft.pop();
-            }
-            "v" if command => {
-                if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-                    self.draft.push_str(text.lines().next().unwrap_or_default());
-                }
-            }
-            _ if command || keystroke.modifiers.alt => {}
-            _ => {
-                if let Some(typed) = keystroke.key_char.as_deref() {
-                    self.draft.push_str(typed);
-                }
-            }
+    fn pick_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
+        let Some(picker) = self.picker.take() else { return };
+        if picker.moving {
+            self.move_to_folder(picker.ids, folder, cx);
+        } else {
+            self.add_to_folder(picker.ids, folder, cx);
         }
-        if searching && self.draft != self.query.text {
-            let text = self.draft.clone();
-            self.set_query(|query| query.text = text, cx);
-        }
+    }
+
+    pub(super) fn show_help(&mut self, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.help = true;
         cx.notify();
     }
 
-    // ---------- keys ----------
+    fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        let open = self.menu.is_some() || self.picker.is_some() || self.help || self.confirm.is_some();
+        self.menu = None;
+        self.picker = None;
+        self.help = false;
+        self.confirm = None;
+        if open {
+            cx.notify();
+        }
+        open
+    }
+
+    // Keys. Shortcuts only act while no text field has the keyboard.
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            return;
+        }
         let keystroke = &event.keystroke;
         let key = keystroke.key.as_str();
-        let command = keystroke.modifiers.control || keystroke.modifiers.platform;
+        let command = command(&keystroke.modifiers);
         if self.confirm.is_some() {
             match key {
                 "enter" => self.run_confirmed(cx),
                 "escape" => {
-                    self.confirm = None;
-                    cx.notify();
+                    self.dismiss(cx);
                 }
                 _ => {}
             }
             return;
         }
         if self.menu.is_some() || self.picker.is_some() || self.help {
-            if key == "escape" || (self.help && key == "/" && keystroke.modifiers.shift) {
-                self.menu = None;
-                self.picker = None;
-                self.help = false;
-                cx.notify();
+            if key == "escape" || key == "?" || (key == "/" && keystroke.modifiers.shift) {
+                self.dismiss(cx);
             }
-            return;
-        }
-        if command && key == "f" {
-            self.start_field(Field::Search, cx);
-            return;
-        }
-        if self.field != Field::None {
-            self.type_into_field(event, cx);
             return;
         }
         if command {
             match key {
+                "f" => self.toolbar.update(cx, |toolbar, cx| toolbar.focus_search(window, cx)),
                 "a" if self.viewer.is_none() => self.select_all(cx),
                 "c" => self.copy_paths(cx),
+                "o" => self.import_dialog(cx),
                 _ => {}
             }
             return;
@@ -713,271 +1010,129 @@ impl Gallery {
         if keystroke.modifiers.alt {
             return;
         }
-        match key {
-            "escape" => {
-                if self.viewer.is_some() {
-                    self.close_viewer(cx);
-                } else if self.board.is_some() {
-                    self.board = None;
-                } else {
-                    self.selection.clear();
-                    self.anchor = None;
-                }
-                cx.notify();
+        if self.viewer.is_some() {
+            match key {
+                "escape" | "space" => self.close_viewer(cx),
+                "right" | "down" | "pagedown" => self.step_viewer(1, window, cx),
+                "left" | "up" | "pageup" => self.step_viewer(-1, window, cx),
+                "enter" => self.open_current(cx),
+                "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
+                "delete" => self.trash_selection(cx),
+                _ => {}
             }
-            "space" => match &self.viewer {
-                Some(_) => self.close_viewer(cx),
-                None => {
-                    let id = self
-                        .anchor
-                        .clone()
-                        .filter(|id| self.selection.contains(id))
-                        .or_else(|| self.shown.first().map(|index| self.tiles[*index].id.clone()));
-                    if let Some(id) = id {
-                        self.open_viewer(id, window, cx);
-                    }
+            return;
+        }
+        match key {
+            "escape" if self.board.is_some() => self.close_board(cx),
+            "escape" => self.clear_selection(cx),
+            "space" => {
+                let id = self
+                    .anchor
+                    .clone()
+                    .filter(|id| self.selection.contains(id))
+                    .or_else(|| self.shown.first().map(|&at| self.tiles[at].id.clone()));
+                if let Some(id) = id {
+                    self.open_viewer(&id, window, cx);
                 }
-            },
-            "right" if self.viewer.is_some() => self.step_viewer(1, window, cx),
-            "left" if self.viewer.is_some() => self.step_viewer(-1, window, cx),
-            "down" if self.viewer.is_some() => self.step_viewer(1, window, cx),
-            "up" if self.viewer.is_some() => self.step_viewer(-1, window, cx),
+            }
             "right" if self.board.is_none() => self.move_selection(Direction::Right, cx),
             "left" if self.board.is_none() => self.move_selection(Direction::Left, cx),
             "down" if self.board.is_none() => self.move_selection(Direction::Down, cx),
             "up" if self.board.is_none() => self.move_selection(Direction::Up, cx),
-            "enter" => {
-                if let Some(path) = self.current_file() {
-                    open_with_system(&path);
-                }
+            "pagedown" | "pageup" | "home" | "end" if self.board.is_none() => {
+                self.grid.update(cx, |grid, cx| grid.scroll_by_key(key, cx));
             }
+            "enter" => self.open_current(cx),
             "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
             "delete" => self.trash_selection(cx),
-            "/" if keystroke.modifiers.shift => {
-                self.help = true;
-                cx.notify();
-            }
-            "?" => {
-                self.help = true;
-                cx.notify();
-            }
-            "/" => self.start_field(Field::Search, cx),
+            "?" => self.show_help(cx),
+            "/" if keystroke.modifiers.shift => self.show_help(cx),
+            "/" => self.toolbar.update(cx, |toolbar, cx| toolbar.focus_search(window, cx)),
             "b" => self.toggle_board(cx),
-            "[" => self.set_tile_size(self.tile_size - 24., cx),
-            "]" => self.set_tile_size(self.tile_size + 24., cx),
+            "[" | "-" => self.resize_tiles(-1., cx),
+            "]" | "=" => self.resize_tiles(1., cx),
             _ => {}
         }
     }
 
-    fn current_file(&self) -> Option<PathBuf> {
-        let id = match &self.viewer {
-            Some(viewer) => viewer.id.clone(),
-            None => self.single()?.id.clone(),
-        };
-        self.tile(&id)?.file.clone()
+    fn status_bar(&self) -> impl IntoElement + use<> {
+        let mut counts = plural(self.shown.len());
+        if !self.selection.is_empty() {
+            counts.push_str(&format!("  \u{00b7}  {} selected", self.selection.len()));
+        }
+        div()
+            .h(px(STATUS))
+            .px(px(12.))
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(16.))
+            .border_t_1()
+            .border_color(rgb(BORDER))
+            .bg(rgb(PANEL))
+            .text_xs()
+            .text_color(rgb(DIM))
+            .child(div().flex_shrink_0().child(counts))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .text_ellipsis()
+                    .whitespace_nowrap()
+                    .child(self.status.clone()),
+            )
+            .child(div().flex_shrink_0().text_color(rgb(FAINT)).child("? for shortcuts"))
     }
-
-    fn copy_paths(&mut self, cx: &mut Context<Self>) {
-        let paths: Vec<String> = match &self.viewer {
-            Some(viewer) => vec![viewer.id.clone()],
-            None => self.selected_ids(),
-        }
-        .iter()
-        .filter_map(|id| self.tile(id)?.file.as_ref().map(|path| path.display().to_string()))
-        .collect();
-        if paths.is_empty() {
-            return;
-        }
-        cx.write_to_clipboard(ClipboardItem::new_string(paths.join("\n")));
-        self.status = if paths.len() == 1 { "Path copied".into() } else { format!("{} paths copied", paths.len()) };
-        cx.notify();
-    }
-
-    // ---------- import ----------
-
-    fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
-        if files.is_empty() {
-            self.status = "Only files can be imported".into();
-            cx.notify();
-            return;
-        }
-        let library = self.library.clone();
-        let folder = match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        };
-        self.status = format!("Importing {}", plural(files.len()));
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            files
-                .iter()
-                .map(|path| import_file(&library, path, folder.as_deref()).map_err(|err| format!("{}: {err:#}", path.display())))
-                .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let results = task.await;
-            this.update(cx, |this, cx| {
-                let mut added = 0;
-                let mut failures = Vec::new();
-                for result in results {
-                    match result {
-                        Ok(tile) => {
-                            this.tiles.insert(0, tile);
-                            added += 1;
-                        }
-                        Err(err) => failures.push(err),
-                    }
-                }
-                this.status = match failures.first() {
-                    Some(err) => format!("Imported {}, {} failed: {err}", added, failures.len()),
-                    None => format!("Imported {}", plural(added)),
-                };
-                this.refresh();
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    // ---------- thumbnails ----------
-
-    fn admit(&mut self, window: &mut Window) {
-        for _ in 0..ADMIT_PER_FRAME {
-            let Some((id, image)) = self.thumbs.pending.pop_front() else { break };
-            if let Some(old) = self.thumbs.ready.insert(id, image) {
-                let _ = window.drop_image(old);
-            }
-        }
-        self.evict(window);
-    }
-
-    fn evict(&mut self, window: &mut Window) {
-        if self.thumbs.ready.len() <= CACHE_LIMIT {
-            return;
-        }
-        let keep = self.kept_ids();
-        let doomed: Vec<String> = self.thumbs.ready.keys().filter(|id| !keep.contains(*id)).cloned().collect();
-        for id in doomed {
-            if self.thumbs.ready.len() <= CACHE_LIMIT - 80 {
-                break;
-            }
-            if let Some(image) = self.thumbs.ready.remove(&id) {
-                let _ = window.drop_image(image);
-            }
-        }
-    }
-
-    fn kept_ids(&self) -> HashSet<String> {
-        if let Some(board) = &self.board {
-            return board.ids.iter().cloned().collect();
-        }
-        self.on_screen.iter().cloned().collect()
-    }
-
-    fn want(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        for id in ids {
-            let thumbs = &self.thumbs;
-            if thumbs.ready.contains_key(&id)
-                || thumbs.failed.contains(&id)
-                || thumbs.in_flight.contains(&id)
-                || thumbs.queued_set.contains(&id)
-                || thumbs.pending.iter().any(|(have, _)| have == &id)
-                || thumbs.queued.len() >= 120
-            {
-                continue;
-            }
-            if self.tile(&id).and_then(thumb_source).is_some() {
-                self.thumbs.queued_set.insert(id.clone());
-                self.thumbs.queued.push_back(id);
-            }
-        }
-        self.pump(cx);
-    }
-
-    fn pump(&mut self, cx: &mut Context<Self>) {
-        while self.thumbs.in_flight.len() < MAX_IN_FLIGHT {
-            let Some(id) = self.thumbs.queued.pop_front() else { break };
-            self.thumbs.queued_set.remove(&id);
-            let Some(source) = self.tile(&id).and_then(thumb_source) else { continue };
-            self.thumbs.in_flight.insert(id.clone());
-            let cache_id = id.clone();
-            let task = cx.background_executor().spawn(async move {
-                grid_thumb(&cache_id, &source).and_then(to_image)
-            });
-            cx.spawn(async move |this, cx| {
-                let result = task.await;
-                this.update(cx, |this, cx| {
-                    this.thumbs.in_flight.remove(&id);
-                    match result {
-                        Ok(image) => this.thumbs.pending.push_back((id, image)),
-                        Err(_) => {
-                            this.thumbs.failed.insert(id);
-                        }
-                    }
-                    this.pump(cx);
-                    cx.notify();
-                })
-                .ok();
-            })
-            .detach();
-        }
-    }
-
-    fn drop_stale(&mut self, window: &mut Window) {
-        for image in self.stale.drain(..) {
-            let _ = window.drop_image(image);
-        }
-    }
-
 }
 
 impl Render for Gallery {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let viewport = window.viewport_size();
-        self.viewport = (viewport.width.as_f32(), viewport.height.as_f32());
-        self.arrange_grid();
-        self.admit(window);
-        self.drop_stale(window);
-        if !self.thumbs.pending.is_empty() {
-            window.request_animation_frame();
-        }
-
-        let main = if self.board.is_some() {
-            self.board_layer(window, cx).into_any_element()
-        } else {
-            self.grid(cx).into_any_element()
+        let content = match &self.board {
+            Some(board) => {
+                board.clone().cached(StyleRefinement::default().flex_1().min_w_0().h_full()).into_any_element()
+            }
+            None => self.grid.clone().cached(StyleRefinement::default().flex_1().min_w_0().h_full()).into_any_element(),
         };
-        let viewer = self.viewer_layer(window, cx);
-        let confirm = self.confirm_layer(cx);
-        let menu = self.menu_layer(cx);
+        let inspector = self.inspector_open().then(|| {
+            self.inspector.clone().cached(StyleRefinement::default().w(px(INSPECTOR)).h_full().flex_shrink_0())
+        });
+        let viewer = self
+            .viewer
+            .clone()
+            .map(|viewer| viewer.cached(StyleRefinement::default().absolute().top_0().left_0().size_full()));
         let picker = self.picker_layer(cx);
+        let menu = self.menu_layer(window, cx);
         let help = self.help.then(|| self.help_layer(cx));
+        let confirm = self.confirm_layer(cx);
 
         div()
-            .id("abacus")
+            .id("gallery")
             .track_focus(&self.focus)
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| this.on_key(event, window, cx)))
-            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.import_paths(paths.paths().to_vec(), cx)))
+            .on_key_down(cx.listener(Self::on_key))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.import(paths.paths().to_vec(), cx)))
             .size_full()
             .relative()
             .flex()
-            .flex_col()
+            .flex_row()
             .bg(rgb(BG))
             .text_color(rgb(TEXT))
-            .child(self.toolbar(cx))
+            .text_sm()
+            .child(self.sidebar.clone().cached(StyleRefinement::default().w(px(SIDEBAR)).h_full().flex_shrink_0()))
             .child(
                 div()
                     .flex()
-                    .flex_row()
+                    .flex_col()
                     .flex_1()
-                    .min_h_0()
-                    .child(self.sidebar(cx))
-                    .child(div().flex_1().min_w_0().h_full().child(main))
-                    .children(self.inspector(cx)),
+                    .min_w_0()
+                    .h_full()
+                    .child(
+                        self.toolbar.clone().cached(StyleRefinement::default().w_full().h(px(TOOLBAR)).flex_shrink_0()),
+                    )
+                    .child(div().flex().flex_row().flex_1().min_h_0().child(content).children(inspector))
+                    .child(self.status_bar()),
             )
-            .child(self.status_bar())
             .children(viewer)
             .children(picker)
             .children(menu)
@@ -986,18 +1141,25 @@ impl Render for Gallery {
     }
 }
 
-/// What a tile drag carries: the items, for dropping on a folder or the trash, and their files, for other apps.
+/// What a tile drag carries: the tile it started on. Where it lands, the gallery turns it into the items it
+/// stands for, which may be the whole selection.
 #[derive(Clone)]
-struct Dragged {
-    ids: Arc<Vec<String>>,
-    files: Arc<Vec<PathBuf>>,
+pub struct DraggedItems {
+    pub id: String,
+    pub count: usize,
 }
 
-struct DragPreview {
-    count: usize,
+/// A folder dragged in the sidebar or the subfolder strip, to nest it in another or bring it to the top level.
+#[derive(Clone)]
+pub struct DraggedFolder {
+    pub id: String,
+    pub name: SharedString,
 }
 
-impl Render for DragPreview {
+/// The chip under the pointer while dragging.
+pub struct DragChip(pub SharedString);
+
+impl Render for DragChip {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div()
             .px(px(10.))
@@ -1006,113 +1168,23 @@ impl Render for DragPreview {
             .bg(rgb(ACCENT))
             .text_color(rgb(TEXT))
             .text_sm()
-            .child(plural(self.count))
+            .shadow_lg()
+            .child(self.0.clone())
     }
 }
 
-struct Prefs {
-    tile: f32,
-    sort: SortKey,
-    descending: bool,
-    layout: Layout,
-    captions: bool,
-    /// The library last opened, used when none is named on the command line.
-    library: Option<PathBuf>,
+/// Reads the gallery a view belongs to; the gallery outlives its views, so this only fails while the window closes.
+pub(super) fn read<'a>(gallery: &gpui::WeakEntity<Gallery>, cx: &'a App) -> Option<&'a Gallery> {
+    gallery.upgrade().map(|gallery| gallery.read(cx))
 }
 
-/// The library opened last time, if it still exists.
-pub fn remembered_library() -> Option<PathBuf> {
-    Prefs::load().library.filter(|path| path.is_dir())
+pub(super) fn files_payload(files: Vec<PathBuf>) -> Option<gpui::ExternalDragPayload> {
+    (!files.is_empty()).then(|| {
+        gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files.into_iter().map(|path| (path, false))))
+    })
 }
 
-impl Prefs {
-    fn path() -> PathBuf {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        base.join("Abacus").join("desktop.json")
-    }
-
-    fn load() -> Self {
-        let value: serde_json::Value = std::fs::read_to_string(Self::path())
-            .ok()
-            .and_then(|text| serde_json::from_str(&text).ok())
-            .unwrap_or_default();
-        let tile = value["tile"].as_f64().map(|tile| tile as f32).filter(|tile| (MIN_TILE..=MAX_TILE).contains(tile));
-        let sort = value["sort"].as_str().and_then(|name| SortKey::ALL.into_iter().find(|key| key.label() == name));
-        let layout = value["layout"].as_str().and_then(|name| Layout::ALL.into_iter().find(|layout| layout.label() == name));
-        Prefs {
-            tile: tile.unwrap_or(TILE),
-            sort: sort.unwrap_or(SortKey::Created),
-            descending: value["descending"].as_bool().unwrap_or(true),
-            layout: layout.unwrap_or(Layout::Masonry),
-            captions: value["captions"].as_bool().unwrap_or(true),
-            library: value["library"].as_str().map(PathBuf::from),
-        }
-    }
-
-    /// Best effort: losing a preference is not worth interrupting anyone.
-    fn save(&self) {
-        let path = Self::path();
-        if let Some(parent) = path.parent() {
-            let _ = std::fs::create_dir_all(parent);
-        }
-        let value = serde_json::json!({
-            "tile": self.tile,
-            "sort": self.sort.label(),
-            "descending": self.descending,
-            "layout": self.layout.label(),
-            "captions": self.captions,
-            "library": self.library.as_ref().map(|path| path.display().to_string()),
-        });
-        let _ = std::fs::write(path, format!("{value:#}\n"));
-    }
-}
-
-/// What the grid thumbnail is made from: the server's thumbnail, or else the file itself (decoded, or a frame
-/// the system makes of a video).
-fn thumb_source(tile: &Tile) -> Option<PathBuf> {
-    tile.thumb.clone().or_else(|| tile.file.clone())
-}
-
-fn to_image((width, height, bgra): (u32, u32, Vec<u8>)) -> anyhow::Result<Arc<RenderImage>> {
-    let frame = abacus_desktop::frame_from_bgra(width, height, bgra)?;
-    Ok(Arc::new(RenderImage::new(smallvec![frame])))
-}
-
-/// Library paths mix separators (`files\<id>/<name>`); Explorer only understands backslashes.
-fn native(path: &Path) -> PathBuf {
-    path.components().collect()
-}
-
-fn open_with_system(path: &Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer").arg(native(path)).creation_flags(0x0800_0000).spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        let _ = std::process::Command::new("xdg-open").arg(path).spawn();
-    }
-}
-
-/// Opens the folder holding the file, with the file selected.
-fn reveal_in_folder(path: &Path) {
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        let _ = std::process::Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", native(path).display()))
-            .creation_flags(0x0800_0000)
-            .spawn();
-    }
-    #[cfg(not(windows))]
-    {
-        if let Some(parent) = path.parent() {
-            let _ = std::process::Command::new("xdg-open").arg(parent).spawn();
-        }
-    }
-}
-
-fn plural(count: usize) -> String {
-    if count == 1 { "1 item".into() } else { format!("{count} items") }
+/// Control, or Command on a Mac.
+pub(super) fn command(modifiers: &Modifiers) -> bool {
+    modifiers.control || modifiers.platform
 }

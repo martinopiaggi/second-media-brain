@@ -1,6 +1,6 @@
 use std::collections::{HashMap, HashSet};
 
-use crate::{catalog::Tile, edit::LibraryFolder};
+use crate::catalog::{Folder, Tile};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum View {
@@ -12,10 +12,12 @@ pub enum View {
     Tag(String),
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum SortKey {
+    #[serde(rename = "Date added")]
     Created,
     Name,
+    #[serde(rename = "File size")]
     Size,
     Dimensions,
     Rating,
@@ -23,14 +25,8 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    pub const ALL: [SortKey; 6] = [
-        SortKey::Created,
-        SortKey::Name,
-        SortKey::Size,
-        SortKey::Dimensions,
-        SortKey::Rating,
-        SortKey::Random,
-    ];
+    pub const ALL: [SortKey; 6] =
+        [SortKey::Created, SortKey::Name, SortKey::Size, SortKey::Dimensions, SortKey::Rating, SortKey::Random];
 
     pub fn label(self) -> &'static str {
         match self {
@@ -77,6 +73,7 @@ pub struct Stats {
     pub uncategorized: usize,
     pub untagged: usize,
     pub trash: usize,
+    pub bytes: u64,
 }
 
 /// Indexes into `tiles` of what the query shows, in order. A folder id that isn't in `folders` doesn't count.
@@ -103,6 +100,7 @@ pub fn stats(tiles: &[Tile], folders: &HashSet<String>) -> Stats {
             continue;
         }
         stats.all += 1;
+        stats.bytes += tile.size;
         if !in_some_folder(tile, folders) {
             stats.uncategorized += 1;
         }
@@ -118,10 +116,7 @@ pub fn tag_counts(tiles: &[Tile]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, (String, usize)> = HashMap::new();
     for tile in tiles.iter().filter(|tile| tile.trashed.is_none()) {
         for tag in &tile.tags {
-            counts
-                .entry(tag.to_lowercase())
-                .or_insert_with(|| (tag.clone(), 0))
-                .1 += 1;
+            counts.entry(tag.to_lowercase()).or_insert_with(|| (tag.clone(), 0)).1 += 1;
         }
     }
     let mut counts: Vec<_> = counts.into_values().collect();
@@ -139,61 +134,88 @@ pub fn folder_counts(tiles: &[Tile]) -> HashMap<String, usize> {
     counts
 }
 
-/// Folders in display order with their depth. A folder whose parent is missing or whose parents loop sits at the top.
-pub fn folder_tree(folders: &[LibraryFolder]) -> Vec<(LibraryFolder, usize)> {
-    let ids: HashSet<&str> = folders.iter().map(|folder| folder.id.as_str()).collect();
-    let parent_of: HashMap<&str, Option<&str>> = folders
-        .iter()
-        .map(|folder| (folder.id.as_str(), folder.parent.as_deref()))
-        .collect();
-    let top_level = |folder: &LibraryFolder| -> bool {
-        let Some(mut parent) = folder.parent.as_deref() else { return true };
-        let mut seen = HashSet::from([folder.id.as_str()]);
-        loop {
-            if !ids.contains(parent) || !seen.insert(parent) {
-                return true;
-            }
-            match parent_of.get(parent).copied().flatten() {
-                Some(next) => parent = next,
-                None => return false,
-            }
-        }
-    };
-    let mut out = Vec::with_capacity(folders.len());
-    let mut stack: Vec<(&LibraryFolder, usize)> = folders
-        .iter()
-        .filter(|folder| top_level(folder))
-        .rev()
-        .map(|folder| (folder, 0))
-        .collect();
-    let mut placed = HashSet::new();
-    while let Some((folder, depth)) = stack.pop() {
-        if !placed.insert(folder.id.as_str()) {
-            continue;
-        }
-        out.push((folder.clone(), depth));
-        let children = folders
-            .iter()
-            .filter(|child| child.parent.as_deref() == Some(folder.id.as_str()) && !top_level(child));
-        stack.extend(children.rev().map(|child| (child, depth + 1)));
-    }
-    out
+/// The folders as a tree. A folder whose parent is missing, or whose parents loop (two devices can each move a
+/// folder into the other before they sync), sits at the top level, as in the web app.
+#[derive(Debug, Default)]
+pub struct Tree {
+    index: HashMap<String, usize>,
+    parent: Vec<Option<usize>>,
+    children: Vec<Vec<usize>>,
+    roots: Vec<usize>,
 }
 
-/// The folder and every folder under it.
-pub fn subtree(folders: &[LibraryFolder], root: &str) -> Vec<String> {
-    let mut out = vec![root.to_string()];
-    let mut index = 0;
-    while index < out.len() {
-        let parent = out[index].clone();
-        for folder in folders {
-            if folder.parent.as_deref() == Some(parent.as_str()) && !out.contains(&folder.id) {
-                out.push(folder.id.clone());
+impl Tree {
+    pub fn new(folders: &[Folder]) -> Tree {
+        let index: HashMap<String, usize> =
+            folders.iter().enumerate().map(|(at, folder)| (folder.id.clone(), at)).collect();
+        let named: Vec<Option<usize>> =
+            folders.iter().map(|folder| folder.parent.as_ref().and_then(|parent| index.get(parent).copied())).collect();
+        let loops = |start: usize| {
+            let mut seen = HashSet::from([start]);
+            let mut at = named[start];
+            while let Some(parent) = at {
+                if !seen.insert(parent) {
+                    return true;
+                }
+                at = named[parent];
+            }
+            false
+        };
+        let parent: Vec<Option<usize>> =
+            (0..folders.len()).map(|at| if loops(at) { None } else { named[at] }).collect();
+        let mut children = vec![Vec::new(); folders.len()];
+        let mut roots = Vec::new();
+        for (at, parent) in parent.iter().enumerate() {
+            match parent {
+                Some(parent) => children[*parent].push(at),
+                None => roots.push(at),
             }
         }
-        index += 1;
+        Tree { index, parent, children, roots }
     }
-    out
+
+    pub fn find(&self, id: &str) -> Option<usize> {
+        self.index.get(id).copied()
+    }
+
+    pub fn children(&self, folder: usize) -> &[usize] {
+        &self.children[folder]
+    }
+
+    pub fn parent(&self, folder: usize) -> Option<usize> {
+        self.parent[folder]
+    }
+
+    /// From the top-level folder down to the folder's parent.
+    pub fn ancestors(&self, folder: usize) -> Vec<usize> {
+        let mut chain: Vec<usize> = std::iter::successors(self.parent[folder], |&at| self.parent[at]).collect();
+        chain.reverse();
+        chain
+    }
+
+    /// The folder and every folder under it.
+    pub fn subtree(&self, folder: usize) -> Vec<usize> {
+        let mut out = vec![folder];
+        let mut next = 0;
+        while next < out.len() {
+            out.extend_from_slice(&self.children[out[next]]);
+            next += 1;
+        }
+        out
+    }
+
+    /// Folders in display order with their depth, going into a folder only when `open` says so.
+    pub fn rows(&self, open: impl Fn(usize) -> bool) -> Vec<(usize, usize)> {
+        let mut out = Vec::with_capacity(self.parent.len());
+        let mut stack: Vec<(usize, usize)> = self.roots.iter().rev().map(|&at| (at, 0)).collect();
+        while let Some((at, depth)) = stack.pop() {
+            out.push((at, depth));
+            if open(at) {
+                stack.extend(self.children[at].iter().rev().map(|&child| (child, depth + 1)));
+            }
+        }
+        out
+    }
 }
 
 fn in_view(tile: &Tile, folders: &HashSet<String>, view: &View) -> bool {
@@ -287,34 +309,17 @@ mod tests {
     use super::*;
 
     fn tile(id: &str, created: i64) -> Tile {
-        Tile {
-            id: id.into(),
-            name: id.into(),
-            kind: "image".into(),
-            ext: "jpg".into(),
-            source: "upload".into(),
-            width: None,
-            height: None,
-            size: 0,
-            thumb: None,
-            file: None,
-            rating: 0,
-            tags: Vec::new(),
-            notes: String::new(),
-            about: String::new(),
-            url: None,
-            folders: Vec::new(),
-            created,
-            trashed: None,
-        }
+        let mut item = crate::catalog::tests::item(id, created);
+        item.file = Some(format!("{id}.jpg"));
+        Tile::from_item(id.into(), item, None, None)
     }
 
     fn ids(tiles: &[Tile], shown: &[usize]) -> Vec<String> {
         shown.iter().map(|index| tiles[*index].id.clone()).collect()
     }
 
-    fn folder(id: &str, parent: Option<&str>) -> LibraryFolder {
-        LibraryFolder { id: id.into(), name: id.into(), parent: parent.map(Into::into), color: None }
+    fn folder(id: &str, parent: Option<&str>) -> Folder {
+        Folder { id: id.into(), name: id.into(), parent: parent.map(Into::into), color: None }
     }
 
     #[test]
@@ -335,7 +340,7 @@ mod tests {
         assert_eq!(run(View::Uncategorized), ["c", "b"]);
         assert_eq!(run(View::Untagged), ["c", "a"]);
         assert_eq!(run(View::Tag("red".into())), ["b"]);
-        assert_eq!(stats(&tiles, &folders), Stats { all: 3, uncategorized: 2, untagged: 2, trash: 1 });
+        assert_eq!(stats(&tiles, &folders), Stats { all: 3, uncategorized: 2, untagged: 2, trash: 1, bytes: 0 });
     }
 
     #[test]
@@ -377,12 +382,21 @@ mod tests {
             folder("c", Some("missing")),
             folder("x", Some("y")),
             folder("y", Some("x")),
+            folder("d", Some("b")),
         ];
-        let tree: Vec<_> = folder_tree(&folders).into_iter().map(|(f, depth)| (f.id, depth)).collect();
-        assert_eq!(
-            tree,
-            vec![("a".into(), 0), ("b".into(), 1), ("c".into(), 0), ("x".into(), 0), ("y".into(), 0)]
-        );
-        assert_eq!(subtree(&folders, "a"), vec!["a".to_string(), "b".to_string()]);
+        let tree = Tree::new(&folders);
+        let named = |rows: Vec<(usize, usize)>| {
+            rows.into_iter().map(|(at, depth)| (folders[at].id.clone(), depth)).collect::<Vec<_>>()
+        };
+        let all =
+            [("a", 0), ("b", 1), ("d", 2), ("c", 0), ("x", 0), ("y", 0)].map(|(id, depth)| (id.to_string(), depth));
+        assert_eq!(named(tree.rows(|_| true)), all);
+        let closed = [("a", 0), ("c", 0), ("x", 0), ("y", 0)].map(|(id, depth)| (id.to_string(), depth));
+        assert_eq!(named(tree.rows(|_| false)), closed);
+        let a = tree.find("a").unwrap();
+        let d = tree.find("d").unwrap();
+        assert_eq!(tree.ancestors(d), [a, tree.find("b").unwrap()]);
+        assert_eq!(tree.subtree(a).len(), 3);
+        assert_eq!(tree.children(a), [tree.find("b").unwrap()]);
     }
 }

@@ -1,9 +1,15 @@
 use std::time::Instant;
 
+use abacus_desktop::{
+    catalog,
+    decode::{Fit, decode_file},
+};
+use anyhow::Context;
+
 /// Decodes what the library's images can't show by themselves (videos, AVIF, SVG) and reports what fails.
 fn main() -> anyhow::Result<()> {
-    let library = abacus_desktop::default_library().expect("library");
-    let catalog = abacus_desktop::load(&library, None)?;
+    let library = catalog::default_library().context("no library found beside this checkout")?;
+    let catalog = catalog::load(&library, None)?;
     let (mut ok, mut failed) = (0, 0);
     for tile in catalog.tiles.iter().filter(|tile| tile.trashed.is_none()) {
         let Some(file) = &tile.file else { continue };
@@ -11,11 +17,17 @@ fn main() -> anyhow::Result<()> {
             continue;
         }
         let started = Instant::now();
-        match abacus_desktop::decode_path(file, 256) {
-            Ok((w, h, _)) => {
+        match decode_file(file, Fit::Edge(256)) {
+            Ok(picture) => {
                 ok += 1;
                 if ok <= 3 {
-                    println!("ok {} {}x{} in {} ms", tile.ext, w, h, started.elapsed().as_millis());
+                    println!(
+                        "ok {} {}x{} in {} ms",
+                        tile.ext,
+                        picture.width,
+                        picture.height,
+                        started.elapsed().as_millis()
+                    );
                 }
             }
             Err(err) => {

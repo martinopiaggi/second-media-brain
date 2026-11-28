@@ -1,20 +1,20 @@
 use std::collections::{BTreeMap, HashMap};
 
 use abacus_core::{BoardSpot, BoardView};
-use abacus_desktop::{Tile, View, read_board, write_board};
+use abacus_desktop::{catalog::Tile, thumbs::Level};
 use gpui::{
-    Context, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollDelta, ScrollEvent,
-    SharedString, Window, div, img, prelude::*, px, rgb,
+    Context, CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollDelta,
+    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, rgb,
 };
 
-use super::{BAR, Gallery, SIDEBAR, menu::MenuKind, thumb_source, widgets::*};
+use super::{Gallery, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command, menu::MenuKind, read, theme::*, thumbs::Thumbs};
 
 const MIN_ZOOM: f64 = 0.08;
 const MAX_ZOOM: f64 = 4.0;
 const COLUMN: f64 = 240.0;
 const GUTTER: f64 = 16.0;
 const PARK_GAP: f64 = 64.0;
-/// The smallest an image can be resized to on a board, as in the web app.
+/// The smallest an image can be resized to, as in the web app.
 const MIN_SPOT: f64 = 48.0;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -25,336 +25,318 @@ struct Spot {
     h: f64,
 }
 
-/// A board, kept in the same shape as the web app's: a spot per image in board coordinates and a camera where a
-/// board point `p` is drawn at `view + p * scale` inside the board. A folder's board is saved on the folder; a
-/// board of picked items is not saved, as in the web app.
+/// A board in the web app's shape: a spot per image in board coordinates, and a camera that draws board point `p`
+/// at `view + p * scale`. A folder's board is saved on the folder; a board of picked items is not, as in the web app.
 pub struct Board {
-    pub folder: Option<String>,
-    pub ids: Vec<String>,
-    view: (f64, f64, f64),
+    gallery: WeakEntity<Gallery>,
+    thumbs: Entity<Thumbs>,
+    folder: Option<String>,
+    ids: Vec<String>,
+    /// None until the first frame, which fits every image in view.
+    view: Option<(f64, f64, f64)>,
     spots: HashMap<String, Spot>,
     z_order: Vec<String>,
     mode: String,
     extra: serde_json::Map<String, serde_json::Value>,
     dragging: Option<String>,
-    /// The image whose corner is being dragged to resize it.
     resizing: Option<String>,
     last: Option<(f32, f32)>,
     changed: bool,
+    planned: bool,
+    _subscriptions: Vec<Subscription>,
 }
 
-impl Gallery {
-    /// Closes the board, or opens one: of the selection when several items are selected, else of the folder shown.
-    pub(super) fn toggle_board(&mut self, cx: &mut Context<Self>) {
-        if self.board.is_some() {
-            self.close_board(cx);
-            return;
-        }
-        if self.selection.len() > 1 {
-            let members: Vec<Tile> = self
-                .selected_ids()
-                .iter()
-                .filter_map(|id| self.tile(id))
-                .filter(|tile| thumb_source(tile).is_some())
-                .cloned()
-                .collect();
-            self.open_board(None, members, None, cx);
-            return;
-        }
-        let View::Folder(folder) = self.query.view.clone() else {
-            self.status = "Select several items, or open a folder, to see them on a board".into();
-            cx.notify();
-            return;
-        };
-        let saved = match read_board(&self.library, &folder) {
-            Ok(saved) => saved,
-            Err(err) => {
-                self.status = format!("Couldn't read the board: {err:#}");
-                cx.notify();
-                return;
-            }
-        };
-        let mut members: Vec<Tile> = self
-            .tiles
-            .iter()
-            .filter(|tile| tile.trashed.is_none() && tile.folders.contains(&folder) && thumb_source(tile).is_some())
-            .cloned()
-            .collect();
-        members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
-        self.open_board(Some(folder), members, saved, cx);
-    }
-
-    fn open_board(&mut self, folder: Option<String>, members: Vec<Tile>, saved: Option<abacus_core::Board>, cx: &mut Context<Self>) {
+impl Board {
+    pub fn new(
+        gallery: WeakEntity<Gallery>,
+        thumbs: Entity<Thumbs>,
+        folder: Option<String>,
+        members: Vec<Tile>,
+        saved: Option<abacus_core::Board>,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let ids: Vec<String> = members.iter().map(|tile| tile.id.clone()).collect();
-
-        let mut spots: HashMap<String, Spot> = HashMap::new();
-        let mut z_order = Vec::new();
-        let mut view = None;
-        let mut mode = "free".to_string();
-        let mut extra = serde_json::Map::new();
-        if let Some(saved) = saved {
-            spots = saved.spots.iter().map(|(id, spot)| (id.clone(), Spot { x: spot.x, y: spot.y, w: spot.w, h: spot.h })).collect();
-            z_order = saved.z_order;
-            view = saved.view.map(|view| (view.x, view.y, view.s));
-            mode = saved.mode;
-            extra = saved.extra;
-        }
+        let saved = saved.unwrap_or_else(|| abacus_core::Board {
+            mode: "free".into(),
+            view: None,
+            spots: BTreeMap::new(),
+            z_order: Vec::new(),
+            extra: Default::default(),
+        });
+        let mut spots: HashMap<String, Spot> = saved
+            .spots
+            .iter()
+            .map(|(id, spot)| (id.clone(), Spot { x: spot.x, y: spot.y, w: spot.w, h: spot.h }))
+            .collect();
         let incoming: Vec<&Tile> = members.iter().filter(|tile| !spots.contains_key(&tile.id)).collect();
         let placed: Vec<Spot> = ids.iter().filter_map(|id| spots.get(id).copied()).collect();
         for (tile, spot) in incoming.iter().zip(park_beside(&placed, waterfall(&incoming))) {
             spots.insert(tile.id.clone(), spot);
         }
-        let view = view.unwrap_or_else(|| fit_view(ids.iter().filter_map(|id| spots.get(id)), self.board_size()));
-        self.board = Some(Board {
+        let mut subscriptions = vec![cx.observe(&thumbs, |_, _, cx| cx.notify())];
+        if let Some(entity) = gallery.upgrade() {
+            subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
+        }
+        Board {
+            gallery,
+            thumbs,
             folder,
             ids,
-            view,
+            view: saved.view.map(|view| (view.x, view.y, view.s)),
             spots,
-            z_order,
-            mode,
-            extra,
+            z_order: saved.z_order,
+            mode: saved.mode,
+            extra: saved.extra,
             dragging: None,
             resizing: None,
             last: None,
             changed: false,
-        });
-        self.drop_viewer();
-        cx.notify();
-    }
-
-    fn close_board(&mut self, cx: &mut Context<Self>) {
-        self.save_board();
-        self.board = None;
-        cx.notify();
-    }
-
-    /// Saves when something moved since the last save. Spots of images that left the folder stay, as the web app
-    /// keeps them, so bringing an image back puts it where it was.
-    pub(super) fn save_board(&mut self) {
-        let Some(board) = &mut self.board else { return };
-        if !board.changed {
-            return;
+            planned: false,
+            _subscriptions: subscriptions,
         }
-        board.changed = false;
-        let spots: BTreeMap<String, BoardSpot> = board
+    }
+
+    /// The board to save, if it changed since it was last saved. Spots of images that left the folder stay, as the
+    /// web app keeps them, so bringing an image back puts it where it was.
+    pub fn take_changes(&mut self) -> Option<(String, abacus_core::Board)> {
+        if !self.changed {
+            return None;
+        }
+        self.changed = false;
+        let folder = self.folder.clone()?;
+        let spots = self
             .spots
             .iter()
-            .map(|(id, spot)| (id.clone(), BoardSpot { x: round1(spot.x), y: round1(spot.y), w: round1(spot.w), h: round1(spot.h) }))
+            .map(|(id, spot)| {
+                (
+                    id.clone(),
+                    BoardSpot {
+                        x: round(spot.x, 10.),
+                        y: round(spot.y, 10.),
+                        w: round(spot.w, 10.),
+                        h: round(spot.h, 10.),
+                    },
+                )
+            })
             .collect();
-        let saved = abacus_core::Board {
-            mode: board.mode.clone(),
-            view: Some(BoardView { x: round1(board.view.0), y: round1(board.view.1), s: round3(board.view.2) }),
+        let view = self.view.map(|(x, y, s)| BoardView { x: round(x, 10.), y: round(y, 10.), s: round(s, 1000.) });
+        let board = abacus_core::Board {
+            mode: self.mode.clone(),
+            view,
             spots,
-            z_order: board.z_order.clone(),
-            extra: board.extra.clone(),
+            z_order: self.z_order.clone(),
+            extra: self.extra.clone(),
         };
-        let Some(folder) = board.folder.clone() else { return };
-        let result = write_board(&self.library, &folder, &saved);
-        if let Err(err) = result {
-            self.status = format!("Couldn't save the board: {err:#}");
+        Some((folder, board))
+    }
+
+    fn save(&mut self, cx: &mut Context<Self>) {
+        if let Some((folder, board)) = self.take_changes() {
+            let _ = self.gallery.update(cx, |gallery, cx| {
+                gallery.save_board(&folder, &board);
+                cx.notify();
+            });
         }
     }
 
-    fn board_size(&self) -> (f64, f64) {
-        let inspector = if self.inspector_open() { super::INSPECTOR } else { 0. };
-        let (width, height) = self.viewport;
-        ((width - SIDEBAR - inspector).max(200.) as f64, (height - BAR - super::STATUS).max(200.) as f64)
-    }
-
-    fn board_down(&mut self, item: Option<String>, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        let Some(board) = &mut self.board else { return };
-        board.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-        board.dragging = item.clone();
-        if let Some(id) = item {
-            board.z_order.retain(|have| have != &id);
-            board.z_order.push(id.clone());
-            if event.modifiers.control || event.modifiers.shift {
-                self.click_tile(&id, event.modifiers);
-            } else if !self.selection.contains(&id) {
-                self.select_only(&id);
+    fn mouse_down(&mut self, item: Option<String>, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        self.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+        self.dragging = item.clone();
+        let additive = command(&event.modifiers) || event.modifiers.shift;
+        match item {
+            Some(id) => {
+                self.z_order.retain(|have| have != &id);
+                self.z_order.push(id.clone());
+                let _ = self.gallery.update(cx, |gallery, cx| {
+                    if additive {
+                        gallery.click_tile(&id, event.modifiers, cx);
+                    } else if !gallery.selection.contains(&id) {
+                        gallery.select_only(&id, cx);
+                    }
+                });
             }
-        } else if !event.modifiers.control && !event.modifiers.shift {
-            self.selection.clear();
+            None if !additive => {
+                let _ = self.gallery.update(cx, |gallery, cx| gallery.clear_selection(cx));
+            }
+            None => {}
         }
         cx.notify();
     }
 
-    fn board_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(board) = &mut self.board else { return };
-        let Some(last) = board.last else { return };
+    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
+        let Some(last) = self.last else { return };
         if event.pressed_button != Some(MouseButton::Left) {
-            board.last = None;
-            board.dragging = None;
-            board.resizing = None;
+            self.last = None;
+            self.dragging = None;
+            self.resizing = None;
             return;
         }
+        let Some((x, y, scale)) = self.view else { return };
         let position = (event.position.x.as_f32(), event.position.y.as_f32());
         let (dx, dy) = ((position.0 - last.0) as f64, (position.1 - last.1) as f64);
-        board.last = Some(position);
-        if let Some(id) = &board.resizing {
-            let scale = board.view.2;
-            if let Some(spot) = board.spots.get_mut(id) {
+        self.last = Some(position);
+        if let Some(id) = &self.resizing {
+            if let Some(spot) = self.spots.get_mut(id) {
                 spot.w = (spot.w + dx / scale).max(MIN_SPOT);
                 spot.h = (spot.h + dy / scale).max(MIN_SPOT);
             }
-            board.changed = true;
-            cx.notify();
-            return;
-        }
-        match &board.dragging {
-            Some(_) => {
-                let scale = board.view.2;
-                for id in self.selection.iter() {
-                    if let Some(spot) = board.spots.get_mut(id) {
-                        spot.x += dx / scale;
-                        spot.y += dy / scale;
-                    }
+        } else if self.dragging.is_some() {
+            let selection = read(&self.gallery, cx).map(|gallery| gallery.selection.clone()).unwrap_or_default();
+            for id in &selection {
+                if let Some(spot) = self.spots.get_mut(id) {
+                    spot.x += dx / scale;
+                    spot.y += dy / scale;
                 }
             }
-            None => {
-                board.view.0 += dx;
-                board.view.1 += dy;
-            }
+        } else {
+            self.view = Some((x + dx, y + dy, scale));
         }
-        board.changed = true;
+        self.changed = true;
         cx.notify();
     }
 
-    fn board_up(&mut self, cx: &mut Context<Self>) {
-        let Some(board) = &mut self.board else { return };
-        board.last = None;
-        board.dragging = None;
-        board.resizing = None;
-        self.save_board();
+    fn mouse_up(&mut self, cx: &mut Context<Self>) {
+        self.last = None;
+        self.dragging = None;
+        self.resizing = None;
+        self.save(cx);
         cx.notify();
     }
 
-    fn board_wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let Some(board) = &mut self.board else { return };
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
         let delta = match event.delta {
             ScrollDelta::Pixels(delta) => delta.y.as_f32(),
             ScrollDelta::Lines(delta) => delta.y * 40.,
         };
+        let Some((x, y, scale)) = self.view else { return };
         if delta == 0. {
             return;
         }
-        let cursor = (event.position.x.as_f32() as f64 - SIDEBAR as f64, event.position.y.as_f32() as f64 - BAR as f64);
-        let (x, y, scale) = board.view;
+        let cursor =
+            (event.position.x.as_f32() as f64 - SIDEBAR as f64, event.position.y.as_f32() as f64 - TOOLBAR as f64);
         let next = (scale * if delta > 0. { 1.1 } else { 1. / 1.1 }).clamp(MIN_ZOOM, MAX_ZOOM);
         let world = ((cursor.0 - x) / scale, (cursor.1 - y) / scale);
-        board.view = (cursor.0 - world.0 * next, cursor.1 - world.1 * next, next);
-        board.changed = true;
+        self.view = Some((cursor.0 - world.0 * next, cursor.1 - world.1 * next, next));
+        self.changed = true;
         cx.notify();
     }
+}
 
-    pub(super) fn board_layer(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let Some(board) = &self.board else { return div().into_any_element() };
-        let ids = board.ids.clone();
-        let (x, y, scale) = board.view;
-        let mut order: Vec<&String> = ids.iter().collect();
-        let rank: HashMap<&String, usize> = board.z_order.iter().enumerate().map(|(rank, id)| (id, rank)).collect();
-        order.sort_by_key(|id| rank.get(id).map(|rank| rank + 1).unwrap_or(0));
+impl Render for Board {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let Some(entity) = self.gallery.upgrade() else { return div().id("board") };
+        let viewport = window.viewport_size();
+        let inspector = if entity.read(cx).inspector_open() { INSPECTOR } else { 0. };
+        let size = (
+            (viewport.width.as_f32() - SIDEBAR - inspector).max(200.) as f64,
+            (viewport.height.as_f32() - TOOLBAR - STATUS).max(200.) as f64,
+        );
+        let (x, y, scale) =
+            *self.view.get_or_insert_with(|| fit_view(self.ids.iter().filter_map(|id| self.spots.get(id)), size));
+        let planned = std::mem::replace(&mut self.planned, true);
+        let ids = self.ids.clone();
+        self.thumbs.update(cx, |thumbs, cx| {
+            thumbs.begin_frame(window);
+            ids.iter().for_each(|id| thumbs.touch(id));
+            if !planned {
+                let gallery = entity.read(cx);
+                thumbs.plan(ids.iter().filter_map(|id| gallery.tile(id)), Level::Small);
+            }
+        });
+
+        let gallery = entity.read(cx);
+        let thumbs = self.thumbs.read(cx);
+        let rank: HashMap<&String, usize> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
+        let mut order: Vec<&String> = self.ids.iter().collect();
+        order.sort_by_key(|id| rank.get(id).copied().unwrap_or(0));
         let items: Vec<_> = order
             .into_iter()
-            .filter_map(|id| board.spots.get(id).map(|spot| (id.clone(), *spot)))
-            .map(|(id, spot)| {
-                let image = self.thumbs.ready.get(&id).cloned();
-                let selected = self.selection.contains(&id);
-                let down_id = id.clone();
-                let menu_id = id.clone();
-                let resize_id = id.clone();
+            .enumerate()
+            .filter_map(|(n, id)| self.spots.get(id).map(|spot| (n, id.clone(), *spot)))
+            .map(|(n, id, spot)| {
+                let selected = gallery.selection.contains(&id);
+                let (down, menu, resize) = (id.clone(), id.clone(), id.clone());
                 div()
-                    .id(SharedString::from(format!("board-{id}")))
+                    .id(("board-item", n))
                     .absolute()
                     .left(px((x + spot.x * scale) as f32))
                     .top(px((y + spot.y * scale) as f32))
                     .w(px((spot.w * scale) as f32))
                     .h(px((spot.h * scale) as f32))
-                    .overflow_hidden()
-                    .bg(rgb(0x1c1c1c))
-                    .border_2()
-                    .border_color(if selected { rgb(ACCENT) } else { rgb(0x1c1c1c) })
+                    .bg(rgb(RAISED))
                     .cursor_pointer()
+                    .when_some(thumbs.picture(&id).cloned(), |item, image| {
+                        item.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                    })
+                    .when(selected, |item| item.border_2().border_color(rgb(ACCENT)))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        cx.listener(move |board, event: &MouseDownEvent, window, cx| {
                             cx.stop_propagation();
                             if event.click_count >= 2 {
-                                this.open_viewer(down_id.clone(), window, cx);
+                                let id = down.clone();
+                                let _ = board.gallery.update(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
                                 return;
                             }
-                            this.board_down(Some(down_id.clone()), event, cx);
+                            board.mouse_down(Some(down.clone()), event, cx);
                         }),
                     )
                     .on_mouse_down(
                         MouseButton::Right,
-                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        cx.listener(move |board, event: &MouseDownEvent, _, cx| {
                             cx.stop_propagation();
-                            if !this.selection.contains(&menu_id) {
-                                this.select_only(&menu_id);
-                            }
-                            this.open_menu(MenuKind::Items, event.position, cx);
+                            let id = menu.clone();
+                            let _ = board.gallery.update(cx, |gallery, cx| {
+                                if !gallery.selection.contains(&id) {
+                                    gallery.select_only(&id, cx);
+                                }
+                                gallery.open_menu(MenuKind::Items, event.position, cx);
+                            });
                         }),
                     )
-                    .child(match image {
-                        Some(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
-                        None => div().size_full().into_any_element(),
-                    })
                     .when(selected, |item| {
                         item.child(
                             div()
-                                .id(SharedString::from(format!("resize-{resize_id}")))
+                                .id(("board-resize", n))
                                 .absolute()
                                 .right_0()
                                 .bottom_0()
                                 .size(px(14.))
                                 .bg(rgb(ACCENT))
-                                .cursor(gpui::CursorStyle::ResizeUpLeftDownRight)
+                                .cursor(CursorStyle::ResizeUpLeftDownRight)
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                    cx.listener(move |board, event: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
-                                        if let Some(board) = &mut this.board {
-                                            board.resizing = Some(resize_id.clone());
-                                            board.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-                                        }
+                                        board.resizing = Some(resize.clone());
+                                        board.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
                                     }),
                                 ),
                         )
                     })
             })
             .collect();
-        self.want(ids, cx);
-        let zoom = format!("{}%", (scale * 100.).round());
+        let saved = if self.folder.is_some() { "saved with the folder" } else { "not saved: a board of picked items" };
 
         div()
             .id("board")
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x101010))
-            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| this.board_wheel(event, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| this.board_down(None, event, cx)),
-            )
-            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| this.board_move(event, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|this, _: &MouseUpEvent, _, cx| this.board_up(cx)))
+            .bg(rgb(0x0e0f11))
+            .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| board.wheel(event, cx)))
+            .on_mouse_down(MouseButton::Left, cx.listener(|board, event: &MouseDownEvent, _, cx| board.mouse_down(None, event, cx)))
+            .on_mouse_move(cx.listener(|board, event: &MouseMoveEvent, _, cx| board.mouse_move(event, cx)))
+            .on_mouse_up(MouseButton::Left, cx.listener(|board, _: &MouseUpEvent, _, cx| board.mouse_up(cx)))
             .children(items)
-            .child(
-                div()
-                    .absolute()
-                    .bottom(px(10.))
-                    .right(px(12.))
-                    .text_xs()
-                    .text_color(rgb(DIM))
-                    .child(format!("{zoom}   drag to arrange, drag the blue corner to resize, drag the background to pan, wheel to zoom, Esc to close")),
-            )
-            .into_any_element()
+            .child(div().absolute().bottom(px(10.)).right(px(12.)).text_xs().text_color(rgb(FAINT)).child(format!(
+                "{}%  \u{00b7}  drag to arrange, the blue corner to resize, the background to pan, wheel to zoom  \u{00b7}  {saved}",
+                (scale * 100.).round()
+            )))
     }
 }
 
-/// Columns of equal width, each image under the shortest column so far, keeping its aspect ratio.
+/// Columns of equal width, each image under the shortest column so far, keeping its shape.
 fn waterfall(tiles: &[&Tile]) -> Vec<Spot> {
     if tiles.is_empty() {
         return Vec::new();
@@ -369,12 +351,7 @@ fn waterfall(tiles: &[&Tile]) -> Vec<Spot> {
                 _ => 1.0,
             };
             let h = (COLUMN * aspect).clamp(40., COLUMN * 4.);
-            let column = heights
-                .iter()
-                .enumerate()
-                .min_by(|a, b| a.1.total_cmp(b.1))
-                .map(|(column, _)| column)
-                .unwrap_or(0);
+            let column = heights.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(column, _)| column);
             let spot = Spot { x: column as f64 * (COLUMN + GUTTER), y: heights[column], w: COLUMN, h };
             heights[column] += h + GUTTER;
             spot
@@ -407,18 +384,13 @@ fn fit_view<'a>(spots: impl Iterator<Item = &'a Spot>, size: (f64, f64)) -> (f64
         return (0., 0., 1.);
     }
     let margin = 40.;
-    let scale = ((size.0 - margin * 2.) / (right - left))
-        .min((size.1 - margin * 2.) / (bottom - top))
-        .clamp(MIN_ZOOM, 1.);
+    let scale =
+        ((size.0 - margin * 2.) / (right - left)).min((size.1 - margin * 2.) / (bottom - top)).clamp(MIN_ZOOM, 1.);
     (margin - left * scale, margin - top * scale, scale)
 }
 
-fn round1(value: f64) -> f64 {
-    (value * 10.).round() / 10.
-}
-
-fn round3(value: f64) -> f64 {
-    (value * 1000.).round() / 1000.
+fn round(value: f64, precision: f64) -> f64 {
+    (value * precision).round() / precision
 }
 
 #[cfg(test)]

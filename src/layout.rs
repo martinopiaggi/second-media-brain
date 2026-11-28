@@ -1,8 +1,9 @@
 use crate::catalog::Tile;
 
 /// How the grid arranges items; the same three the web app offers, computed the same way (web/src/lib/layout.ts).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
+    #[serde(rename = "Waterfall")]
     Masonry,
     Justified,
     Grid,
@@ -30,7 +31,67 @@ pub struct Rect {
 
 impl Rect {
     pub fn intersects(&self, other: &Rect) -> bool {
-        self.x < other.x + other.w && other.x < self.x + self.w && self.y < other.y + other.h && other.y < self.y + self.h
+        self.x < other.x + other.w
+            && other.x < self.x + self.w
+            && self.y < other.y + other.h
+            && other.y < self.y + self.h
+    }
+
+    pub fn contains(&self, (x, y): (f32, f32)) -> bool {
+        x >= self.x && x < self.x + self.w && y >= self.y && y < self.y + self.h
+    }
+
+    pub fn bottom(&self) -> f32 {
+        self.y + self.h
+    }
+}
+
+/// Boxes for every item and the height they take, indexed so that finding the boxes in a band of the grid costs a
+/// binary search rather than a pass over every item.
+#[derive(Debug, Clone, Default)]
+pub struct Arrangement {
+    pub boxes: Vec<Rect>,
+    pub height: f32,
+    /// How far down the boxes up to each one reach: it never decreases.
+    reach: Vec<f32>,
+    /// Where the first of the boxes from each one on starts: it never decreases either.
+    floor: Vec<f32>,
+}
+
+impl Arrangement {
+    pub fn new(boxes: Vec<Rect>, height: f32) -> Self {
+        let reach = boxes
+            .iter()
+            .scan(f32::MIN, |lowest, rect| {
+                *lowest = lowest.max(rect.bottom());
+                Some(*lowest)
+            })
+            .collect();
+        let mut floor: Vec<f32> = boxes
+            .iter()
+            .rev()
+            .scan(f32::MAX, |highest, rect| {
+                *highest = highest.min(rect.y);
+                Some(*highest)
+            })
+            .collect();
+        floor.reverse();
+        Arrangement { boxes, height, reach, floor }
+    }
+
+    /// The boxes that reach into the band from `top` to `bottom`, in order.
+    pub fn within(&self, top: f32, bottom: f32) -> impl Iterator<Item = usize> + '_ {
+        let start = self.reach.partition_point(|&lowest| lowest <= top);
+        let end = self.floor.partition_point(|&highest| highest < bottom);
+        (start..end.max(start)).filter(move |&index| {
+            let rect = &self.boxes[index];
+            rect.y < bottom && rect.bottom() > top
+        })
+    }
+
+    /// The box under a point, if any.
+    pub fn at(&self, point: (f32, f32)) -> Option<usize> {
+        self.within(point.1 - 1., point.1 + 1.).find(|&index| self.boxes[index].contains(point))
     }
 }
 
@@ -60,9 +121,14 @@ pub fn aspect(tile: &Tile) -> f32 {
     1.0
 }
 
-/// Boxes for items of the given aspects in a column `width` wide, and the height they take. `size` is the wanted
-/// tile width; `caption` the height of the text under each tile.
-pub fn arrange(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> (Vec<Rect>, f32) {
+/// Boxes for items of the given aspects in a column `width` wide. `size` is the wanted tile width; `caption` the
+/// height of the text under each tile.
+pub fn arrange(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> Arrangement {
+    let (boxes, height) = place(aspects, width, mode, size, caption);
+    Arrangement::new(boxes, height)
+}
+
+fn place(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> (Vec<Rect>, f32) {
     if width <= 0. || aspects.is_empty() {
         return (Vec::new(), 0.);
     }
@@ -179,7 +245,7 @@ mod tests {
 
     #[test]
     fn masonry_drops_each_tile_into_the_shortest_column() {
-        let (boxes, height) = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.);
+        let Arrangement { boxes, height, .. } = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.);
         assert_eq!(boxes.len(), 4);
         assert_eq!((boxes[0].x, boxes[0].y, boxes[0].h), (0., 0., 100.));
         assert_eq!((boxes[1].x, boxes[1].y, boxes[1].h), (112., 0., 200.));
@@ -190,14 +256,14 @@ mod tests {
 
     #[test]
     fn grid_rows_are_square_plus_caption() {
-        let (boxes, height) = arrange(&[1., 3., 0.5], 212., Layout::Grid, 100., 20.);
+        let Arrangement { boxes, height, .. } = arrange(&[1., 3., 0.5], 212., Layout::Grid, 100., 20.);
         assert_eq!(boxes[2], Rect { x: 0., y: 132., w: 100., h: 120. });
         assert_eq!(height, 252.);
     }
 
     #[test]
     fn justified_rows_fill_the_width_except_the_last() {
-        let (boxes, _) = arrange(&[1., 1., 1., 1., 1.], 300., Layout::Justified, 125., 0.);
+        let boxes = arrange(&[1., 1., 1., 1., 1.], 300., Layout::Justified, 125., 0.).boxes;
         let first_row: Vec<_> = boxes.iter().filter(|rect| rect.y == 0.).collect();
         let right = first_row.iter().map(|rect| rect.x + rect.w).fold(0., f32::max);
         assert!((right - 300.).abs() < 0.01);
@@ -207,12 +273,30 @@ mod tests {
 
     #[test]
     fn arrows_move_across_and_down_the_columns() {
-        let (boxes, _) = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.);
+        let boxes = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.).boxes;
         assert_eq!(neighbor(&boxes, 0, Direction::Down), Some(2));
         assert_eq!(neighbor(&boxes, 2, Direction::Up), Some(0));
         assert_eq!(neighbor(&boxes, 1, Direction::Down), Some(3));
         assert_eq!(neighbor(&boxes, 3, Direction::Down), None);
         assert_eq!(neighbor(&boxes, 0, Direction::Right), Some(1));
         assert_eq!(neighbor(&boxes, 0, Direction::Left), None);
+    }
+
+    #[test]
+    fn a_band_finds_exactly_the_boxes_a_full_pass_would() {
+        let aspects: Vec<f32> = (0..500).map(|i| 0.3 + ((i * 37) % 23) as f32 / 9.).collect();
+        for mode in Layout::ALL {
+            let arrangement = arrange(&aspects, 1000., mode, 160., 30.);
+            for top in [-50., 0., 333., 1234.5, arrangement.height - 10., arrangement.height + 100.] {
+                let bottom = top + 700.;
+                let fast: Vec<usize> = arrangement.within(top, bottom).collect();
+                let full: Vec<usize> = (0..arrangement.boxes.len())
+                    .filter(|&i| arrangement.boxes[i].y < bottom && arrangement.boxes[i].bottom() > top)
+                    .collect();
+                assert_eq!(fast, full, "{mode:?} at {top}");
+            }
+            let first = arrangement.boxes[0];
+            assert_eq!(arrangement.at((first.x + 1., first.y + 1.)), Some(0));
+        }
     }
 }
