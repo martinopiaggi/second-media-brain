@@ -1,5 +1,18 @@
+use std::path::Path;
+
 use anyhow::Context;
 use image::{Delay, Frame, ImageFormat, RgbaImage};
+
+/// Any file as BGRA fitted inside `edge`: decoded here when it is an image this build reads, otherwise the
+/// thumbnail the system makes of it (a frame of a video, an AVIF, ...).
+pub fn decode_path(path: &Path, edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let decoded = match downscale_bgra(&bytes, edge) {
+        Ok(decoded) => return Ok(decoded),
+        Err(err) => err,
+    };
+    crate::shell::thumbnail(path, edge).map_err(|shell| anyhow::anyhow!("{decoded:#}; {shell:#}"))
+}
 
 /// Decode an image and fit it inside a square of `edge` pixels. Bytes are BGRA, which is what GPUI uploads.
 pub fn downscale_bgra(bytes: &[u8], edge: u32) -> anyhow::Result<(u32, u32, Vec<u8>)> {

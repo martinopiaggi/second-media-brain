@@ -7,16 +7,29 @@ use abacus_core::Library;
 use anyhow::{Context, bail};
 use rusqlite::{Connection, OpenFlags};
 
-/// One item the grid can show. `thumb` is this device's cached thumbnail, not part of the library.
+/// One item of the library. `thumb` is this device's cached thumbnail, not part of the library.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Tile {
     pub id: String,
     pub name: String,
     pub kind: String,
+    pub ext: String,
+    pub source: String,
     pub width: Option<u32>,
     pub height: Option<u32>,
+    pub size: u64,
     pub thumb: Option<PathBuf>,
     pub file: Option<PathBuf>,
+    pub rating: u8,
+    pub tags: Vec<String>,
+    pub notes: String,
+    /// Post text, page description, author and address, lowercased: what search reads besides name, notes and tags.
+    pub about: String,
+    /// The page it came from.
+    pub url: Option<String>,
+    pub folders: Vec<String>,
+    pub created: i64,
+    pub trashed: Option<i64>,
 }
 
 #[derive(Debug, Clone)]
@@ -26,6 +39,7 @@ pub struct Catalog {
     pub tiles: Vec<Tile>,
 }
 
+/// Every item, the trash included, newest first.
 /// `library` is the folder that holds either `metadata/` or `library.db`.
 /// `thumbs` is where this device keeps thumbnails. The old layout keeps them inside the library.
 pub fn load(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog> {
@@ -43,36 +57,48 @@ fn load_metadata(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalo
     let thumb_dir = thumbs
         .map(Path::to_path_buf)
         .unwrap_or_else(|| library.join("thumbs"));
-    let mut rows = Vec::new();
+    let mut tiles = Vec::new();
     for entry in store.items().context("reading metadata/items")? {
         let item = store.read_item(&entry.id)?;
-        if item.trashed.is_some() {
-            continue;
-        }
         let thumb = existing_thumb(&thumb_dir, &format!("{}.webp", entry.id));
         let file = store
             .media_path(&entry.id, &item)
             .ok()
             .flatten()
             .filter(|path| path.is_file());
-        rows.push((
-            item.created.0,
-            Tile {
-                id: entry.id,
-                name: item.name,
-                kind: item.kind,
-                width: item.width,
-                height: item.height,
-                thumb,
-                file,
-            },
-        ));
+        let about = about(&[
+            item.text.as_deref(),
+            item.description.as_deref(),
+            item.author.as_deref(),
+            item.author_handle.as_deref(),
+            item.url.as_deref(),
+        ]);
+        tiles.push(Tile {
+            ext: item.ext().unwrap_or_default(),
+            id: entry.id,
+            name: item.name,
+            kind: item.kind,
+            source: item.source,
+            width: item.width,
+            height: item.height,
+            size: item.size,
+            thumb,
+            file,
+            rating: item.rating,
+            tags: item.tags,
+            notes: item.notes.unwrap_or_default(),
+            about,
+            url: item.url,
+            folders: item.folders,
+            created: item.created.0,
+            trashed: item.trashed.map(|stamp| stamp.0),
+        });
     }
-    rows.sort_by(|a, b| b.0.cmp(&a.0).then(a.1.id.cmp(&b.1.id)));
+    tiles.sort_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)));
     Ok(Catalog {
         library: library.to_path_buf(),
         source: "metadata",
-        tiles: rows.into_iter().map(|(_, tile)| tile).collect(),
+        tiles,
     })
 }
 
@@ -85,36 +111,75 @@ fn load_legacy(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog>
         .map(Path::to_path_buf)
         .unwrap_or_else(|| library.join("thumbs"));
     let mut statement = conn.prepare(
-        "SELECT id, name, type, width, height, thumb, file
+        "SELECT id, name, type, width, height, thumb, file, rating, notes,
+                (SELECT group_concat(tag, X'1F') FROM item_tags WHERE item_id = items.id),
+                (SELECT group_concat(folder_id, X'1F') FROM item_folders WHERE item_id = items.id),
+                ext, source, size, created_at, deleted_at,
+                text, description, author, author_handle, url
          FROM items
-         WHERE deleted_at IS NULL
          ORDER BY created_at DESC, id ASC",
     )?;
     let files = library.join("files");
     let tiles = statement
         .query_map([], |row| {
-            let id: String = row.get(0)?;
             let thumb_name: Option<String> = row.get(5)?;
             let file_name: Option<String> = row.get(6)?;
+            let tags: Option<String> = row.get(9)?;
+            let folders: Option<String> = row.get(10)?;
+            let url: Option<String> = row.get(20)?;
+            let about = about(&[
+                row.get::<_, Option<String>>(16)?.as_deref(),
+                row.get::<_, Option<String>>(17)?.as_deref(),
+                row.get::<_, Option<String>>(18)?.as_deref(),
+                row.get::<_, Option<String>>(19)?.as_deref(),
+                url.as_deref(),
+            ]);
             Ok(Tile {
-                id,
+                id: row.get(0)?,
                 name: row.get(1)?,
                 kind: row.get(2)?,
+                ext: row.get::<_, Option<String>>(11)?.unwrap_or_default().to_ascii_lowercase(),
+                source: row.get::<_, Option<String>>(12)?.unwrap_or_default(),
                 width: row.get(3)?,
                 height: row.get(4)?,
+                size: row.get::<_, Option<i64>>(13)?.unwrap_or(0).max(0) as u64,
                 thumb: thumb_name.and_then(|name| existing_thumb(&thumb_dir, &name)),
-                file: file_name
-                    .map(|name| files.join(name))
-                    .filter(|path| path.is_file()),
+                file: file_name.map(|name| files.join(name)).filter(|path| path.is_file()),
+                rating: row.get::<_, Option<u8>>(7)?.unwrap_or(0),
+                tags: split_list(tags),
+                notes: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+                about,
+                url,
+                folders: split_list(folders),
+                created: row.get::<_, Option<i64>>(14)?.unwrap_or(0),
+                trashed: row.get(15)?,
             })
         })?
         .collect::<Result<Vec<_>, _>>()
-        .context("reading library.db")?;
+        .context("reading items")?;
     Ok(Catalog {
         library: library.to_path_buf(),
         source: "library.db",
         tiles,
     })
+}
+
+fn about(parts: &[Option<&str>]) -> String {
+    parts
+        .iter()
+        .flatten()
+        .map(|part| part.to_lowercase())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn split_list(value: Option<String>) -> Vec<String> {
+    value
+        .unwrap_or_default()
+        .split('\u{1f}')
+        .filter(|part| !part.is_empty())
+        .map(str::to_string)
+        .collect()
 }
 
 fn existing_thumb(dir: &Path, name: &str) -> Option<PathBuf> {
@@ -152,7 +217,7 @@ mod tests {
     use abacus_core::{Item, Library, Millis};
 
     #[test]
-    fn metadata_skips_the_trash_and_sorts_newest_first() {
+    fn metadata_keeps_the_trash_marked_and_sorts_newest_first() {
         let root = tempfile_dir();
         let store = Library::open(&root);
         std::fs::create_dir_all(root.join("metadata/items")).unwrap();
@@ -168,8 +233,10 @@ mod tests {
                 .iter()
                 .map(|tile| tile.id.as_str())
                 .collect::<Vec<_>>(),
-            vec!["newer", "older"]
+            vec!["gone", "newer", "older"]
         );
+        assert_eq!(catalog.tiles[0].trashed, Some(4));
+        assert_eq!(catalog.tiles[1].trashed, None);
     }
 
     #[test]
@@ -180,10 +247,17 @@ mod tests {
         conn.execute_batch(
             "CREATE TABLE items (
                 id TEXT PRIMARY KEY, name TEXT, type TEXT, width INTEGER, height INTEGER,
-                thumb TEXT, file TEXT, created_at INTEGER, deleted_at INTEGER
+                thumb TEXT, file TEXT, rating INTEGER, notes TEXT, created_at INTEGER, deleted_at INTEGER,
+                ext TEXT, source TEXT, size INTEGER, text TEXT, description TEXT, author TEXT,
+                author_handle TEXT, url TEXT
             );
-            INSERT INTO items VALUES ('a', 'Alpha', 'image', 10, 20, 'a.webp', 'a/a.jpg', 1, NULL);
-            INSERT INTO items VALUES ('b', 'Beta', 'image', 10, 20, NULL, NULL, 2, 9);",
+            CREATE TABLE item_tags (item_id TEXT, tag TEXT);
+            CREATE TABLE item_folders (item_id TEXT, folder_id TEXT);
+            INSERT INTO items VALUES ('a', 'Alpha', 'image', 10, 20, 'a.webp', 'a/a.jpg', 3, 'hello', 1, NULL,
+                'JPG', 'upload', 5, 'A Post', NULL, NULL, NULL, NULL);
+            INSERT INTO items VALUES ('b', 'Beta', 'image', 10, 20, NULL, NULL, 0, NULL, 2, 9,
+                NULL, 'web', 0, NULL, NULL, NULL, NULL, NULL);
+            INSERT INTO item_tags VALUES ('a', 'red');",
         )
         .unwrap();
         drop(conn);
@@ -192,9 +266,14 @@ mod tests {
         std::fs::write(root.join("thumbs/a.webp"), b"not an image").unwrap();
 
         let catalog = load(&root, None).unwrap();
-        assert_eq!(catalog.tiles.len(), 1);
-        assert_eq!(catalog.tiles[0].id, "a");
-        assert!(catalog.tiles[0].thumb.is_some());
+        let ids: Vec<_> = catalog.tiles.iter().map(|tile| tile.id.as_str()).collect();
+        assert_eq!(ids, vec!["b", "a"]);
+        assert_eq!(catalog.tiles[0].trashed, Some(9));
+        let alpha = &catalog.tiles[1];
+        assert!(alpha.thumb.is_some());
+        assert_eq!(alpha.tags, vec!["red".to_string()]);
+        assert_eq!(alpha.ext, "jpg");
+        assert_eq!(alpha.about, "a post");
     }
 
     fn write_item(store: &Library, id: &str, created: i64, trashed: Option<i64>) {
