@@ -229,6 +229,11 @@ impl Grid {
         (position.x.as_f32() - SIDEBAR, position.y.as_f32() - TOOLBAR)
     }
 
+    /// Whether a content point falls among the subfolder cards, which handle their own clicks.
+    fn in_strip(&self, point: (f32, f32)) -> bool {
+        self.strip > 0. && point.1 < 0.
+    }
+
     fn content_point(&self, position: Point<Pixels>) -> (f32, f32) {
         let (x, y) = self.local(position);
         (x - PAD, y + self.scroll - PAD - self.strip)
@@ -260,7 +265,7 @@ impl Grid {
             return;
         }
         let point = self.content_point(event.position);
-        if point.1 < 0. {
+        if self.in_strip(point) {
             return;
         }
         match self.arrangement.at(point) {
@@ -289,7 +294,7 @@ impl Grid {
         window.focus(&self.focus, cx);
         let Some(gallery) = self.gallery.upgrade() else { return };
         let point = self.content_point(event.position);
-        if point.1 < 0. {
+        if self.in_strip(point) {
             return;
         }
         let hit = self.arrangement.at(point).map(|place| gallery.read(cx).shown_tile(place).id.clone());
@@ -485,6 +490,7 @@ impl Grid {
                 let gallery = read(&weak, cx)?;
                 files_payload(gallery.files_of(&gallery.drag_set(&dragged.id)))
             })
+            .group("tile")
             .child(
                 div()
                     .relative()
@@ -494,18 +500,21 @@ impl Grid {
                     .bg(rgb(RAISED))
                     .child(picture)
                     .children(badges(tile))
-                    .when(selected, |face| {
-                        face.child(
-                            div()
-                                .absolute()
-                                .top_0()
-                                .left_0()
-                                .size_full()
-                                .rounded(px(8.))
-                                .border_2()
-                                .border_color(rgb(ACCENT)),
-                        )
-                    }),
+                    .child(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left_0()
+                            .size_full()
+                            .rounded(px(8.))
+                            .when(selected, |ring| ring.border_2().border_color(rgb(ACCENT)))
+                            .when(!selected, |ring| {
+                                ring.border_1()
+                                    .border_color(rgba(0x00000000))
+                                    .group_hover("tile", |style| style.border_color(rgba(0xffffff55)))
+                            }),
+                    )
+                    .when(selected, |face| face.child(check())),
             )
             .when(captions, |card| card.child(caption(tile, selected)))
             .into_any_element()
@@ -777,6 +786,25 @@ fn badges(tile: &Tile) -> Vec<AnyElement> {
         corners.push(div().absolute().top(px(6.)).right(px(6.)).child(stars).into_any_element());
     }
     corners
+}
+
+/// The mark on a selected tile, where the web app puts it.
+fn check() -> impl IntoElement {
+    div()
+        .absolute()
+        .bottom(px(6.))
+        .left(px(6.))
+        .size(px(18.))
+        .rounded_full()
+        .bg(rgb(ACCENT))
+        .border_1()
+        .border_color(rgb(TEXT))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(rgb(TEXT))
+        .child("\u{2713}")
 }
 
 fn caption(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
