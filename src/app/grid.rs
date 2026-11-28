@@ -43,6 +43,7 @@ pub struct Grid {
     arrangement: Arrangement,
     shape: Option<Shape>,
     viewport: (f32, f32),
+    scale: f32,
     strip: f32,
     scroll: f32,
     target: Option<f32>,
@@ -55,6 +56,7 @@ pub struct Grid {
     pointer: Point<Pixels>,
     plan: Option<Plan>,
     warmed: Option<(u64, Level)>,
+    bench: Option<Bench>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -114,6 +116,7 @@ impl Grid {
             arrangement: Arrangement::default(),
             shape: None,
             viewport: (800., 600.),
+            scale: 1.,
             strip: 0.,
             scroll: 0.,
             target: None,
@@ -125,6 +128,7 @@ impl Grid {
             pointer: Point::default(),
             plan: None,
             warmed: None,
+            bench: Bench::start(cx),
             _subscriptions: subscriptions,
         }
     }
@@ -386,6 +390,7 @@ impl Grid {
         let inspector = if gallery.inspector_open() { INSPECTOR } else { 0. };
         self.viewport =
             ((size.width.as_f32() - SIDEBAR - inspector).max(120.), (size.height.as_f32() - TOOLBAR - STATUS).max(60.));
+        self.scale = window.scale_factor();
         let width = (self.viewport.0 - PAD * 2. - GUTTER).max(60.);
         let prefs = &gallery.prefs;
         let shape = Shape {
@@ -421,15 +426,7 @@ impl Grid {
         };
         let urgent = (self.plan != Some(plan)).then(|| {
             self.plan = Some(plan);
-            let (ahead, behind) = if down { (AHEAD, BEHIND) } else { (BEHIND, AHEAD) };
-            let below: Vec<usize> = self.arrangement.within(top + height, top + height * (1. + ahead)).collect();
-            let mut above: Vec<usize> = self.arrangement.within(top - height * behind, top).collect();
-            above.reverse();
-            let (first, second) = if down { (below, above) } else { (above, below) };
-            let covers = cards.iter().filter_map(|&folder| gallery.covers.get(&gallery.folders[folder].id).copied());
-            covers
-                .chain(visible.iter().chain(&first).chain(&second).map(|&place| gallery.shown[place]))
-                .collect::<Vec<_>>()
+            self.urgent(gallery, &visible, &cards)
         });
         let warm = (self.warmed != Some((gallery.revision, level))).then(|| {
             self.warmed = Some((gallery.revision, level));
@@ -442,6 +439,21 @@ impl Grid {
                 .collect::<Vec<_>>()
         });
         Frame { visible, cards, level, urgent, warm }
+    }
+
+    /// The tiles whose thumbnails matter most, as indexes into the gallery's tiles: the folder covers, what is on
+    /// screen, the screens the grid is scrolling towards, then a screen the other way.
+    fn urgent(&self, gallery: &Gallery, visible: &[usize], cards: &[usize]) -> Vec<usize> {
+        let top = self.scroll - PAD - self.strip;
+        let height = self.viewport.1;
+        let down = self.direction >= 0.;
+        let (ahead, behind) = if down { (AHEAD, BEHIND) } else { (BEHIND, AHEAD) };
+        let below: Vec<usize> = self.arrangement.within(top + height, top + height * (1. + ahead)).collect();
+        let mut above: Vec<usize> = self.arrangement.within(top - height * behind, top).collect();
+        above.reverse();
+        let (first, second) = if down { (below, above) } else { (above, below) };
+        let covers = cards.iter().filter_map(|&folder| gallery.covers.get(&gallery.folders[folder].id).copied());
+        covers.chain(visible.iter().chain(&first).chain(&second).map(|&place| gallery.shown[place])).collect()
     }
 
     fn tile(&self, gallery: &Gallery, thumbs: &Thumbs, place: usize) -> AnyElement {
@@ -664,6 +676,7 @@ struct Frame {
 impl Render for Grid {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(gallery_entity) = self.gallery.upgrade() else { return div().into_any_element() };
+        let rendering = Instant::now();
         let generation = self.thumbs.read(cx).generation;
         let frame = self.prepare(gallery_entity.read(cx), generation, window);
         self.thumbs.update(cx, |thumbs, cx| {
@@ -699,6 +712,9 @@ impl Render for Grid {
         });
         let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery));
         let tracking = self.band.is_some() || self.grab.is_some() || self.press.is_some();
+        if let Some(bench) = &mut self.bench {
+            bench.renders.push(rendering.elapsed().as_secs_f32() * 1000.);
+        }
 
         div()
             .id("grid")
@@ -832,4 +848,160 @@ fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
         .gap(px(6.))
         .child(div().text_base().text_color(rgb(TEXT)).child(title))
         .child(div().text_sm().text_color(rgb(DIM)).child(hint))
+}
+
+/// `ABACUS_BENCH=scroll` makes the grid scroll itself, a long glide then jumps like a dragged scrollbar, and print
+/// how it kept up: how many of the tiles on screen were sharp, only a preview, or blank, sixty times a second. It
+/// runs on a timer rather than on frames, so it measures the thumbnails even where the screen can't show them.
+struct Bench {
+    phase: Phase,
+    tick: Instant,
+    seed: u64,
+    glide: Tally,
+    jumps: Tally,
+    renders: Vec<f32>,
+}
+
+#[derive(Clone, Copy)]
+enum Phase {
+    /// The first screen of thumbnails loads, as when the window opens.
+    Settle(u32),
+    Glide,
+    Jump(u32),
+}
+
+#[derive(Default)]
+struct Tally {
+    ticks: usize,
+    sharp: usize,
+    preview: usize,
+    blank: usize,
+}
+
+const BENCH_TICK: std::time::Duration = std::time::Duration::from_micros(16_667);
+const BENCH_SPEED: f32 = 5000.;
+const BENCH_JUMPS: u32 = 240;
+
+impl Bench {
+    fn start(cx: &mut Context<Grid>) -> Option<Bench> {
+        if !std::env::var("ABACUS_BENCH").is_ok_and(|value| value == "scroll") {
+            return None;
+        }
+        cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(BENCH_TICK).await;
+                match this.update(cx, |grid, cx| grid.bench_tick(cx)) {
+                    Ok(true) => {}
+                    Ok(false) | Err(_) => break,
+                }
+            }
+            let _ = cx.update(|cx| cx.quit());
+        })
+        .detach();
+        Some(Bench {
+            phase: Phase::Settle(30),
+            tick: Instant::now(),
+            seed: 0x9e37_79b9,
+            glide: Tally::default(),
+            jumps: Tally::default(),
+            renders: Vec::new(),
+        })
+    }
+
+    fn report(&self, grid: &Grid, (sharp, bytes, budget): (usize, usize, usize)) {
+        println!(
+            "bench: {} px of grid seen through a {:.0}x{:.0} view at {}x",
+            grid.content_height() as u64,
+            grid.viewport.0,
+            grid.viewport.1,
+            grid.scale
+        );
+        println!("bench: {sharp} sharp thumbnails in memory, {} of a {} MB budget", bytes >> 20, budget >> 20);
+        for (name, tally) in [("glide at 5000 px/s", &self.glide), ("a jump every 4 ticks", &self.jumps)] {
+            let drawn = (tally.sharp + tally.preview + tally.blank).max(1);
+            println!(
+                "bench: {name}: {} ticks; tiles on screen {} sharp, {} preview, {} blank ({:.2}% sharp)",
+                tally.ticks,
+                tally.sharp,
+                tally.preview,
+                tally.blank,
+                tally.sharp as f32 * 100. / drawn as f32
+            );
+        }
+        println!("bench: building a frame took {} ms (median/95th/worst)", spread(&self.renders));
+    }
+}
+
+impl Grid {
+    /// One sixtieth of a second of the benchmark. False once it is over.
+    fn bench_tick(&mut self, cx: &mut Context<Self>) -> bool {
+        let (Some(mut bench), Some(gallery)) = (self.bench.take(), self.gallery.upgrade()) else { return false };
+        let now = Instant::now();
+        let elapsed = now.duration_since(bench.tick).as_secs_f32().min(0.1);
+        bench.tick = now;
+        bench.phase = match bench.phase {
+            Phase::Settle(0) => Phase::Glide,
+            Phase::Settle(ticks) => Phase::Settle(ticks - 1),
+            Phase::Glide if self.scroll >= self.max_scroll() => Phase::Jump(BENCH_JUMPS),
+            Phase::Glide => {
+                self.jump_to(self.scroll + BENCH_SPEED * elapsed);
+                Phase::Glide
+            }
+            Phase::Jump(0) => {
+                bench.report(self, self.thumbs.read(cx).usage());
+                return false;
+            }
+            Phase::Jump(left) => {
+                if left % 4 == 0 {
+                    bench.seed = bench.seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    self.jump_to((bench.seed >> 33) as f32 / (1u64 << 31) as f32 * self.max_scroll());
+                }
+                Phase::Jump(left - 1)
+            }
+        };
+        let top = self.scroll - PAD - self.strip;
+        let visible: Vec<usize> = self.arrangement.within(top, top + self.viewport.1).collect();
+        let (urgent, level) = {
+            let gallery = gallery.read(cx);
+            (self.urgent(gallery, &visible, &[]), Level::for_width(gallery.prefs.tile * self.scale))
+        };
+        self.thumbs.update(cx, |thumbs, cx| {
+            let gallery = gallery.read(cx);
+            visible.iter().for_each(|&place| thumbs.touch(&gallery.shown_tile(place).id));
+            thumbs.plan(urgent.iter().map(|&at| &gallery.tiles[at]), level);
+        });
+        let tally = match bench.phase {
+            Phase::Glide => Some(&mut bench.glide),
+            Phase::Jump(_) => Some(&mut bench.jumps),
+            Phase::Settle(_) => None,
+        };
+        if let Some(tally) = tally {
+            let (gallery, thumbs) = (gallery.read(cx), self.thumbs.read(cx));
+            tally.ticks += 1;
+            for &place in &visible {
+                let tile = gallery.shown_tile(place);
+                let shown = (thumbs.sharp(&tile.id).is_some(), thumbs.picture(&tile.id).is_some());
+                match (super::thumbs::source(tile).is_some(), shown) {
+                    (false, _) => {}
+                    (true, (true, _)) => tally.sharp += 1,
+                    (true, (false, true)) => tally.preview += 1,
+                    (true, (false, false)) => tally.blank += 1,
+                }
+            }
+        }
+        self.bench = Some(bench);
+        cx.notify();
+        true
+    }
+}
+
+/// Median, 95th percentile and worst.
+fn spread(values: &[f32]) -> String {
+    if values.is_empty() {
+        return "-".into();
+    }
+    let mut sorted = values.to_vec();
+    sorted.sort_by(f32::total_cmp);
+    let at = |share: f32| sorted[((sorted.len() - 1) as f32 * share) as usize];
+    format!("{:.2}/{:.2}/{:.2}", at(0.5), at(0.95), sorted[sorted.len() - 1])
 }

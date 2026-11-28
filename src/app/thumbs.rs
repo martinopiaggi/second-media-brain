@@ -118,6 +118,11 @@ impl Thumbs {
         self.sharp.get(id).map(|sharp| &sharp.image)
     }
 
+    /// Sharp thumbnails held, their bytes, and the budget for them.
+    pub fn usage(&self) -> (usize, usize, usize) {
+        (self.sharp.len(), self.bytes, self.budget)
+    }
+
     pub fn has_failed(&self, id: &str) -> bool {
         self.failed.contains(id)
     }
@@ -233,10 +238,11 @@ impl Thumbs {
                         self.insert_sharp(loaded.id, pictures.sharp, loaded.level);
                     }
                 }
-                Err(_) if self.picture(&loaded.id).is_none() => {
+                // Not tried again this session, or a missing file would be read again whenever it scrolls by; a
+                // preview from the pack still shows.
+                Err(_) => {
                     self.failed.insert(loaded.id);
                 }
-                Err(_) => {}
             }
         }
         self.evict();

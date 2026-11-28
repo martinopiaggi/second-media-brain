@@ -22,25 +22,36 @@ const PACK_MAGIC: &[u8; 8] = b"ABMICRO1";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Level {
     Small,
+    Medium,
     Large,
 }
 
 impl Level {
-    pub fn fit(self) -> Fit {
+    pub const ALL: [Level; 3] = [Level::Small, Level::Medium, Level::Large];
+
+    /// The side of a square with as many pixels as a thumbnail of this level.
+    fn side(self) -> u32 {
         match self {
-            Level::Small => Fit::Area(224 * 224),
-            Level::Large => Fit::Area(448 * 448),
+            Level::Small => 224,
+            Level::Medium => 320,
+            Level::Large => 448,
         }
     }
 
-    /// The level that fills tiles `pixels` device pixels wide without stretching them much.
+    pub fn fit(self) -> Fit {
+        Fit::Area(self.side() * self.side())
+    }
+
+    /// The smallest level that fills tiles `pixels` device pixels wide, stretching them a tenth at most: every
+    /// pixel more is memory that holds fewer thumbnails.
     pub fn for_width(pixels: f32) -> Level {
-        if pixels > 240. { Level::Large } else { Level::Small }
+        Level::ALL.into_iter().find(|level| level.side() as f32 * 1.1 >= pixels).unwrap_or(Level::Large)
     }
 
     fn folder(self) -> &'static str {
         match self {
             Level::Small => "a224",
+            Level::Medium => "a320",
             Level::Large => "a448",
         }
     }
@@ -80,7 +91,7 @@ impl Cache {
     }
 
     pub fn remove(&self, id: &str) -> io::Result<()> {
-        for level in [Level::Small, Level::Large] {
+        for level in Level::ALL {
             match fs::remove_file(self.path(id, level)) {
                 Err(err) if err.kind() != io::ErrorKind::NotFound => return Err(err),
                 _ => {}
@@ -95,9 +106,11 @@ impl Cache {
         if let Some(picture) = self.read(id, level) {
             return Ok(picture);
         }
-        let picture = match (level, self.read(id, Level::Large)) {
-            (Level::Small, Some(large)) => decode::shrink(&large, level.fit()),
-            _ => {
+        let bigger =
+            Level::ALL.into_iter().filter(|other| other.side() > level.side()).find_map(|other| self.read(id, other));
+        let picture = match bigger {
+            Some(bigger) => decode::shrink(&bigger, level.fit()),
+            None => {
                 let mut picture = decode::decode_file(source, level.fit())?;
                 decode::flatten(&mut picture, BACKDROP);
                 picture
@@ -358,6 +371,15 @@ mod tests {
         fs::remove_file(&original).unwrap();
         let small = cache.picture("b", &original, Level::Small).unwrap();
         assert_eq!((small.width, small.height), (224, 224));
+    }
+
+    #[test]
+    fn the_level_is_the_smallest_that_fills_the_tile() {
+        assert_eq!(Level::for_width(168.), Level::Small);
+        assert_eq!(Level::for_width(246.), Level::Small);
+        assert_eq!(Level::for_width(252.), Level::Medium);
+        assert_eq!(Level::for_width(400.), Level::Large);
+        assert_eq!(Level::for_width(2000.), Level::Large);
     }
 
     #[test]
