@@ -368,10 +368,11 @@ pub fn to_animation(frames: Vec<(Bgra, Duration)>) -> Option<Arc<RenderImage>> {
     (!frames.is_empty()).then(|| Arc::new(RenderImage::new(frames)))
 }
 
-/// A twelfth of the memory, between half a gigabyte and two: the GPU keeps a copy of the same size.
+/// An eighth of the memory, between half a gigabyte and four: room for ten thousand thumbnails on a machine
+/// with 32 GB. The GPU keeps a copy of the same size.
 fn memory_budget() -> usize {
     const FLOOR: usize = 512 << 20;
-    const CEILING: usize = 2 << 30;
+    const CEILING: usize = 4 << 30;
     #[cfg(windows)]
     // SAFETY: GlobalMemoryStatusEx only writes the struct it is given, whose length field is set as it requires.
     let total = unsafe {
@@ -381,5 +382,5 @@ fn memory_budget() -> usize {
     };
     #[cfg(not(windows))]
     let total: Option<usize> = None;
-    total.map_or(1 << 30, |total| (total / 12).clamp(FLOOR, CEILING))
+    total.map_or(1 << 30, |total| (total / 8).clamp(FLOOR, CEILING))
 }
