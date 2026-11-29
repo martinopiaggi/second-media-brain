@@ -51,7 +51,7 @@ impl Viewer {
                 cx.notify();
             }
         })];
-        let mut viewer = Viewer {
+        let viewer = Viewer {
             gallery,
             thumbs,
             id,
@@ -64,7 +64,8 @@ impl Viewer {
             generation: 0,
             _subscriptions: subscriptions,
         };
-        viewer.request(window, cx);
+        // The gallery is making this viewer, so it can't be read until it is done.
+        cx.defer_in(window, |viewer, window, cx| viewer.start(window, cx));
         viewer
     }
 
@@ -81,6 +82,11 @@ impl Viewer {
         self.requested = 0;
         self.failed = None;
         self.generation += 1;
+        // Called by the gallery, which can't be read until it is done.
+        cx.defer_in(window, |viewer, window, cx| viewer.start(window, cx));
+    }
+
+    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.request(window, cx);
         cx.notify();
     }
@@ -282,6 +288,30 @@ impl Render for Viewer {
                         )
                     })),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use abacus_desktop::catalog;
+    use gpui::TestAppContext;
+
+    use super::super::{Gallery, colors::tests::pictures};
+
+    #[gpui::test]
+    fn the_viewer_opens_and_steps_to_the_next_item(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = pictures(&[("Tomato", [229, 57, 53]), ("Sky", [30, 136, 229])]);
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
+        cx.run_until_parked();
+        gallery.update_in(cx, |gallery, window, cx| gallery.step_viewer(1, window, cx));
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, cx| {
+            let viewer = gallery.viewer.as_ref().expect("the viewer is open").read(cx);
+            assert_eq!(viewer.id(), "item0", "newest first, so the next is the older one");
+        });
     }
 }
 

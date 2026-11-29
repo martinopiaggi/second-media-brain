@@ -144,7 +144,7 @@ impl Gallery {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use abacus_core::{Item, Library, Millis};
     use abacus_desktop::catalog;
     use gpui::TestAppContext;
@@ -155,7 +155,7 @@ mod tests {
     const BLUE: [u8; 3] = [30, 136, 229];
 
     /// A library of one-colour pictures, one per name.
-    fn pictures(colors: &[(&str, [u8; 3])]) -> tempfile::TempDir {
+    pub(in crate::app) fn pictures(colors: &[(&str, [u8; 3])]) -> tempfile::TempDir {
         let root = tempfile::tempdir().unwrap();
         let library = Library::open(root.path());
         for (at, &(name, rgb)) in colors.iter().enumerate() {
