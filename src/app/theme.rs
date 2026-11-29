@@ -174,6 +174,30 @@ pub fn button(
     on: bool,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> Stateful<Div> {
+    bare_button(id, label, click)
+        .bg(paint(if on { ACTIVE } else { RAISED }))
+        .border_color(paint(if on { ACCENT } else { BORDER }))
+        .hover(|style| style.bg(paint(HOVER)))
+}
+
+pub fn danger_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    bare_button(id, label, click)
+        .bg(paint(RAISED))
+        .border_color(paint(BORDER))
+        .text_color(paint(DANGER))
+        .hover(|style| style.bg(paint(DANGER_SOFT)))
+}
+
+/// A button's shape, without its colours: an element takes one hover style, so each kind of button sets its own.
+fn bare_button(
+    id: impl Into<ElementId>,
+    label: impl Into<SharedString>,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
     div()
         .id(id)
         .flex_shrink_0()
@@ -183,20 +207,9 @@ pub fn button(
         .cursor_pointer()
         .text_sm()
         .whitespace_nowrap()
-        .bg(paint(if on { ACTIVE } else { RAISED }))
         .border_1()
-        .border_color(paint(if on { ACCENT } else { BORDER }))
-        .hover(|style| style.bg(paint(HOVER)))
         .child(label.into())
         .on_click(click)
-}
-
-pub fn danger_button(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    button(id, label, false, click).text_color(paint(DANGER)).hover(|style| style.bg(paint(DANGER_SOFT)))
 }
 
 /// A button that opens a list of choices; the caret says so.

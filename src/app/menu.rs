@@ -1,4 +1,5 @@
 use abacus_desktop::{
+    layout::Layout,
     query::{KINDS, SOURCES, SortKey, View},
     store::FOLDER_COLORS,
 };
@@ -22,6 +23,8 @@ pub enum MenuKind {
     Sort,
     /// Types, source and rating together, as the web app's filter popover has them.
     Filter,
+    /// The layout, names and tile size, for a toolbar too narrow to show them as buttons.
+    View,
     App,
 }
 
@@ -131,6 +134,15 @@ fn tick(
     }
 }
 
+/// An action that leaves the menu open, to do it again.
+fn again(
+    label: impl Into<SharedString>,
+    hint: &'static str,
+    run: impl Fn(&mut Gallery, &mut Window, &mut Context<Gallery>) + 'static,
+) -> Entry {
+    Entry::Action { label: label.into(), hint, danger: false, checked: None, keep_open: true, run: Box::new(run) }
+}
+
 impl Gallery {
     fn entries(&self, kind: &MenuKind) -> Vec<Entry> {
         match kind {
@@ -139,6 +151,7 @@ impl Gallery {
             MenuKind::Grid => self.grid_entries(),
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
+            MenuKind::View => self.view_entries(),
             MenuKind::App => vec![
                 action("Open another library\u{2026}", "", |this, window, cx| this.choose_library(false, window, cx)),
                 action("New library\u{2026}", "", |this, window, cx| this.choose_library(true, window, cx)),
@@ -175,6 +188,19 @@ impl Gallery {
                 this.set_sort(current, Some(descending), cx)
             }));
         }
+        entries
+    }
+
+    fn view_entries(&self) -> Vec<Entry> {
+        let current = self.prefs.layout;
+        let mut entries: Vec<Entry> = Layout::ALL
+            .into_iter()
+            .map(|layout| choice(layout.label(), layout == current, move |this, _, cx| this.set_layout(layout, cx)))
+            .collect();
+        entries.push(Entry::Separator);
+        entries.push(tick("Names under the tiles", self.prefs.captions, |this, _, cx| this.toggle_captions(cx)));
+        entries.push(again("Bigger tiles", "]", |this, _, cx| this.resize_tiles(1., cx)));
+        entries.push(again("Smaller tiles", "[", |this, _, cx| this.resize_tiles(-1., cx)));
         entries
     }
 

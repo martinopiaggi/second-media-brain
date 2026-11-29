@@ -144,3 +144,17 @@ fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
     cx.simulate_keystrokes("escape");
     gallery.read_with(cx, |gallery, _| assert!(gallery.settings.is_none(), "Esc closes Settings"));
 }
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "GPUI records where elements are only in builds with debug assertions")]
+fn a_narrow_window_folds_the_view_buttons_into_a_menu(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha"]);
+    let (_root, cx) = open(&dir, cx);
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("view-buttons").is_some() && cx.debug_bounds("view-menu").is_none());
+    cx.simulate_resize(gpui::size(gpui::px(960.), gpui::px(700.)));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("view-menu").is_some() && cx.debug_bounds("view-buttons").is_none());
+    let menu = cx.debug_bounds("view-menu").unwrap();
+    assert!(menu.right() <= gpui::px(960.), "the menu button is inside the window: {menu:?}");
+}

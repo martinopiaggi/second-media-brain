@@ -3,17 +3,22 @@ use abacus_desktop::{
     query::{SortKey, View},
 };
 use gpui::{
-    AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Subscription, WeakEntity, Window, div,
-    prelude::*, px,
+    AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, WeakEntity, Window,
+    div, prelude::*, px,
 };
 
 use super::{
     Gallery,
     input::{InputEvent, TextInput},
     menu::{MenuKind, sort_summary},
+    prefs::Prefs,
     read,
     theme::*,
 };
+
+/// Below this many pixels the view's buttons fold into a menu; below `NARROW` the search shrinks too.
+const COMPACT: f32 = 1010.0;
+const NARROW: f32 = 800.0;
 
 pub struct Toolbar {
     gallery: WeakEntity<Gallery>,
@@ -143,9 +148,54 @@ impl Toolbar {
     }
 }
 
+impl Toolbar {
+    /// The layouts side by side, the names box and the size buttons: the view, for a toolbar wide enough.
+    fn view_buttons(&self, prefs: &Prefs, layouts: Vec<(&'static str, bool, Click)>, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .flex_row()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(6.))
+            .debug_selector(|| "view-buttons".into())
+            .child(segmented("layout", layouts))
+            .child(checkbox(
+                "captions",
+                "Names",
+                prefs.captions,
+                cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_captions(cx))),
+            ))
+            .child(
+                div()
+                    .flex()
+                    .flex_row()
+                    .flex_shrink_0()
+                    .gap(px(2.))
+                    .child(button(
+                        "smaller",
+                        "\u{2212}",
+                        false,
+                        cx.listener(|this, _, _, cx| {
+                            this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(-1., cx))
+                        }),
+                    ))
+                    .child(button(
+                        "bigger",
+                        "+",
+                        false,
+                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(1., cx))),
+                    )),
+            )
+    }
+}
+
 impl Render for Toolbar {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(gallery) = read(&self.gallery, cx) else { return div() };
+        // A window too narrow for every button folds the view's buttons into one menu, then shrinks the search.
+        let width = window.viewport_size().width.as_f32() - super::SIDEBAR;
+        let compact = width < COMPACT;
+        let search = if width < NARROW { 150. } else { 200. };
         let query = &gallery.query;
         let prefs = &gallery.prefs;
         let filters = match query.filters() {
@@ -179,7 +229,7 @@ impl Render for Toolbar {
             .border_b_1()
             .border_color(paint(BORDER))
             .child(div().flex_1().min_w(px(60.)).flex().flex_row().items_center().child(self.title(gallery, cx)))
-            .child(div().w(px(200.)).flex_shrink_0().child(self.search.clone()))
+            .child(div().w(px(search)).flex_shrink_0().child(self.search.clone()))
             .child(dropdown(
                 "sort",
                 sort,
@@ -188,34 +238,11 @@ impl Render for Toolbar {
             ))
             .child(dropdown("filter", filters, query.filters() > 0, self.dropdown_menu(MenuKind::Filter, cx)))
             .child(div().w(px(6.)).flex_shrink_0())
-            .child(segmented("layout", layouts))
-            .child(checkbox(
-                "captions",
-                "Names",
-                prefs.captions,
-                cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_captions(cx))),
-            ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(px(2.))
-                    .child(button(
-                        "smaller",
-                        "\u{2212}",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(-1., cx))
-                        }),
-                    ))
-                    .child(button(
-                        "bigger",
-                        "+",
-                        false,
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(1., cx))),
-                    )),
-            )
+            .when(compact, |bar| {
+                let menu = dropdown("view", prefs.layout.label(), false, self.dropdown_menu(MenuKind::View, cx));
+                bar.child(menu.debug_selector(|| "view-menu".into()))
+            })
+            .when(!compact, |bar| bar.child(self.view_buttons(prefs, layouts, cx)))
             .when(can_board, |bar| {
                 bar.child(button(
                     "board",
