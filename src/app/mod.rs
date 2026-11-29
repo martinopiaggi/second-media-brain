@@ -202,6 +202,20 @@ impl Gallery {
         gallery.refresh();
         gallery.save_prefs();
         gallery.wear(window);
+        // Floating boards close with this window: while it is still open, they can save where they were.
+        let weak = this.downgrade();
+        window.on_window_should_close(cx, move |_, cx| {
+            let floating = weak.upgrade().map(|gallery| gallery.read(cx).floating.clone()).unwrap_or_default();
+            for board in floating {
+                // A board closed by hand already saved itself.
+                let _ = board.update(cx, |view, window, cx| {
+                    if let Ok(overlay) = view.downcast::<overlay::Overlay>() {
+                        overlay.update(cx, |overlay, cx| overlay.close(window, cx));
+                    }
+                });
+            }
+            true
+        });
         gallery
     }
 
