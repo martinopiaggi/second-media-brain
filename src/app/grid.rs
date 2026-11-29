@@ -930,7 +930,7 @@ impl Bench {
                     Ok(false) | Err(_) => break,
                 }
             }
-            let _ = cx.update(|cx| cx.quit());
+            cx.update(|cx| cx.quit());
         })
         .detach();
         Some(Bench {

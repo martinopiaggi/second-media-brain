@@ -325,7 +325,8 @@ pub fn write_pack<'a>(path: &Path, previews: &[(&'a str, u32, u32, &'a [u8])]) -
 }
 
 fn encode_jpeg(picture: &Bgra, quality: u8) -> anyhow::Result<Vec<u8>> {
-    let rgb: Vec<u8> = picture.pixels.chunks_exact(4).flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]).collect();
+    let rgb: Vec<u8> =
+        picture.pixels.as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]).collect();
     let mut out = Vec::new();
     image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(
         &rgb,

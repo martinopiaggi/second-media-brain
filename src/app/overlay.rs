@@ -227,16 +227,16 @@ impl Overlay {
     /// Files dropped on a folder's board go into the folder, and so onto the board.
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let paths = paths.paths().to_vec();
-        self.into_folder(cx, |gallery, folder, cx| gallery.import_into(paths, Some(folder), cx));
+        self.import_to_folder(cx, |gallery, folder, cx| gallery.import_into(paths, Some(folder), cx));
     }
 
     /// Ctrl+V: pictures, files and links pasted on a folder's board go into the folder, and so onto the board.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        self.into_folder(cx, |gallery, folder, cx| gallery.paste_into(Some(folder), cx));
+        self.import_to_folder(cx, |gallery, folder, cx| gallery.paste_into(Some(folder), cx));
     }
 
     /// Imports into the board's folder. A board of picked items has none, and says where to drop instead.
-    fn into_folder(
+    fn import_to_folder(
         &mut self,
         cx: &mut Context<Self>,
         import: impl FnOnce(&mut Gallery, String, &mut Context<Gallery>),

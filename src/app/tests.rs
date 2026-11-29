@@ -292,7 +292,7 @@ fn a_folder_s_floating_board_shows_what_is_dropped_or_pasted_on_it(cx: &mut Test
     assert_eq!(after.len(), 2, "the dropped picture joined the folder and its board: {after:?}");
     gallery.read_with(cx, |gallery, _| {
         let added = gallery.tile(&after[1]).expect("the dropped picture is in the library");
-        assert_eq!(added.folders, [folder.clone()]);
+        assert_eq!(added.folders, std::slice::from_ref(&folder));
     });
 
     let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png());

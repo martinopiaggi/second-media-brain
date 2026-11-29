@@ -127,7 +127,7 @@ pub fn shrink(picture: &Bgra, fit: Fit) -> Bgra {
 pub fn flatten(picture: &mut Bgra, [red, green, blue]: [u8; 3]) {
     let blend =
         |value: u8, under: u8, alpha: u16| ((value as u16 * alpha + under as u16 * (255 - alpha) + 127) / 255) as u8;
-    for pixel in picture.pixels.chunks_exact_mut(4) {
+    for pixel in picture.pixels.as_chunks_mut::<4>().0 {
         let alpha = pixel[3] as u16;
         if alpha == 255 {
             continue;
@@ -146,7 +146,7 @@ pub fn write_jpeg(path: &Path, picture: &Bgra, quality: u8) -> anyhow::Result<()
         fs::create_dir_all(parent)?;
     }
     let mut rgb = Vec::with_capacity(picture.width as usize * picture.height as usize * 3);
-    for pixel in picture.pixels.chunks_exact(4) {
+    for pixel in picture.pixels.as_chunks::<4>().0 {
         rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
     }
     let partial = path.with_extension(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
@@ -184,7 +184,7 @@ fn resample(image: DynamicImage, fit: Fit) -> DynamicImage {
 
 fn to_bgra(image: DynamicImage) -> Bgra {
     let mut rgba = image.into_rgba8();
-    for pixel in rgba.chunks_exact_mut(4) {
+    for pixel in rgba.as_chunks_mut::<4>().0 {
         pixel.swap(0, 2);
     }
     let (width, height) = rgba.dimensions();

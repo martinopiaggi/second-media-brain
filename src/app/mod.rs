@@ -1082,10 +1082,10 @@ impl Gallery {
     fn close_board(&mut self, cx: &mut Context<Self>) {
         self.board_events = None;
         let Some(board) = self.board.take() else { return };
-        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes()) {
-            if let Err(err) = self.store.write_board(&folder, &saved) {
-                self.status = format!("Couldn't save the board: {err:#}").into();
-            }
+        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes())
+            && let Err(err) = self.store.write_board(&folder, &saved)
+        {
+            self.status = format!("Couldn't save the board: {err:#}").into();
         }
         cx.notify();
     }

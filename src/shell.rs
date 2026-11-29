@@ -68,8 +68,8 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
                 bail!("copying the thumbnail's pixels");
             }
             // Thumbnails of opaque media often come with every alpha byte at zero.
-            if pixels.chunks_exact(4).all(|pixel| pixel[3] == 0) {
-                pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+            if pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 0) {
+                pixels.as_chunks_mut::<4>().0.iter_mut().for_each(|pixel| pixel[3] = 255);
             }
             Ok(Bgra { width: width as u32, height: height as u32, pixels })
         })();
