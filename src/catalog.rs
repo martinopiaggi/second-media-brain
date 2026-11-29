@@ -106,11 +106,18 @@ pub fn load(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog> {
         ("metadata", load_metadata(library, &thumb_dir)?)
     } else if library.join("library.db").is_file() {
         ("library.db", load_legacy(library, &thumb_dir)?)
+    } else if !library.is_dir() {
+        bail!("{} isn't there: a drive or a share may be missing", library.display());
     } else {
-        bail!("{} has neither metadata/ nor library.db", library.display());
+        bail!("{} is not an Abacus library: it has neither metadata/ nor library.db", library.display());
     };
     let folders = load_folders(library)?;
     Ok(Catalog { library: library.to_path_buf(), source, tiles, folders })
+}
+
+/// Whether `dir` holds a library, in either format.
+pub fn is_library(dir: &Path) -> bool {
+    dir.join("metadata").is_dir() || dir.join("library.db").is_file()
 }
 
 /// Folders sorted by their order, then by name.
@@ -252,7 +259,7 @@ pub fn default_library() -> Option<PathBuf> {
     if let Some(dir) = pointer_dir(&root.join("data-location.json")) {
         return Some(dir);
     }
-    (root.join("library.db").is_file() || root.join("metadata").is_dir()).then_some(root)
+    is_library(&root).then_some(root)
 }
 
 fn pointer_dir(path: &Path) -> Option<PathBuf> {

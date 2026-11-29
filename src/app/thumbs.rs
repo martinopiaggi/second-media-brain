@@ -56,7 +56,8 @@ impl EventEmitter<ThumbsEvent> for Thumbs {}
 
 impl Thumbs {
     pub fn new(library: &Path, cx: &mut Context<Self>) -> Self {
-        let cache = Cache::new(Cache::default_root());
+        let root = if cfg!(test) { super::data_dir().join("thumbs") } else { Cache::default_root() };
+        let cache = Cache::new(root);
         let (sender, mut receiver) = mpsc::unbounded::<Loaded>();
         let loader = Loader::start(cache.clone(), move |loaded| {
             // Only fails once the window is gone, when nobody wants the thumbnail any more.

@@ -1,32 +1,43 @@
+// Release builds use the GUI subsystem, so Windows opens no console beside the window. Started from a terminal or
+// by `cargo run`, which hand over their output, the app still prints to it.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 mod app;
 
-use std::{path::PathBuf, time::Instant};
+use std::{io::Write, path::PathBuf, time::Instant};
 
 use abacus_desktop::catalog;
 use anyhow::{Context as _, bail};
-use gpui::{App, Bounds, Focusable, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 
 fn main() {
+    log_panics();
     if let Err(err) = run() {
-        eprintln!("abacus: {err:#}");
+        report(&format!("abacus: {err:#}"));
         std::process::exit(1);
     }
 }
 
 fn run() -> anyhow::Result<()> {
     let args = Args::parse()?;
-    let started = Instant::now();
-    let catalog = catalog::load(&args.library, args.thumbs.as_deref())?;
-    let trashed = catalog.tiles.iter().filter(|tile| tile.trashed.is_some()).count();
-    println!(
-        "catalog: {} items ({trashed} in the trash) and {} folders from {} in {} ms",
-        catalog.tiles.len(),
-        catalog.folders.len(),
-        catalog.source,
-        started.elapsed().as_millis()
-    );
+    let opened = args.library.as_deref().map(|library| {
+        let started = Instant::now();
+        let loaded = catalog::load(library, args.thumbs.as_deref());
+        if let Ok(catalog) = &loaded {
+            let trashed = catalog.tiles.iter().filter(|tile| tile.trashed.is_some()).count();
+            println!(
+                "catalog: {} items ({trashed} in the trash) and {} folders from {} in {} ms",
+                catalog.tiles.len(),
+                catalog.folders.len(),
+                catalog.source,
+                started.elapsed().as_millis()
+            );
+        }
+        loaded
+    });
     if args.check {
+        opened.context("pass the library folder, or set ABACUS_LIBRARY")??;
         return Ok(());
     }
 
@@ -40,14 +51,10 @@ fn run() -> anyhow::Result<()> {
                 titlebar: Some(TitlebarOptions { title: Some(SharedString::from("Abacus")), ..Default::default() }),
                 ..Default::default()
             },
-            |window, cx| {
-                let gallery = cx.new(|cx| app::Gallery::new(catalog, window, cx));
-                gallery.read(cx).focus_handle(cx).focus(window, cx);
-                gallery
-            },
+            |window, cx| cx.new(|cx| app::Root::new(opened, window, cx)),
         );
         if let Err(err) = opened {
-            eprintln!("abacus: opening the window: {err:#}");
+            report(&format!("abacus: opening the window: {err:#}"));
             cx.quit();
             return;
         }
@@ -57,7 +64,8 @@ fn run() -> anyhow::Result<()> {
 }
 
 struct Args {
-    library: PathBuf,
+    /// None when no library was named and none was opened before: the window then asks for one.
+    library: Option<PathBuf>,
     thumbs: Option<PathBuf>,
     check: bool,
 }
@@ -84,8 +92,37 @@ impl Args {
         let library = library
             .or_else(|| std::env::var_os("ABACUS_LIBRARY").map(PathBuf::from))
             .or_else(app::remembered_library)
-            .or_else(catalog::default_library)
-            .context("pass the library folder, or set ABACUS_LIBRARY")?;
+            .or_else(catalog::default_library);
         Ok(Args { library, thumbs, check })
     }
+}
+
+/// An error before the window could show it goes to the terminal; started from the Start menu the app has no
+/// terminal, so a message box says it instead.
+fn report(message: &str) {
+    eprintln!("{message}");
+    #[cfg(windows)]
+    {
+        use std::os::windows::io::AsRawHandle;
+        if std::io::stderr().as_raw_handle().is_null() {
+            app::alert(message);
+        }
+    }
+}
+
+/// A crash leaves nothing on screen, so it is also written to `crash.log` beside the preferences.
+fn log_panics() {
+    let default = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        default(info);
+        let path = app::data_dir().join("crash.log");
+        let when = abacus_core::Millis::now().to_iso().unwrap_or_default();
+        let logged = std::fs::create_dir_all(app::data_dir()).and_then(|_| {
+            let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
+            writeln!(log, "{when} {info}")
+        });
+        if let Err(err) = logged {
+            eprintln!("abacus: couldn't write {}: {err}", path.display());
+        }
+    }));
 }

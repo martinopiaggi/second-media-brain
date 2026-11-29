@@ -4,6 +4,7 @@ mod input;
 mod inspector;
 mod menu;
 mod prefs;
+mod root;
 mod sidebar;
 mod system;
 mod theme;
@@ -17,7 +18,7 @@ use std::{
 };
 
 use abacus_desktop::{
-    catalog::{self, Catalog, Folder, Tile},
+    catalog::{Catalog, Folder, Tile},
     layout::{Direction, Layout},
     query::{self, Query, SortKey, Stats, Tree, View},
     store::{self, Field, Store},
@@ -39,7 +40,9 @@ use toolbar::Toolbar;
 use viewer::Viewer;
 
 pub use input::bindings as input_bindings;
-pub use prefs::remembered_library;
+pub use prefs::{data_dir, remembered_library};
+pub use root::Root;
+pub use system::alert;
 
 pub const SIDEBAR: f32 = 232.0;
 pub const INSPECTOR: f32 = 300.0;
@@ -772,21 +775,26 @@ impl Gallery {
         .detach();
     }
 
-    pub(super) fn choose_library(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
-            prompt: Some("Open library".into()),
-        });
+    /// Opens another library, or makes a new one when `create`, in a folder the system's dialog asks for.
+    pub(super) fn choose_library(&mut self, create: bool, cx: &mut Context<Self>) {
+        let chosen = root::ask_for_folder(create, cx);
         cx.spawn(async move |this, cx| {
-            let Ok(Ok(Some(mut paths))) = chosen.await else { return };
-            let Some(library) = paths.pop() else { return };
+            let dir = match root::picked_folder(chosen.await) {
+                Ok(Some(dir)) => dir,
+                Ok(None) => return,
+                Err(err) => {
+                    let _ = this.update(cx, |this, cx| {
+                        this.status = format!("{err:#}").into();
+                        cx.notify();
+                    });
+                    return;
+                }
+            };
             let _ = this.update(cx, |this, cx| {
-                this.status = format!("Opening {}…", library.display()).into();
+                this.status = format!("Opening {}\u{2026}", dir.display()).into();
                 cx.notify();
             });
-            let loaded = cx.background_executor().spawn(async move { catalog::load(&library, None) }).await;
+            let loaded = cx.background_spawn(async move { root::open_library(&dir, create) }).await;
             let _ = this.update(cx, |this, cx| {
                 match loaded {
                     Ok(catalog) => this.switch_library(catalog, cx),
@@ -1219,3 +1227,6 @@ pub(super) fn files_payload(files: Vec<PathBuf>) -> Option<gpui::ExternalDragPay
 pub(super) fn command(modifiers: &Modifiers) -> bool {
     modifiers.control || modifiers.platform
 }
+
+#[cfg(test)]
+mod tests;

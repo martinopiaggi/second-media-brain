@@ -39,10 +39,19 @@ impl Default for Prefs {
     }
 }
 
+/// Where this device keeps its preferences, its crash log and, under `thumbs`, its thumbnails. Tests keep theirs
+/// apart, so running them never touches those of the app in use.
+pub fn data_dir() -> PathBuf {
+    if cfg!(test) {
+        return std::env::temp_dir().join(format!("abacus-desktop-test-{}", std::process::id()));
+    }
+    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    base.join("Abacus")
+}
+
 impl Prefs {
     fn path() -> PathBuf {
-        let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-        base.join("Abacus").join("desktop.json")
+        data_dir().join("desktop.json")
     }
 
     /// Missing or unreadable preferences are the defaults: nothing in them is worth refusing to start over.

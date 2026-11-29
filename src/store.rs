@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, params};
 
 use crate::{
-    catalog::{Folder, Tile, load_folders},
+    catalog::{Folder, Tile, is_library, load_folders},
     decode::{self, Fit},
     thumbs::{BACKDROP, Cache},
 };
@@ -392,6 +392,33 @@ impl Store {
     }
 }
 
+/// Makes an empty library in the new format, in `dir` when it is empty or doesn't exist yet, else in `dir/Abacus`,
+/// so choosing a folder full of other things never mixes a library into them. A library already there is left as it
+/// is. Returns the library's folder.
+pub fn create_library(dir: &Path) -> anyhow::Result<PathBuf> {
+    let root = if is_library(dir) || is_empty(dir)? { dir.to_path_buf() } else { dir.join("Abacus") };
+    if is_library(&root) {
+        return Ok(root);
+    }
+    if !is_empty(&root)? {
+        bail!("{} already holds other files: choose an empty folder", root.display());
+    }
+    let library = Library::open(&root);
+    let metadata = library.metadata_dir();
+    for dir in [metadata.join("items"), metadata.join("folders"), library.files_dir().to_path_buf()] {
+        fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
+    }
+    Ok(root)
+}
+
+fn is_empty(dir: &Path) -> anyhow::Result<bool> {
+    match fs::read_dir(dir) {
+        Ok(mut entries) => Ok(entries.next().is_none()),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
+        Err(err) => Err(err).with_context(|| format!("reading {}", dir.display())),
+    }
+}
+
 pub fn kind_of(ext: &str) -> &'static str {
     match ext {
         "gif" => "gif",
@@ -576,6 +603,25 @@ mod tests {
         bad.id = String::new();
         assert!(Store::open(root.path()).delete_forever(&[&bad], &Cache::new(root.path().join("c"))).is_err());
         assert!(root.path().join("files").is_dir());
+    }
+
+    #[test]
+    fn a_new_library_goes_into_an_empty_folder_or_beside_what_is_there() {
+        let dir = tempfile::tempdir().unwrap();
+        let empty = dir.path().join("empty");
+        assert_eq!(create_library(&empty).unwrap(), empty);
+        assert_eq!(catalog::load(&empty, None).unwrap().tiles.len(), 0);
+        assert_eq!(create_library(&empty).unwrap(), empty, "a library is opened as it is");
+
+        let busy = dir.path().join("busy");
+        std::fs::create_dir_all(&busy).unwrap();
+        std::fs::write(busy.join("notes.txt"), b"mine").unwrap();
+        assert_eq!(create_library(&busy).unwrap(), busy.join("Abacus"));
+        assert!(catalog::is_library(&busy.join("Abacus")));
+
+        std::fs::write(busy.join("Abacus/stray.txt"), b"x").unwrap();
+        std::fs::remove_dir_all(busy.join("Abacus/metadata")).unwrap();
+        assert!(create_library(&busy).is_err());
     }
 
     #[test]

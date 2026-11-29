@@ -52,7 +52,14 @@ type Run = Box<dyn Fn(&mut Gallery, &mut Window, &mut Context<Gallery>)>;
 
 /// An entry of a menu, made into an element only when the menu is drawn.
 enum Entry {
-    Action { label: SharedString, hint: &'static str, danger: bool, checked: Option<bool>, keep_open: bool, run: Run },
+    Action {
+        label: SharedString,
+        hint: &'static str,
+        danger: bool,
+        checked: Option<bool>,
+        keep_open: bool,
+        run: Run,
+    },
     Colors(String),
     /// A small heading over the entries that follow.
     Label(&'static str),
@@ -129,7 +136,8 @@ impl Gallery {
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
             MenuKind::App => vec![
-                action("Open another library\u{2026}", "", |this, _, cx| this.choose_library(cx)),
+                action("Open another library\u{2026}", "", |this, _, cx| this.choose_library(false, cx)),
+                action("New library\u{2026}", "", |this, _, cx| this.choose_library(true, cx)),
                 action("Show the library in Explorer", "", |this, _, cx| {
                     let root = this.library_path();
                     if let Err(err) = super::system::open(&root) {

@@ -57,6 +57,21 @@ pub fn is_web(url: &str) -> bool {
     url.starts_with("https://") || url.starts_with("http://")
 }
 
+/// A message box, for what must be said when there is no window to say it in.
+pub fn alert(message: &str) {
+    #[cfg(windows)]
+    // SAFETY: MessageBoxW only reads the two strings, which outlive the call.
+    unsafe {
+        use windows::{
+            Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
+            core::{HSTRING, w},
+        };
+        MessageBoxW(None, &HSTRING::from(message), w!("Abacus"), MB_OK | MB_ICONERROR);
+    }
+    #[cfg(not(windows))]
+    eprintln!("{message}");
+}
+
 /// Library paths mix separators (`files\<id>/<name>`); Explorer only understands backslashes.
 pub fn native(path: &Path) -> PathBuf {
     path.components().collect()
