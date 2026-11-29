@@ -23,6 +23,7 @@ dependencies = [
  "gpui-pre-platform",
  "image",
  "percent-encoding",
+ "raw-window-handle",
  "rayon",
  "regex",
  "rusqlite",

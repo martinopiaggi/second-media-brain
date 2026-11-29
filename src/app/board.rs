@@ -8,7 +8,7 @@ use abacus_desktop::{
 };
 use gpui::{
     Context, CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollDelta,
-    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, rgb,
+    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px,
 };
 
 use super::{Gallery, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command, menu::MenuKind, read, theme::*, thumbs::Thumbs};
@@ -365,14 +365,14 @@ impl Render for Board {
                     .w(px((spot.w * scale) as f32))
                     .h(px((spot.h * scale) as f32))
                     .overflow_hidden()
-                    .bg(rgb(RAISED))
+                    .bg(paint(RAISED))
                     .cursor_pointer()
                     .when_some(thumbs.picture(id).cloned(), |item, image| {
                         item.child(
                             img(image).size_full().aspect_ratio((spot.w / spot.h) as f32).object_fit(ObjectFit::Cover),
                         )
                     })
-                    .when(selected, |item| item.border_2().border_color(rgb(ACCENT)))
+                    .when(selected, |item| item.border_2().border_color(paint(ACCENT)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |board, event: &MouseDownEvent, window, cx| {
@@ -406,7 +406,7 @@ impl Render for Board {
                                 .right_0()
                                 .bottom_0()
                                 .size(px(14.))
-                                .bg(rgb(ACCENT))
+                                .bg(paint(ACCENT))
                                 .cursor(CursorStyle::ResizeUpLeftDownRight)
                                 .on_mouse_down(
                                     MouseButton::Left,
@@ -433,7 +433,7 @@ impl Render for Board {
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(rgb(0x0e0f11))
+            .bg(paint(STAGE))
             .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| board.wheel(event, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -449,7 +449,7 @@ impl Render for Board {
                     .bottom(px(10.))
                     .right(px(12.))
                     .text_xs()
-                    .text_color(rgb(FAINT))
+                    .text_color(paint(FAINT))
                     .child(format!("{}%  \u{00b7}  {how}  \u{00b7}  {saved}", (scale * 100.).round())),
             )
     }

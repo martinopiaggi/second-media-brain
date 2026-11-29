@@ -4,7 +4,7 @@ use abacus_desktop::{
 };
 use gpui::{
     AnyElement, ClickEvent, Context, Entity, FocusHandle, Focusable, FontWeight, Subscription, WeakEntity, Window, div,
-    prelude::*, px, rgb,
+    prelude::*, px,
 };
 
 use super::{
@@ -119,15 +119,15 @@ impl Toolbar {
                                 .text_ellipsis()
                                 .whitespace_nowrap()
                                 .cursor_pointer()
-                                .text_color(rgb(DIM))
-                                .hover(|style| style.text_color(rgb(TEXT)).underline())
+                                .text_color(paint(DIM))
+                                .hover(|style| style.text_color(paint(TEXT)).underline())
                                 .child(folder.name.clone())
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     let target = View::Folder(target.clone());
                                     this.with_gallery(cx, |gallery, cx| gallery.set_view(target, cx));
                                 })),
                         )
-                        .child(div().flex_shrink_0().text_color(rgb(FAINT)).child("\u{203a}"))
+                        .child(div().flex_shrink_0().text_color(paint(FAINT)).child("\u{203a}"))
                 });
                 div()
                     .flex()
@@ -177,7 +177,7 @@ impl Render for Toolbar {
             .items_center()
             .gap(px(6.))
             .border_b_1()
-            .border_color(rgb(BORDER))
+            .border_color(paint(BORDER))
             .child(div().flex_1().min_w(px(60.)).flex().flex_row().items_center().child(self.title(gallery, cx)))
             .child(div().w(px(200.)).flex_shrink_0().child(self.search.clone()))
             .child(dropdown(

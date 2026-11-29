@@ -223,15 +223,15 @@ impl Inspector {
                     .id("preview")
                     .h(px(PREVIEW.1))
                     .w_full()
-                    .rounded(px(8.))
-                    .bg(rgb(RAISED))
+                    .corner(8.)
+                    .bg(paint(RAISED))
                     .cursor_pointer()
                     .children(picture.map(|image| {
                         img(image)
                             .size_full()
                             .aspect_ratio(PREVIEW.0 / PREVIEW.1)
                             .object_fit(ObjectFit::Contain)
-                            .rounded(px(8.))
+                            .corner(8.)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let id = preview_id.clone();
@@ -242,13 +242,13 @@ impl Inspector {
             .child(self.name.clone())
             .child(stars("rate", tile.rating, self.rate()))
             .child(div().flex().flex_col().gap(px(4.)).children(details))
-            .children(text.map(|text| div().text_xs().text_color(rgb(DIM)).child(text)))
+            .children(text.map(|text| div().text_xs().text_color(paint(DIM)).child(text)))
             .children(link.map(|url| {
                 let shown = url.clone();
                 div()
                     .id("source-link")
                     .text_xs()
-                    .text_color(rgb(ACCENT))
+                    .text_color(paint(ACCENT_TEXT))
                     .cursor_pointer()
                     .overflow_hidden()
                     .text_ellipsis()
@@ -328,7 +328,7 @@ impl Inspector {
                     }
                 }))
         });
-        Some(div().h(px(22.)).flex().flex_row().rounded(px(6.)).overflow_hidden().children(cells))
+        Some(div().h(px(22.)).flex().flex_row().corner(6.).overflow_hidden().children(cells))
     }
 
     fn selection_panel(&self, gallery: &Gallery, cx: &Context<Self>) -> Div {
@@ -389,11 +389,11 @@ impl Inspector {
                 div()
                     .id(("folder-color", index))
                     .size(px(16.))
-                    .rounded_full()
+                    .circular()
                     .cursor_pointer()
                     .border_2()
-                    .border_color(rgb(if on { TEXT } else { PANEL }))
-                    .bg(rgb(color.and_then(hex).unwrap_or(RAISED)))
+                    .border_color(paint(if on { TEXT } else { PANEL }))
+                    .bg(swatch(color, RAISED))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let folder = folder.clone();
                         this.with_gallery(cx, |gallery, cx| gallery.set_folder_color(&folder, color, cx));
@@ -410,9 +410,9 @@ impl Inspector {
             .flex_col()
             .gap(px(10.))
             .child(self.folder_name.clone())
-            .child(div().text_sm().text_color(rgb(DIM)).child(summary))
+            .child(div().text_sm().text_color(paint(DIM)).child(summary))
             .child(div().flex().flex_row().gap(px(6.)).children(colors))
-            .child(div().text_xs().text_color(rgb(FAINT)).child("Files dropped on the window go into this folder."))
+            .child(div().text_xs().text_color(paint(FAINT)).child("Files dropped on the window go into this folder."))
             .child(
                 div()
                     .pt(px(8.))
@@ -453,11 +453,11 @@ impl Inspector {
             .flex_col()
             .gap(px(10.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child("Trash"))
-            .child(div().text_sm().text_color(rgb(DIM)).child(plural(count)))
+            .child(div().text_sm().text_color(paint(DIM)).child(plural(count)))
             .child(
                 div()
                     .text_xs()
-                    .text_color(rgb(FAINT))
+                    .text_color(paint(FAINT))
                     .child("Select items to restore them, or to delete them for good."),
             )
             .when(count > 0, |panel| {
@@ -487,11 +487,11 @@ impl Inspector {
                 .id(("chip", index))
                 .px(px(7.))
                 .py(px(2.))
-                .rounded(px(10.))
-                .bg(rgb(ACTIVE))
+                .corner(10.)
+                .bg(paint(ACTIVE))
                 .text_xs()
                 .cursor_pointer()
-                .hover(|style| style.bg(rgb(DANGER_SOFT)))
+                .hover(|style| style.bg(paint(DANGER_SOFT)))
                 .child(format!("{tag}  \u{00d7}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let tag = remove.clone();
@@ -517,22 +517,23 @@ impl Inspector {
                     .gap(px(6.))
                     .py(px(3.))
                     .pl(px(depth as f32 * 14.))
-                    .rounded(px(4.))
+                    .corner(4.)
                     .cursor_pointer()
                     .text_sm()
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .hover(|style| style.bg(paint(HOVER)))
                     .child(
                         div()
                             .size(px(14.))
                             .flex_shrink_0()
-                            .rounded(px(3.))
+                            .corner(3.)
                             .border_1()
-                            .border_color(rgb(if on { ACCENT } else { FAINT }))
-                            .bg(rgb(if on { ACCENT } else { RAISED }))
+                            .border_color(paint(if on { ACCENT } else { FAINT }))
+                            .bg(paint(if on { ACCENT } else { RAISED }))
                             .flex()
                             .items_center()
                             .justify_center()
                             .text_xs()
+                            .text_color(paint(INK))
                             .child(if on { "\u{2713}" } else { "" }),
                     )
                     .child(
@@ -555,7 +556,7 @@ impl Inspector {
             .flex()
             .flex_col()
             .children(rows)
-            .when(empty, |list| list.child(div().text_xs().text_color(rgb(FAINT)).child("No folders yet.")))
+            .when(empty, |list| list.child(div().text_xs().text_color(paint(FAINT)).child("No folders yet.")))
     }
 
     fn trash_buttons(&self, trashed: bool, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -609,8 +610,8 @@ impl Render for Inspector {
             .size_full()
             .overflow_y_scroll()
             .border_l_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL))
+            .border_color(paint(BORDER))
+            .bg(paint(PANEL))
             .p(px(14.))
             .child(body)
     }

@@ -119,3 +119,28 @@ fn pasting_imports_files_and_pictures_and_says_when_there_is_nothing(cx: &mut Te
     assert_eq!((imported.kind.as_str(), imported.width, imported.height), ("image", Some(6), Some(4)));
     assert_eq!(catalog::load(dir.path(), None).unwrap().tiles.len(), 3, "both are in the library on disk");
 }
+
+#[gpui::test]
+fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
+    use abacus_desktop::appearance::{Change, Corners, Scheme};
+
+    let dir = library(&["Alpha"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    assert!(super::theme::is_dark(), "a library without an appearance wears the default, dark");
+
+    cx.update(|window, cx| gallery.update(cx, |gallery, cx| gallery.open_settings(window, cx)));
+    cx.update(|window, cx| {
+        gallery.update(cx, |gallery, cx| {
+            gallery.change_appearance(Change::Scheme(Scheme::Light), window, cx);
+            gallery.change_appearance(Change::Corners(Corners::Squared), window, cx);
+        })
+    });
+    assert!(!super::theme::is_dark());
+    let stored = abacus_desktop::store::Store::open(dir.path()).read_appearance().unwrap().unwrap();
+    assert_eq!((stored["scheme"].as_str(), stored["corners"].as_str()), (Some("light"), Some("squared")));
+
+    gallery.read_with(cx, |gallery, _| assert!(gallery.settings.is_some()));
+    cx.simulate_keystrokes("escape");
+    gallery.read_with(cx, |gallery, _| assert!(gallery.settings.is_none(), "Esc closes Settings"));
+}

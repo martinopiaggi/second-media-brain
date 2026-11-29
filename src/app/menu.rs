@@ -4,7 +4,7 @@ use abacus_desktop::{
 };
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, prelude::*, px, rgb,
+    div, prelude::*, px,
 };
 
 use super::{Gallery, system::is_web, theme::*};
@@ -140,8 +140,8 @@ impl Gallery {
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
             MenuKind::App => vec![
-                action("Open another library\u{2026}", "", |this, _, cx| this.choose_library(false, cx)),
-                action("New library\u{2026}", "", |this, _, cx| this.choose_library(true, cx)),
+                action("Open another library\u{2026}", "", |this, window, cx| this.choose_library(false, window, cx)),
+                action("New library\u{2026}", "", |this, window, cx| this.choose_library(true, window, cx)),
                 action("Show the library in Explorer", "", |this, _, cx| {
                     let root = this.library_path();
                     if let Err(err) = super::system::open(&root) {
@@ -152,6 +152,7 @@ impl Gallery {
                 action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
                 action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                 Entry::Separator,
+                action("Appearance\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
                 action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
             ],
         }
@@ -344,7 +345,7 @@ impl Gallery {
             .into_iter()
             .enumerate()
             .map(|(index, entry)| match entry {
-                Entry::Separator => div().my(px(4.)).h(px(1.)).bg(rgb(BORDER)).into_any_element(),
+                Entry::Separator => div().my(px(4.)).h(px(1.)).bg(paint(BORDER)).into_any_element(),
                 Entry::Colors(id) => self.color_row(id, cx),
                 Entry::Label(text) => div()
                     .h(px(24.))
@@ -352,7 +353,7 @@ impl Gallery {
                     .pt(px(8.))
                     .text_xs()
                     .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(FAINT))
+                    .text_color(paint(FAINT))
                     .child(text)
                     .into_any_element(),
                 Entry::Sources => self.source_row(cx),
@@ -367,26 +368,28 @@ impl Gallery {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .rounded(px(5.))
+                    .corner(5.)
                     .cursor_pointer()
                     .text_sm()
-                    .when(danger, |row| row.text_color(rgb(DANGER)))
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .when(danger, |row| row.text_color(paint(DANGER)))
+                    .hover(|style| style.bg(paint(HOVER)))
                     .child(
                         div()
                             .flex()
                             .flex_row()
                             .items_center()
                             .when(ticks, |line| {
-                                line.child(div().w(px(18.)).text_color(rgb(ACCENT)).child(if checked == Some(true) {
-                                    "\u{2713}"
-                                } else {
-                                    ""
-                                }))
+                                line.child(
+                                    div().w(px(18.)).text_color(paint(ACCENT_TEXT)).child(if checked == Some(true) {
+                                        "\u{2713}"
+                                    } else {
+                                        ""
+                                    }),
+                                )
                             })
                             .child(label),
                     )
-                    .child(div().text_xs().text_color(rgb(FAINT)).child(hint))
+                    .child(div().text_xs().text_color(paint(FAINT)).child(hint))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         if !keep_open {
                             this.menu = None;
@@ -425,10 +428,10 @@ impl Gallery {
                         .top(px(y))
                         .w(px(MENU_WIDTH))
                         .p(px(6.))
-                        .rounded(px(8.))
-                        .bg(rgb(PANEL))
+                        .corner(8.)
+                        .bg(paint(PANEL))
                         .border_1()
-                        .border_color(rgb(BORDER))
+                        .border_color(paint(BORDER))
                         .shadow_lg()
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
@@ -455,13 +458,13 @@ impl Gallery {
                     .id(("source", index))
                     .px(px(8.))
                     .py(px(2.))
-                    .rounded(px(5.))
+                    .corner(5.)
                     .cursor_pointer()
                     .text_xs()
                     .border_1()
-                    .border_color(rgb(if on { ACCENT } else { BORDER }))
-                    .bg(rgb(if on { ACTIVE } else { RAISED }))
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .border_color(paint(if on { ACCENT } else { BORDER }))
+                    .bg(paint(if on { ACTIVE } else { RAISED }))
+                    .hover(|style| style.bg(paint(HOVER)))
                     .child(label)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_query(|query| query.source = key.map(str::to_string), cx)
@@ -486,8 +489,8 @@ impl Gallery {
                     .px(px(3.))
                     .cursor_pointer()
                     .text_base()
-                    .text_color(rgb(if stars <= current { STAR } else { FAINT }))
-                    .hover(|style| style.text_color(rgb(STAR)))
+                    .text_color(paint(if stars <= current { STAR } else { FAINT }))
+                    .hover(|style| style.text_color(paint(STAR)))
                     .child("\u{2605}")
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.set_query(|query| query.min_rating = if query.min_rating == stars { 0 } else { stars }, cx)
@@ -505,11 +508,11 @@ impl Gallery {
                 div()
                     .id(("menu-color", index))
                     .size(px(16.))
-                    .rounded_full()
+                    .circular()
                     .cursor_pointer()
                     .border_2()
-                    .border_color(rgb(if on { TEXT } else { PANEL }))
-                    .bg(rgb(color.and_then(hex).unwrap_or(RAISED)))
+                    .border_color(paint(if on { TEXT } else { PANEL }))
+                    .bg(swatch(color, RAISED))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.menu = None;
                         this.set_folder_color(&folder, color, cx);
@@ -540,9 +543,9 @@ impl Gallery {
                     .py(px(5.))
                     .pl(px(8. + depth as f32 * 14.))
                     .pr(px(8.))
-                    .rounded(px(6.))
+                    .corner(6.)
                     .cursor_pointer()
-                    .hover(|style| style.bg(rgb(HOVER)))
+                    .hover(|style| style.bg(paint(HOVER)))
                     .child(
                         div()
                             .min_w_0()
@@ -551,7 +554,7 @@ impl Gallery {
                             .whitespace_nowrap()
                             .child(folder.name.clone()),
                     )
-                    .child(div().flex_shrink_0().text_xs().text_color(rgb(FAINT)).child(count.to_string()))
+                    .child(div().flex_shrink_0().text_xs().text_color(paint(FAINT)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(&id, cx)))
                     .into_any_element()
             })
@@ -569,7 +572,7 @@ impl Gallery {
                                 list.child(
                                     div()
                                         .text_sm()
-                                        .text_color(rgb(DIM))
+                                        .text_color(paint(DIM))
                                         .child("No folders yet: create one in the sidebar."),
                                 )
                             },
@@ -614,7 +617,7 @@ impl Gallery {
                 .child(
                     dialog(420.)
                         .child(div().font_weight(FontWeight::SEMIBOLD).child(title))
-                        .child(div().text_sm().text_color(rgb(DIM)).child(message))
+                        .child(div().text_sm().text_color(paint(DIM)).child(message))
                         .child(
                             div()
                                 .flex()
@@ -655,11 +658,15 @@ impl Gallery {
                             .flex_row()
                             .gap(px(12.))
                             .text_sm()
-                            .child(div().w(px(210.)).flex_shrink_0().text_color(rgb(ACCENT)).child(*keys))
-                            .child(div().text_color(rgb(TEXT)).child(*what))
+                            .child(div().w(px(210.)).flex_shrink_0().text_color(paint(ACCENT_TEXT)).child(*keys))
+                            .child(div().text_color(paint(TEXT)).child(*what))
                     }))
                     .child(
-                        div().pt(px(8.)).text_xs().text_color(rgb(FAINT)).child("Click anywhere or press Esc to close"),
+                        div()
+                            .pt(px(8.))
+                            .text_xs()
+                            .text_color(paint(FAINT))
+                            .child("Click anywhere or press Esc to close"),
                     ),
             )
             .into_any_element()

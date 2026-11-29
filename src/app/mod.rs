@@ -7,6 +7,7 @@ mod inspector;
 mod menu;
 mod prefs;
 mod root;
+mod settings;
 mod sidebar;
 mod system;
 mod theme;
@@ -28,15 +29,18 @@ use abacus_desktop::{
 };
 use gpui::{
     App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px, rgb,
+    MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px,
 };
 
+use abacus_desktop::appearance::{Appearance, Change};
 use board::Board;
+use gpui::WindowAppearance;
 use grid::Grid;
 use input::{InputEvent, TextInput};
 use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
 use prefs::{MAX_TILE, MIN_TILE, Prefs};
+use settings::Settings;
 use sidebar::Sidebar;
 use theme::*;
 use thumbs::{Thumbs, ThumbsEvent};
@@ -86,6 +90,8 @@ pub struct Gallery {
     pub(super) selection: HashSet<String>,
     anchor: Option<String>,
     pub(super) prefs: Prefs,
+    /// The library's look, which every view wears.
+    pub(super) appearance: Appearance,
     pub(super) status: SharedString,
     /// Bumped whenever what the grid shows changes.
     pub(super) revision: u64,
@@ -94,6 +100,7 @@ pub struct Gallery {
     menu: Option<Menu>,
     picker: Option<Picker>,
     confirm: Option<Confirm>,
+    settings: Option<Entity<Settings>>,
     help: bool,
     /// The status line's message, and when it was last seen to change: it fades after a while.
     status_seen: SharedString,
@@ -139,9 +146,12 @@ impl Gallery {
                 cx.notify();
             }),
             cx.observe_self(|this, cx| this.expire_status(cx)),
+            cx.observe_window_appearance(window, |this, window, _| this.wear(window)),
         ];
+        let store = Store::open(&catalog.library);
+        let (appearance, problem) = stored_appearance(&store);
         let mut gallery = Gallery {
-            store: Store::open(&catalog.library),
+            store,
             tiles: catalog.tiles,
             index: HashMap::new(),
             folders: catalog.folders,
@@ -160,12 +170,14 @@ impl Gallery {
             selection: HashSet::new(),
             anchor: None,
             prefs,
-            status: SharedString::default(),
+            appearance,
+            status: problem.map(SharedString::from).unwrap_or_default(),
             revision: 0,
             renaming: None,
             menu: None,
             picker: None,
             confirm: None,
+            settings: None,
             help: false,
             status_seen: SharedString::default(),
             status_timer: None,
@@ -181,7 +193,34 @@ impl Gallery {
         };
         gallery.refresh();
         gallery.save_prefs();
+        gallery.wear(window);
         gallery
+    }
+
+    /// Puts the library's appearance on the window, which is drawn again in it, title bar included.
+    fn wear(&self, window: &mut Window) {
+        let system_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
+        let dark = theme::wear(self.appearance, system_dark);
+        system::title_bar(window, dark);
+        window.refresh();
+    }
+
+    /// One choice of Settings, Appearance: worn at once, and written to the library for every device.
+    pub(super) fn change_appearance(&mut self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
+        self.appearance = self.appearance.with(change);
+        if let Err(err) = self.store.change_appearance(change) {
+            self.status = format!("Couldn't save the appearance: {err:#}").into();
+        }
+        self.wear(window);
+        cx.notify();
+    }
+
+    pub(super) fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let gallery = cx.entity();
+        let accent = self.appearance.accent;
+        self.settings = Some(cx.new(|cx| Settings::new(&gallery, accent, window, cx)));
+        cx.notify();
     }
 
     /// Everything derived from the items, the folders and the query. Run it after changing any of them.
@@ -800,9 +839,9 @@ impl Gallery {
     }
 
     /// Opens another library, or makes a new one when `create`, in a folder the system's dialog asks for.
-    pub(super) fn choose_library(&mut self, create: bool, cx: &mut Context<Self>) {
+    pub(super) fn choose_library(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
         let chosen = root::ask_for_folder(create, cx);
-        cx.spawn(async move |this, cx| {
+        cx.spawn_in(window, async move |this, cx| {
             let dir = match root::picked_folder(chosen.await) {
                 Ok(Some(dir)) => dir,
                 Ok(None) => return,
@@ -819,9 +858,9 @@ impl Gallery {
                 cx.notify();
             });
             let loaded = cx.background_spawn(async move { root::open_library(&dir, create) }).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, window, cx| {
                 match loaded {
-                    Ok(catalog) => this.switch_library(catalog, cx),
+                    Ok(catalog) => this.switch_library(catalog, window, cx),
                     Err(err) => this.status = format!("Couldn't open that library: {err:#}").into(),
                 }
                 cx.notify();
@@ -830,7 +869,7 @@ impl Gallery {
         .detach();
     }
 
-    fn switch_library(&mut self, catalog: Catalog, cx: &mut Context<Self>) {
+    fn switch_library(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
         self.close_board(cx);
         self.close_viewer(cx);
         self.thumbs.update(cx, |thumbs, cx| thumbs.switch(&catalog.library, cx));
@@ -838,6 +877,12 @@ impl Gallery {
         self.prefs.library = Some(catalog.library.clone());
         self.save_prefs();
         self.status = format!("Opened {}", catalog.library.display()).into();
+        let (appearance, problem) = stored_appearance(&self.store);
+        self.appearance = appearance;
+        if let Some(problem) = problem {
+            self.status = problem.into();
+        }
+        self.wear(window);
         self.tiles = catalog.tiles;
         self.folders = catalog.folders;
         self.query.view = View::All;
@@ -1031,8 +1076,13 @@ impl Gallery {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.menu.is_some() || self.picker.is_some() || self.help || self.confirm.is_some();
+        let open = self.menu.is_some()
+            || self.picker.is_some()
+            || self.help
+            || self.confirm.is_some()
+            || self.settings.is_some();
         self.menu = None;
+        self.settings = None;
         self.picker = None;
         self.help = false;
         self.confirm = None;
@@ -1061,7 +1111,7 @@ impl Gallery {
             }
             return;
         }
-        if self.menu.is_some() || self.picker.is_some() || self.help {
+        if self.menu.is_some() || self.picker.is_some() || self.help || self.settings.is_some() {
             if key == "escape" || key == "?" || (key == "/" && keystroke.modifiers.shift) {
                 self.dismiss(cx);
             }
@@ -1142,10 +1192,10 @@ impl Gallery {
             .items_center()
             .gap(px(16.))
             .border_t_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL))
+            .border_color(paint(BORDER))
+            .bg(paint(PANEL))
             .text_xs()
-            .text_color(rgb(DIM))
+            .text_color(paint(DIM))
             .child(div().flex_shrink_0().child(counts))
             .child(
                 div()
@@ -1156,7 +1206,7 @@ impl Gallery {
                     .whitespace_nowrap()
                     .child(self.status.clone()),
             )
-            .child(div().flex_shrink_0().text_color(rgb(FAINT)).child("? for shortcuts"))
+            .child(div().flex_shrink_0().text_color(paint(FAINT)).child("? for shortcuts"))
     }
 }
 
@@ -1179,6 +1229,16 @@ impl Render for Gallery {
         let menu = self.menu_layer(window, cx);
         let help = self.help.then(|| self.help_layer(cx));
         let confirm = self.confirm_layer(cx);
+        let settings = self.settings.clone().map(|settings| {
+            scrim("settings-scrim")
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        this.dismiss(cx);
+                    }),
+                )
+                .child(settings)
+        });
 
         div()
             .id("gallery")
@@ -1190,8 +1250,8 @@ impl Render for Gallery {
             .relative()
             .flex()
             .flex_row()
-            .bg(rgb(BG))
-            .text_color(rgb(TEXT))
+            .bg(paint(BG))
+            .text_color(paint(TEXT))
             .text_sm()
             .child(self.sidebar.clone().cached(StyleRefinement::default().w(px(SIDEBAR)).h_full().flex_shrink_0()))
             .child(
@@ -1208,10 +1268,19 @@ impl Render for Gallery {
                     .child(self.status_bar()),
             )
             .children(viewer)
+            .children(settings)
             .children(picker)
             .children(menu)
             .children(help)
             .children(confirm)
+    }
+}
+
+/// The appearance stored in the library, or the default with the reason when it can't be read.
+fn stored_appearance(store: &Store) -> (Appearance, Option<String>) {
+    match store.read_appearance() {
+        Ok(stored) => (Appearance::from_stored(stored.as_ref()), None),
+        Err(err) => (Appearance::default(), Some(format!("Couldn't read the library's appearance: {err:#}"))),
     }
 }
 
@@ -1238,9 +1307,9 @@ impl Render for DragChip {
         div()
             .px(px(10.))
             .py(px(6.))
-            .rounded(px(6.))
-            .bg(rgb(ACCENT))
-            .text_color(rgb(TEXT))
+            .corner(6.)
+            .bg(paint(ACCENT))
+            .text_color(paint(INK))
             .text_sm()
             .shadow_lg()
             .child(self.0.clone())

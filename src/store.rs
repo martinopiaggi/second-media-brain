@@ -7,9 +7,11 @@ use std::{
 use abacus_core::{Board, Item, Library, Millis};
 use anyhow::{Context, bail};
 use rayon::prelude::*;
-use rusqlite::{Connection, OpenFlags, params};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use serde_json::{Map, Value};
 
 use crate::{
+    appearance::{self, Change},
     catalog::{Folder, Tile, is_library, load_folders},
     decode::{self, Fit},
     thumbs::{BACKDROP, Cache},
@@ -286,6 +288,55 @@ impl Store {
             }
         }
         Ok(())
+    }
+
+    /// The appearance the library's shared settings hold, as the web app wrote it; None until someone chose one.
+    pub fn read_appearance(&self) -> anyhow::Result<Option<Value>> {
+        match &self.format {
+            Format::Metadata(library) => Ok(library.read_settings()?.get(appearance::KEY).cloned()),
+            Format::Legacy => {
+                let path = self.root.join("library.db");
+                let conn = Connection::open_with_flags(&path, OpenFlags::SQLITE_OPEN_READ_ONLY)
+                    .with_context(|| format!("opening {}", path.display()))?;
+                let has_settings: bool = conn.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'settings')",
+                    [],
+                    |row| row.get(0),
+                )?;
+                if !has_settings {
+                    return Ok(None);
+                }
+                let text: Option<String> = conn
+                    .query_row("SELECT value FROM settings WHERE key = ?1", [appearance::KEY], |row| row.get(0))
+                    .optional()?;
+                Ok(text.map(|text| serde_json::from_str(&text)).transpose()?)
+            }
+        }
+    }
+
+    /// Writes one choice of the appearance, keeping the others and any key a newer version added, as the server's
+    /// updateAppearance does.
+    pub fn change_appearance(&self, change: Change) -> anyhow::Result<()> {
+        let mut stored: Map<String, Value> =
+            self.read_appearance()?.and_then(|stored| stored.as_object().cloned()).unwrap_or_default();
+        change.apply_to(&mut stored);
+        match &self.format {
+            Format::Metadata(library) => {
+                let mut settings = library.read_settings()?;
+                settings.insert(appearance::KEY.to_string(), Value::Object(stored));
+                Ok(library.write_settings(&settings)?)
+            }
+            Format::Legacy => {
+                let conn = self.connect()?;
+                conn.execute("CREATE TABLE IF NOT EXISTS settings (key TEXT PRIMARY KEY, value TEXT NOT NULL)", [])?;
+                conn.execute(
+                    "INSERT INTO settings (key, value) VALUES (?1, ?2)
+                     ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                    params![appearance::KEY, serde_json::to_string(&stored)?],
+                )?;
+                Ok(())
+            }
+        }
     }
 
     pub fn read_board(&self, folder: &str) -> anyhow::Result<Option<Board>> {
@@ -688,6 +739,13 @@ mod tests {
         assert_eq!(store.read_board(&folder.id).unwrap().unwrap().z_order, ["a"]);
         store.delete_folders(&[folder.id.clone(), child.id.clone()]).unwrap();
         assert!(load_folders(root).unwrap().is_empty());
+
+        assert_eq!(store.read_appearance().unwrap(), None);
+        store.change_appearance(Change::Scheme(appearance::Scheme::Light)).unwrap();
+        store.change_appearance(Change::Accent([1, 2, 3])).unwrap();
+        let stored = store.read_appearance().unwrap().unwrap();
+        assert_eq!(appearance::Appearance::from_stored(Some(&stored)).scheme, appearance::Scheme::Light);
+        assert_eq!((stored["scheme"].as_str(), stored["accent"].as_str()), (Some("light"), Some("#010203")));
     }
 
     #[test]

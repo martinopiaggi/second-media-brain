@@ -1,7 +1,7 @@
 use abacus_desktop::query::View;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
-    MouseDownEvent, SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*, px, rgb,
+    MouseDownEvent, SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 
 use super::{
@@ -125,8 +125,8 @@ impl Sidebar {
                     .w(px(14.))
                     .flex_shrink_0()
                     .text_xs()
-                    .text_color(rgb(FAINT))
-                    .hover(|style| style.text_color(rgb(TEXT)))
+                    .text_color(paint(FAINT))
+                    .hover(|style| style.text_color(paint(TEXT)))
                     .when(has_children, |chevron| {
                         chevron.child(if open { "\u{25be}" } else { "\u{25b8}" }).on_click(cx.listener(
                             move |this, _: &ClickEvent, _, cx| {
@@ -136,11 +136,7 @@ impl Sidebar {
                             },
                         ))
                     });
-                let dot = div().flex_shrink_0().size(px(8.)).rounded_full().bg(rgb(folder
-                    .color
-                    .as_deref()
-                    .and_then(hex)
-                    .unwrap_or(FAINT)));
+                let dot = div().flex_shrink_0().size(px(8.)).circular().bg(swatch(folder.color.as_deref(), FAINT));
                 let label = match renaming {
                     Some(input) => div().flex_1().min_w_0().child(input).into_any_element(),
                     None => div()
@@ -179,8 +175,8 @@ impl Sidebar {
                     .on_drag(DraggedFolder { id: id.clone(), name: folder.name.clone().into() }, |dragged, _, _, cx| {
                         cx.new(|_| DragChip(dragged.name.clone()))
                     })
-                    .drag_over::<DraggedItems>(|style, _, _, _| style.bg(rgb(ACTIVE)))
-                    .drag_over::<DraggedFolder>(|style, _, _, _| style.bg(rgb(ACTIVE)))
+                    .drag_over::<DraggedItems>(|style, _, _, _| style.bg(paint(ACTIVE)))
+                    .drag_over::<DraggedFolder>(|style, _, _, _| style.bg(paint(ACTIVE)))
                     .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
                         let folder = drop.clone();
                         this.with_gallery(cx, |gallery, cx| {
@@ -207,7 +203,7 @@ impl Sidebar {
                 let on = matches!(&gallery.query.view, View::Tag(have) if have.eq_ignore_ascii_case(tag));
                 let (select, drop) = (tag.clone(), tag.clone());
                 row(("tag", index), 0, on)
-                    .child(div().text_color(rgb(FAINT)).child("#"))
+                    .child(div().text_color(paint(FAINT)).child("#"))
                     .child(
                         div()
                             .flex_1()
@@ -222,7 +218,7 @@ impl Sidebar {
                         let tag = select.clone();
                         this.with_gallery(cx, |gallery, cx| gallery.set_view(View::Tag(tag), cx));
                     }))
-                    .drag_over::<DraggedItems>(|style, _, _, _| style.bg(rgb(ACTIVE)))
+                    .drag_over::<DraggedItems>(|style, _, _, _| style.bg(paint(ACTIVE)))
                     .on_drop(cx.listener(move |this, dragged: &DraggedItems, _, cx| {
                         let tag = drop.clone();
                         this.with_gallery(cx, |gallery, cx| {
@@ -245,7 +241,7 @@ impl Render for Sidebar {
             self.view_row(gallery, "view-uncategorized", "Uncategorized", stats.uncategorized, View::Uncategorized, cx),
             self.view_row(gallery, "view-untagged", "Untagged", stats.untagged, View::Untagged, cx),
             self.view_row(gallery, "view-trash", "Trash", stats.trash, View::Trash, cx)
-                .drag_over::<DraggedItems>(|style, _, _, _| style.bg(rgb(DANGER_SOFT)))
+                .drag_over::<DraggedItems>(|style, _, _, _| style.bg(paint(DANGER_SOFT)))
                 .on_drop(cx.listener(|this, dragged: &DraggedItems, _, cx| {
                     this.with_gallery(cx, |gallery, cx| {
                         let ids = gallery.drag_set(&dragged.id);
@@ -265,8 +261,8 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(BORDER))
-            .bg(rgb(PANEL))
+            .border_color(paint(BORDER))
+            .bg(paint(PANEL))
             .child(
                 div()
                     .h(px(super::TOOLBAR))
@@ -277,23 +273,23 @@ impl Render for Sidebar {
                     .items_center()
                     .justify_between()
                     .border_b_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .child(
                         div()
                             .id("app-menu")
                             .px(px(6.))
                             .py(px(4.))
-                            .rounded(px(6.))
+                            .corner(6.)
                             .cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .hover(|style| style.bg(rgb(HOVER)))
+                            .hover(|style| style.bg(paint(HOVER)))
                             .child("Abacus  \u{25be}")
                             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                                 let position = event.position();
                                 this.with_gallery(cx, |gallery, cx| gallery.open_menu(MenuKind::App, position, cx));
                             })),
                     )
-                    .child(div().text_xs().text_color(rgb(FAINT)).child(human_size(stats.bytes))),
+                    .child(div().text_xs().text_color(paint(FAINT)).child(human_size(stats.bytes))),
             )
             .child(
                 div()
@@ -315,8 +311,8 @@ impl Render for Sidebar {
                             .flex_row()
                             .items_center()
                             .justify_between()
-                            .rounded(px(6.))
-                            .drag_over::<DraggedFolder>(|style, _, _, _| style.bg(rgb(ACTIVE)))
+                            .corner(6.)
+                            .drag_over::<DraggedFolder>(|style, _, _, _| style.bg(paint(ACTIVE)))
                             .on_drop(cx.listener(|this, dragged: &DraggedFolder, _, cx| {
                                 this.with_gallery(cx, |gallery, cx| gallery.move_folder(&dragged.id, None, cx));
                             }))
@@ -325,10 +321,10 @@ impl Render for Sidebar {
                                 div()
                                     .id("folder-new")
                                     .px(px(8.))
-                                    .rounded(px(4.))
+                                    .corner(4.)
                                     .cursor_pointer()
-                                    .text_color(rgb(DIM))
-                                    .hover(|style| style.text_color(rgb(TEXT)).bg(rgb(HOVER)))
+                                    .text_color(paint(DIM))
+                                    .hover(|style| style.text_color(paint(TEXT)).bg(paint(HOVER)))
                                     .child("+")
                                     .on_click(cx.listener(|this, _, _, cx| {
                                         this.with_gallery(cx, |gallery, cx| gallery.new_folder(None, cx))
@@ -342,11 +338,11 @@ impl Render for Sidebar {
                                 .id("first-folder")
                                 .px(px(8.))
                                 .py(px(4.))
-                                .rounded(px(6.))
+                                .corner(6.)
                                 .cursor_pointer()
                                 .text_xs()
-                                .text_color(rgb(FAINT))
-                                .hover(|style| style.text_color(rgb(TEXT)))
+                                .text_color(paint(FAINT))
+                                .hover(|style| style.text_color(paint(TEXT)))
                                 .child("+ Create your first folder")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.with_gallery(cx, |gallery, cx| gallery.new_folder(None, cx))
@@ -362,15 +358,15 @@ impl Render for Sidebar {
                                 .items_center()
                                 .justify_between()
                                 .cursor_pointer()
-                                .rounded(px(6.))
-                                .hover(|style| style.bg(rgb(HOVER)))
+                                .corner(6.)
+                                .hover(|style| style.bg(paint(HOVER)))
                                 .child(heading(format!("{}  TAGS", if tags_open { "\u{25be}" } else { "\u{25b8}" })))
                                 .child(
                                     div()
                                         .pr(px(8.))
                                         .pt(px(8.))
                                         .text_xs()
-                                        .text_color(rgb(FAINT))
+                                        .text_color(paint(FAINT))
                                         .child(tag_count.to_string()),
                                 )
                                 .on_click(cx.listener(|this, _, _, cx| {
@@ -394,14 +390,14 @@ fn row(id: impl Into<ElementId>, depth: usize, on: bool) -> Stateful<Div> {
         .h(px(28.))
         .pl(px(8. + depth as f32 * 14.))
         .pr(px(8.))
-        .rounded(px(6.))
+        .corner(6.)
         .cursor_pointer()
-        .when(on, |row| row.bg(rgb(ACTIVE)).text_color(rgb(TEXT)))
-        .when(!on, |row| row.text_color(rgb(0xcfd0d5)).hover(|style| style.bg(rgb(HOVER))))
+        .when(on, |row| row.bg(paint(ACTIVE)).text_color(paint(TEXT)))
+        .when(!on, |row| row.text_color(paint(ROW)).hover(|style| style.bg(paint(HOVER))))
 }
 
 fn counter(count: usize) -> Div {
-    div().flex_shrink_0().text_xs().text_color(rgb(FAINT)).child(if count == 0 {
+    div().flex_shrink_0().text_xs().text_color(paint(FAINT)).child(if count == 0 {
         SharedString::default()
     } else {
         count.to_string().into()

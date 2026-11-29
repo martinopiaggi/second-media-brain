@@ -15,7 +15,7 @@ use abacus_desktop::{
 };
 use gpui::{
     Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollDelta,
-    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb, rgba,
+    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
 };
 
 use super::{
@@ -339,7 +339,7 @@ impl Viewer {
                         false,
                         cx.listener(|viewer, _, _, cx| viewer.toggle_play(cx)),
                     ))
-                    .child(div().text_color(rgb(DIM)).child(time))
+                    .child(div().text_color(paint(DIM)).child(time))
                     .child(div().flex_1())
                     .child(button(
                         "video-mute",
@@ -355,7 +355,7 @@ impl Viewer {
                     .w_full()
                     .cursor_pointer()
                     .bg(rgba(0xffffff26))
-                    .child(div().h_full().w(relative(share)).bg(rgb(ACCENT)))
+                    .child(div().h_full().w(relative(share)).bg(paint(ACCENT)))
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(move |viewer, event: &MouseDownEvent, _, cx| {
@@ -415,7 +415,7 @@ impl Render for Viewer {
         div()
             .id("viewer")
             .size_full()
-            .bg(rgb(0x000000))
+            .bg(paint(STAGE))
             .occlude()
             .flex()
             .flex_col()
@@ -440,8 +440,8 @@ impl Render for Viewer {
                             .items_center()
                             .gap(px(14.))
                             .flex_shrink_0()
-                            .child(div().text_color(rgb(DIM)).child(counter))
-                            .child(div().text_color(rgb(DIM)).child(hint))
+                            .child(div().text_color(paint(DIM)).child(counter))
+                            .child(div().text_color(paint(DIM)).child(hint))
                             .child(button(
                                 "viewer-close",
                                 "Close  (Esc)",

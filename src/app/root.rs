@@ -5,9 +5,7 @@ use abacus_desktop::{
     store,
 };
 use futures::channel::oneshot;
-use gpui::{
-    App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Window, div, prelude::*, px, rgb,
-};
+use gpui::{App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Window, div, prelude::*, px};
 
 use super::{Gallery, theme::*};
 
@@ -71,14 +69,14 @@ impl Root {
 
     fn welcome(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let note = match (&self.problem, self.opening) {
-            (_, true) => div().text_sm().text_color(rgb(DIM)).child("Opening\u{2026}"),
-            (Some(problem), false) => div().text_sm().text_color(rgb(DANGER)).child(problem.clone()),
+            (_, true) => div().text_sm().text_color(paint(DIM)).child("Opening\u{2026}"),
+            (Some(problem), false) => div().text_sm().text_color(paint(DANGER)).child(problem.clone()),
             (None, false) => div(),
         };
-        div().size_full().flex().items_center().justify_center().bg(rgb(BG)).text_color(rgb(TEXT)).child(
+        div().size_full().flex().items_center().justify_center().bg(paint(BG)).text_color(paint(TEXT)).child(
             dialog(480.)
                 .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Abacus"))
-                .child(div().text_sm().text_color(rgb(DIM)).child(
+                .child(div().text_sm().text_color(paint(DIM)).child(
                     "Images, GIFs, videos and saved posts, in folders, tags and boards. Open a library you \
                          have, or make a new one: an empty folder that the files you drop on the window are \
                          copied into.",
@@ -102,7 +100,7 @@ impl Root {
                             cx.listener(|this, _, window, cx| this.choose(true, window, cx)),
                         )),
                 )
-                .child(div().text_xs().text_color(rgb(FAINT)).child(
+                .child(div().text_xs().text_color(paint(FAINT)).child(
                     "A library is the folder that holds metadata and files, as the web app keeps it, or an \
                          older one with library.db.",
                 )),

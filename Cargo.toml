@@ -26,10 +26,12 @@ url = "2.5"
 zune-jpeg = "0.5.15"
 
 [target.'cfg(windows)'.dependencies]
+raw-window-handle = "0.6"
 # For the callback the Media Engine needs (`#[implement]`), which the windows crate's code refers to by this name.
 windows-core = "0.62.2"
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
+    "Win32_Graphics_Dwm",
     "Win32_Graphics_Dxgi_Common",
     "Win32_Graphics_Gdi",
     "Win32_Graphics_Imaging",

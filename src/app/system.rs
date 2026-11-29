@@ -72,6 +72,39 @@ pub fn alert(message: &str) {
     eprintln!("{message}");
 }
 
+/// Paints the title bar dark or light, as the appearance is: Windows otherwise follows the system, whatever the
+/// app wears.
+pub fn title_bar(window: &gpui::Window, dark: bool) {
+    #[cfg(windows)]
+    {
+        use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+        use windows::{
+            Win32::{
+                Foundation::HWND,
+                Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
+            },
+            core::BOOL,
+        };
+        let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+        let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+        let dark = BOOL::from(dark);
+        // SAFETY: the handle is this window's, open while `window` is borrowed, and the attribute is the BOOL its
+        // size says.
+        let painted = unsafe {
+            DwmSetWindowAttribute(
+                HWND(handle.hwnd.get() as *mut _),
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&raw const dark).cast(),
+                size_of::<BOOL>() as u32,
+            )
+        };
+        // Only the colour of the title bar is at stake: the system's stays.
+        drop(painted);
+    }
+    #[cfg(not(windows))]
+    let _ = (window, dark);
+}
+
 /// Library paths mix separators (`files\<id>/<name>`); Explorer only understands backslashes.
 pub fn native(path: &Path) -> PathBuf {
     path.components().collect()

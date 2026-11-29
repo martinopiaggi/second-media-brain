@@ -5,11 +5,11 @@ use gpui::{
     EventEmitter, FocusHandle, Focusable, GlobalElementId, InspectorElementId, KeyBinding, LayoutId, MouseButton,
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PaintQuad, Pixels, Point, ShapedLine, SharedString, Style,
     Subscription, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, actions, div, fill, point, prelude::*,
-    px, relative, rgb, rgba, size,
+    px, relative, size,
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::theme::{ACCENT, BORDER, FAINT, RAISED};
+use super::theme::{ACCENT, BORDER, Corners, FAINT, RAISED, fade, paint};
 
 actions!(
     text_input,
@@ -519,10 +519,10 @@ impl Render for TextInput {
             .min_w_0()
             .px(px(8.))
             .py(px(4.))
-            .rounded(px(6.))
-            .bg(rgb(RAISED))
+            .corner(6.)
+            .bg(paint(RAISED))
             .border_1()
-            .border_color(rgb(if focused { ACCENT } else { BORDER }))
+            .border_color(paint(if focused { ACCENT } else { BORDER }))
             .text_sm()
             .overflow_hidden()
             .child(TextField { input: cx.entity() })
@@ -578,7 +578,7 @@ impl Element for TextField {
         let input = self.input.read(cx);
         let style = window.text_style();
         let (shown, color) = if input.text.is_empty() {
-            (input.placeholder.clone(), rgb(FAINT).into())
+            (input.placeholder.clone(), paint(FAINT))
         } else {
             (input.text.clone(), style.color)
         };
@@ -623,7 +623,7 @@ impl Element for TextField {
                 None,
                 Some(fill(
                     Bounds::new(point(left + cursor_x, bounds.top()), size(px(1.5), bounds.size.height)),
-                    rgb(ACCENT),
+                    paint(ACCENT),
                 )),
             )
         } else {
@@ -631,7 +631,7 @@ impl Element for TextField {
                 point(left + line.x_for_index(input.selected.start), bounds.top()),
                 point(left + line.x_for_index(input.selected.end), bounds.bottom()),
             );
-            (Some(fill(selection, rgba(0x5b8cff55))), None)
+            (Some(fill(selection, fade(ACCENT, 0.33))), None)
         };
         Prepainted { line, scroll, cursor, selection }
     }

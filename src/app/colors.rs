@@ -110,12 +110,12 @@ impl Gallery {
             div()
                 .id(("swatch", index))
                 .size(px(18.))
-                .rounded_full()
+                .circular()
                 .cursor_pointer()
                 .bg(rgb(hex(code).unwrap_or_default()))
                 .border_2()
-                .border_color(rgb(if on { ACCENT } else { BORDER }))
-                .hover(|style| style.border_color(rgb(TEXT)))
+                .border_color(paint(if on { ACCENT } else { BORDER }))
+                .hover(|style| style.border_color(paint(TEXT)))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let next = if on { None } else { color::parse(code) };
                     this.set_color(next, cx);
@@ -138,7 +138,7 @@ impl Gallery {
             .items_center()
             .gap(px(8.))
             .child(div().flex_1().min_w_0().child(self.color_code.clone()))
-            .child(div().flex_shrink_0().text_xs().text_color(rgb(FAINT)).child(hint))
+            .child(div().flex_shrink_0().text_xs().text_color(paint(FAINT)).child(hint))
             .into_any_element()
     }
 }

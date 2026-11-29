@@ -470,7 +470,7 @@ impl Grid {
                 .size_full()
                 .aspect_ratio(rect.w / face_height)
                 .object_fit(fit)
-                .rounded(px(8.))
+                .corner(8.)
                 .into_any_element(),
             None => placeholder(tile, thumbs.has_failed(&tile.id)).into_any_element(),
         };
@@ -495,8 +495,8 @@ impl Grid {
                     .relative()
                     .w_full()
                     .h(px(face_height))
-                    .rounded(px(8.))
-                    .bg(rgb(RAISED))
+                    .corner(8.)
+                    .bg(paint(RAISED))
                     .child(picture)
                     .children(badges(tile))
                     .child(
@@ -505,12 +505,12 @@ impl Grid {
                             .top_0()
                             .left_0()
                             .size_full()
-                            .rounded(px(8.))
-                            .when(selected, |ring| ring.border_2().border_color(rgb(ACCENT)))
+                            .corner(8.)
+                            .when(selected, |ring| ring.border_2().border_color(paint(ACCENT)))
                             .when(!selected, |ring| {
                                 ring.border_1()
-                                    .border_color(rgba(0x00000000))
-                                    .group_hover("tile", |style| style.border_color(rgba(0xffffff55)))
+                                    .border_color(gpui::transparent_black())
+                                    .group_hover("tile", |style| style.border_color(fade(TEXT, 0.33)))
                             }),
                     )
                     .when(selected, |face| face.child(check())),
@@ -541,15 +541,15 @@ impl Grid {
                     .top(px(PAD + row as f32 * (CARD_COVER + CARD_INFO + CARD_GAP) - self.scroll))
                     .w(px(card_width))
                     .h(px(CARD_COVER + CARD_INFO))
-                    .rounded(px(10.))
+                    .corner(10.)
                     .overflow_hidden()
-                    .bg(rgb(PANEL))
+                    .bg(paint(PANEL))
                     .border_1()
-                    .border_color(rgb(BORDER))
+                    .border_color(paint(BORDER))
                     .cursor_pointer()
-                    .hover(|style| style.border_color(rgb(FAINT)))
-                    .drag_over::<DraggedItems>(|style, _, _, _| style.border_color(rgb(ACCENT)).bg(rgb(ACTIVE)))
-                    .drag_over::<DraggedFolder>(|style, _, _, _| style.border_color(rgb(ACCENT)).bg(rgb(ACTIVE)))
+                    .hover(|style| style.border_color(paint(FAINT)))
+                    .drag_over::<DraggedItems>(|style, _, _, _| style.border_color(paint(ACCENT)).bg(paint(ACTIVE)))
+                    .drag_over::<DraggedFolder>(|style, _, _, _| style.border_color(paint(ACCENT)).bg(paint(ACTIVE)))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(gallery) = this.gallery.upgrade() {
                             gallery.update(cx, |gallery, cx| gallery.set_view(View::Folder(open.clone()), cx));
@@ -587,11 +587,11 @@ impl Grid {
                         div()
                             .h(px(CARD_COVER))
                             .w_full()
-                            .bg(rgb(RAISED))
+                            .bg(paint(RAISED))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_color(rgb(FAINT))
+                            .text_color(paint(FAINT))
                             .child(match cover {
                                 Some(image) => img(image)
                                     .size_full()
@@ -615,7 +615,7 @@ impl Grid {
                                     .color
                                     .as_deref()
                                     .and_then(hex)
-                                    .map(|color| div().flex_shrink_0().size(px(8.)).rounded_full().bg(rgb(color))),
+                                    .map(|color| div().flex_shrink_0().size(px(8.)).circular().bg(rgb(color))),
                             )
                             .child(
                                 div()
@@ -627,7 +627,7 @@ impl Grid {
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(folder.name.clone()),
                             )
-                            .child(div().flex_shrink_0().text_color(rgb(FAINT)).child(count.to_string())),
+                            .child(div().flex_shrink_0().text_color(paint(FAINT)).child(count.to_string())),
                     )
                     .into_any_element()
             })
@@ -644,8 +644,8 @@ impl Grid {
                 .top(px(top))
                 .w(px(8.))
                 .h(px(height))
-                .rounded(px(4.))
-                .bg(rgba(if lit { 0xffffff66 } else { 0xffffff2e }))
+                .corner(4.)
+                .bg(fade(TEXT, if lit { 0.4 } else { 0.18 }))
                 .into_any_element(),
         )
     }
@@ -717,10 +717,10 @@ impl Render for Grid {
                 .top(px(PAD + self.strip + rect.y - self.scroll))
                 .w(px(rect.w))
                 .h(px(rect.h))
-                .rounded(px(2.))
+                .corner(2.)
                 .border_1()
-                .border_color(rgb(ACCENT))
-                .bg(rgba(0x5b8cff22))
+                .border_color(paint(ACCENT))
+                .bg(paint(ACTIVE))
         });
         let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery));
         let tracking = self.band.is_some() || self.grab.is_some() || self.press.is_some();
@@ -773,7 +773,7 @@ fn band_rect(band: &Band) -> Rect {
 
 fn badges(tile: &Tile) -> Vec<AnyElement> {
     let badge = |text: String| {
-        div().px(px(5.)).py(px(1.)).rounded(px(4.)).bg(rgba(0x000000b0)).text_xs().text_color(rgb(TEXT)).child(text)
+        div().px(px(5.)).py(px(1.)).corner(4.).bg(rgba(0x000000b0)).text_xs().text_color(gpui::white()).child(text)
     };
     let mut corners = Vec::new();
     let kind = match tile.kind.as_str() {
@@ -785,7 +785,7 @@ fn badges(tile: &Tile) -> Vec<AnyElement> {
         corners.push(div().absolute().top(px(6.)).left(px(6.)).child(badge(kind)).into_any_element());
     }
     if tile.rating > 0 {
-        let stars = badge(format!("\u{2605} {}", tile.rating)).text_color(rgb(STAR));
+        let stars = badge(format!("\u{2605} {}", tile.rating)).text_color(paint(STAR));
         corners.push(div().absolute().top(px(6.)).right(px(6.)).child(stars).into_any_element());
     }
     corners
@@ -798,15 +798,15 @@ fn check() -> impl IntoElement {
         .bottom(px(6.))
         .left(px(6.))
         .size(px(18.))
-        .rounded_full()
-        .bg(rgb(ACCENT))
+        .circular()
+        .bg(paint(ACCENT))
         .border_1()
-        .border_color(rgb(TEXT))
+        .border_color(paint(INK))
         .flex()
         .items_center()
         .justify_center()
         .text_xs()
-        .text_color(rgb(TEXT))
+        .text_color(paint(INK))
         .child("\u{2713}")
 }
 
@@ -829,10 +829,12 @@ fn caption(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
                 .whitespace_nowrap()
                 .overflow_hidden()
                 .text_ellipsis()
-                .text_color(rgb(if selected { TEXT } else { 0xcfd0d5 }))
+                .text_color(paint(if selected { TEXT } else { ROW }))
                 .child(tile.name.clone()),
         )
-        .child(div().text_xs().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(rgb(FAINT)).child(meta))
+        .child(
+            div().text_xs().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(paint(FAINT)).child(meta),
+        )
 }
 
 /// A tile without a picture yet, or without one at all: a link shows its words, anything else its kind.
@@ -841,14 +843,14 @@ fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
         "" => tile.kind.to_uppercase().into(),
         ext => ext.to_uppercase().into(),
     };
-    let face = div().size_full().flex().flex_col().p(px(10.)).gap(px(6.)).overflow_hidden().text_color(rgb(FAINT));
+    let face = div().size_full().flex().flex_col().p(px(10.)).gap(px(6.)).overflow_hidden().text_color(paint(FAINT));
     if tile.kind == "bookmark" {
         let site = tile.author.clone();
         return face
             .text_xs()
-            .child(div().text_color(rgb(DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(site))
-            .child(div().text_sm().text_color(rgb(TEXT)).font_weight(FontWeight::MEDIUM).child(tile.name.clone()))
-            .child(div().text_color(rgb(DIM)).child(tile.text.chars().take(280).collect::<String>()));
+            .child(div().text_color(paint(DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(site))
+            .child(div().text_sm().text_color(paint(TEXT)).font_weight(FontWeight::MEDIUM).child(tile.name.clone()))
+            .child(div().text_color(paint(DIM)).child(tile.text.chars().take(280).collect::<String>()));
     }
     face.items_center().justify_center().text_xs().child(label).when(failed, |face| face.child("No preview"))
 }
@@ -879,8 +881,8 @@ fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
         .items_center()
         .justify_center()
         .gap(px(6.))
-        .child(div().text_base().text_color(rgb(TEXT)).child(title))
-        .child(div().text_sm().text_color(rgb(DIM)).child(hint))
+        .child(div().text_base().text_color(paint(TEXT)).child(title))
+        .child(div().text_sm().text_color(paint(DIM)).child(hint))
 }
 
 /// `ABACUS_BENCH=scroll` makes the grid scroll itself, a long glide then jumps like a dragged scrollbar, and print
