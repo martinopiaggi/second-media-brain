@@ -170,7 +170,7 @@ impl Gallery {
         for result in imported {
             match result {
                 Imported::Item(tile) => {
-                    self.tiles.push(tile);
+                    self.tiles.push(*tile);
                     progress.added += 1;
                 }
                 Imported::Export(summary) => {
@@ -207,7 +207,7 @@ impl Gallery {
 }
 
 enum Imported {
-    Item(Tile),
+    Item(Box<Tile>),
     Export(arena::Summary),
     Failed(String),
 }
@@ -219,7 +219,7 @@ fn import_file(store: &Store, path: &Path, folder: Option<&str>, known: &mut Has
     if zip && let Ok(Some(channels)) = arena::read(path) {
         return arena::import(path, &channels, store, folder, known).map_or_else(failed, Imported::Export);
     }
-    store.import(path, folder).map_or_else(failed, Imported::Item)
+    store.import(path, folder).map_or_else(failed, |tile| Imported::Item(Box::new(tile)))
 }
 
 fn links_count(count: usize) -> String {

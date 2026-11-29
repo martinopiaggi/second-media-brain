@@ -181,7 +181,7 @@ fn an_are_na_export_becomes_a_folder_of_items(cx: &mut TestAppContext) {
         let folder = gallery.folders.iter().find(|folder| folder.name == "trips").expect("the channel's folder");
         let page = gallery.tiles.iter().find(|tile| tile.name == "A page").expect("the block's item");
         assert_eq!((page.kind.as_str(), page.source.as_str()), ("bookmark", "arena"));
-        assert_eq!(page.folders, [folder.id.clone()]);
+        assert_eq!(page.folders, std::slice::from_ref(&folder.id));
         assert_eq!(gallery.status.as_ref(), "Imported 1 item into a new folder");
     });
 }

@@ -702,7 +702,7 @@ mod tests {
         let imported = store.import(&png(root), Some(&folder.id)).unwrap();
         assert!(imported.file.as_ref().unwrap().is_file());
         assert_eq!((imported.width, imported.height), (Some(4), Some(2)));
-        assert_eq!(imported.folders, [folder.id.clone()]);
+        assert_eq!(imported.folders, std::slice::from_ref(&folder.id));
         assert!(abacus_core::is_valid_id(&imported.id));
 
         let mut trashed = imported.clone();
