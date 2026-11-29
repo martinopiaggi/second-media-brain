@@ -53,6 +53,12 @@ impl Gallery {
     /// Ctrl+V: files copied in Explorer are imported, a copied picture becomes an item, and links in copied text are
     /// fetched, as the web app takes a paste anywhere in its window.
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
+        let folder = self.open_folder();
+        self.paste_into(folder, cx);
+    }
+
+    /// A paste into `folder`, whichever folder is on screen: a floating board takes it into its own.
+    pub(super) fn paste_into(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else {
             self.status = "Nothing to paste: copy files, a picture or links first".into();
             cx.notify();
@@ -60,17 +66,17 @@ impl Gallery {
         };
         for entry in clipboard.entries() {
             match entry {
-                ClipboardEntry::ExternalPaths(paths) => return self.import(paths.paths().to_vec(), cx),
-                ClipboardEntry::Image(image) => return self.import_picture(image.clone(), cx),
+                ClipboardEntry::ExternalPaths(paths) => return self.import_into(paths.paths().to_vec(), folder, cx),
+                ClipboardEntry::Image(image) => return self.import_picture(image.clone(), folder, cx),
                 ClipboardEntry::String(_) => {}
             }
         }
-        self.import_links(&clipboard.text().unwrap_or_default(), cx);
+        self.import_links(&clipboard.text().unwrap_or_default(), folder, cx);
     }
 
-    /// Imports the X posts and other web addresses in the text into the open folder. Items appear as each link is
-    /// done; the status line counts them.
-    pub(super) fn import_links(&mut self, text: &str, cx: &mut Context<Self>) {
+    /// Imports the X posts and other web addresses in the text into `folder`. Items appear as each link is done;
+    /// the status line counts them.
+    fn import_links(&mut self, text: &str, folder: Option<String>, cx: &mut Context<Self>) {
         let targets = links::targets(text);
         if targets.is_empty() {
             self.status = "No links in what was pasted".into();
@@ -80,7 +86,7 @@ impl Gallery {
         let known = self.known_media();
         let mut progress = Progress { total: targets.len(), ..Progress::default() };
         let (sender, mut receiver) = mpsc::unbounded::<Done>();
-        let started = links::start(targets, self.store.root().to_path_buf(), self.open_folder(), known, move |done| {
+        let started = links::start(targets, self.store.root().to_path_buf(), folder, known, move |done| {
             // Only fails once the window is gone, when nobody is waiting for the result any more.
             let _ = sender.unbounded_send(done);
         });
@@ -114,9 +120,8 @@ impl Gallery {
     }
 
     /// A picture copied from another app, such as a screenshot, saved into the open folder.
-    fn import_picture(&mut self, image: Image, cx: &mut Context<Self>) {
+    fn import_picture(&mut self, image: Image, folder: Option<String>, cx: &mut Context<Self>) {
         let root = self.store.root().to_path_buf();
-        let folder = self.open_folder();
         let format = image.format;
         let item = NewItem {
             name: "Pasted image".into(),

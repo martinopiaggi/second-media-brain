@@ -265,7 +265,7 @@ fn the_gallery_takes_clicks_back_from_a_floating_board(cx: &mut TestAppContext) 
 }
 
 #[gpui::test]
-fn a_folder_s_floating_board_shows_what_is_dropped_on_it(cx: &mut TestAppContext) {
+fn a_folder_s_floating_board_shows_what_is_dropped_or_pasted_on_it(cx: &mut TestAppContext) {
     let dir = pictures(&["One"]);
     let (root, cx) = open(&dir, cx);
     let gallery = gallery(&root, cx);
@@ -294,4 +294,11 @@ fn a_folder_s_floating_board_shows_what_is_dropped_on_it(cx: &mut TestAppContext
         let added = gallery.tile(&after[1]).expect("the dropped picture is in the library");
         assert_eq!(added.folders, [folder.clone()]);
     });
+
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png());
+    cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+    let mut board = VisualTestContext::from_window(floating[0], cx);
+    board.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    assert_eq!(members(cx).len(), 3, "a picture pasted on the board joins it too");
 }
