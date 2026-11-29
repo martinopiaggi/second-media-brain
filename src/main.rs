@@ -8,7 +8,9 @@ use std::{io::Write, path::PathBuf, time::Instant};
 
 use abacus_desktop::catalog;
 use anyhow::{Context as _, bail};
-use gpui::{App, Bounds, SharedString, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
+use gpui::{
+    App, Bounds, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
+};
 use gpui_platform::application;
 
 fn main() {
@@ -43,11 +45,11 @@ fn run() -> anyhow::Result<()> {
 
     application().run(move |cx: &mut App| {
         cx.bind_keys(app::input_bindings());
-        let bounds = Bounds::centered(None, size(px(1440.), px(920.)), cx);
+        let (bounds, smallest) = window_size(cx);
         let opened = cx.open_window(
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(960.), px(560.))),
+                window_min_size: Some(smallest),
                 titlebar: Some(TitlebarOptions { title: Some(SharedString::from("Abacus")), ..Default::default() }),
                 ..Default::default()
             },
@@ -61,6 +63,19 @@ fn run() -> anyhow::Result<()> {
         cx.activate(true);
     });
     Ok(())
+}
+
+/// The window the design wants, centred inside the screen with a margin round it, and the smallest it may be made.
+/// GPUI keeps a window within the screen, but not its minimum size, which a small screen can't fit either.
+fn window_size(cx: &App) -> (Bounds<Pixels>, Size<Pixels>) {
+    let wanted = size(px(1440.), px(920.));
+    let smallest = size(px(960.), px(560.));
+    let room = cx
+        .primary_display()
+        .map(|display| display.visible_bounds().size)
+        .map(|room| size(room.width * 0.94, room.height * 0.94))
+        .unwrap_or(wanted);
+    (Bounds::centered(None, wanted.min(&room), cx), smallest.min(&room))
 }
 
 struct Args {

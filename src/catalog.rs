@@ -253,13 +253,25 @@ fn split_list(value: Option<String>) -> Vec<String> {
     value.unwrap_or_default().split('\u{1f}').filter(|part| !part.is_empty()).map(str::to_string).collect()
 }
 
-/// The library to open when none is named: the one the sibling abacus checkout points to, or its data folder.
+/// The library to open when none is named, for a build that runs from its checkout, as `cargo run` does: the one the
+/// sibling abacus checkout points to, or its data folder. An installed copy has no checkout beside it, and a folder
+/// of the build machine that happens to exist on another must not be opened.
 pub fn default_library() -> Option<PathBuf> {
-    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../abacus/data");
+    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !runs_from(&checkout.join("target")) {
+        return None;
+    }
+    let root = checkout.join("../abacus/data");
     if let Some(dir) = pointer_dir(&root.join("data-location.json")) {
         return Some(dir);
     }
     is_library(&root).then_some(root)
+}
+
+/// Whether this executable is inside `dir`. Windows paths ignore case.
+fn runs_from(dir: &Path) -> bool {
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    std::env::current_exe().is_ok_and(|exe| lower(&exe).starts_with(&lower(dir)))
 }
 
 fn pointer_dir(path: &Path) -> Option<PathBuf> {
