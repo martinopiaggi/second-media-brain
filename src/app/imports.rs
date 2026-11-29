@@ -143,6 +143,12 @@ impl Gallery {
     /// Copies files into the open folder, as items. An Are.na export becomes a folder of items for each of its
     /// channels, inside the open folder, as the web app imports one.
     pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let folder = self.open_folder();
+        self.import_into(paths, folder, cx);
+    }
+
+    /// Imports files into `folder`, whichever folder is on screen: a floating board takes them into its own.
+    pub(super) fn import_into(&mut self, paths: Vec<PathBuf>, folder: Option<String>, cx: &mut Context<Self>) {
         let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
         if files.is_empty() {
             self.status = "Only files can be imported".into();
@@ -150,7 +156,6 @@ impl Gallery {
             return;
         }
         let root = self.store.root().to_path_buf();
-        let folder = self.open_folder();
         let mut known = self.known_media();
         self.status = format!("Importing {}\u{2026}", plural(files.len())).into();
         cx.notify();

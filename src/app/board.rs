@@ -126,6 +126,8 @@ pub struct Board {
     aspects: Vec<f32>,
     /// Each image's original and its longest side, for the images that have one.
     originals: HashMap<String, (PathBuf, u32)>,
+    /// The gallery's revision when the images were last compared with it.
+    revision: u64,
     mode: Mode,
     /// Where images were put by hand or last saved. A free board shows them; the others keep them for when it is
     /// free again, as the web app does, and so do images that left the folder, for when they come back.
@@ -174,19 +176,13 @@ impl Board {
             .iter()
             .map(|(id, spot)| (id.clone(), Spot { x: spot.x, y: spot.y, w: spot.w, h: spot.h }))
             .collect();
-        let originals = members
-            .iter()
-            .filter_map(|tile| {
-                let longest = match (tile.width, tile.height) {
-                    (Some(w), Some(h)) => w.max(h),
-                    _ => u32::MAX,
-                };
-                Some((tile.id.clone(), (tile.file.clone()?, longest)))
-            })
-            .collect();
         let mut subscriptions = vec![cx.observe(&thumbs, |_, _, cx| cx.notify())];
+        // Boards are made while the gallery is busy making them, so it isn't read here: the first change compares.
         if let Some(entity) = gallery.upgrade() {
-            subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
+            subscriptions.push(cx.observe(&entity, |board, gallery, cx| {
+                board.follow(gallery.read(cx));
+                cx.notify();
+            }));
         }
         subscriptions.push(cx.on_release(|board, cx| {
             let images: Vec<_> = board.details.drain().filter_map(|(_, detail)| detail.image).collect();
@@ -199,7 +195,8 @@ impl Board {
             folder,
             ids: members.iter().map(|tile| tile.id.clone()).collect(),
             aspects: members.iter().map(layout::aspect).collect(),
-            originals,
+            originals: members.iter().filter_map(original).collect(),
+            revision: 0,
             mode: Mode::parse(&saved.mode),
             spots,
             z_order: saved.z_order,
@@ -217,6 +214,33 @@ impl Board {
             planned: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    /// Keeps up with the library: a folder's board shows what is in the folder now, pictures added since parked
+    /// beside the others; a board of picked items loses those that were trashed or deleted.
+    fn follow(&mut self, gallery: &Gallery) {
+        if gallery.revision == self.revision {
+            return;
+        }
+        self.revision = gallery.revision;
+        let members: Vec<&Tile> = match &self.folder {
+            Some(folder) => {
+                let mut members: Vec<&Tile> = gallery
+                    .tiles
+                    .iter()
+                    .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(folder))
+                    .collect();
+                members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
+                members
+            }
+            None => self.ids.iter().filter_map(|id| gallery.tile(id)).filter(|tile| tile.trashed.is_none()).collect(),
+        };
+        if members.len() == self.ids.len() && members.iter().zip(&self.ids).all(|(tile, id)| &tile.id == id) {
+            return;
+        }
+        self.ids = members.iter().map(|tile| tile.id.clone()).collect();
+        self.aspects = members.iter().map(|tile| layout::aspect(tile)).collect();
+        self.originals = members.iter().copied().filter_map(original).collect();
     }
 
     pub fn folder(&self) -> Option<&str> {
@@ -712,6 +736,15 @@ impl Render for Board {
                 )
             })
     }
+}
+
+/// An image's original and its longest side, when it has one.
+fn original(tile: &Tile) -> Option<(String, (PathBuf, u32))> {
+    let longest = match (tile.width, tile.height) {
+        (Some(w), Some(h)) => w.max(h),
+        _ => u32::MAX,
+    };
+    Some((tile.id.clone(), (tile.file.clone()?, longest)))
 }
 
 /// Where each image goes, in the order of `ids`. Waterfall and grid lay every image out; a free board keeps the

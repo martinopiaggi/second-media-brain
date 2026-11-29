@@ -1,7 +1,7 @@
 use abacus_desktop::catalog::Tile;
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId, Entity, FocusHandle, KeyDownEvent,
-    MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
+    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId, Entity, ExternalPaths, FocusHandle,
+    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions, div, point, prelude::*, px,
     size,
 };
@@ -203,6 +203,11 @@ impl Overlay {
         &self.look
     }
 
+    #[cfg(test)]
+    pub(super) fn board_ids(&self, cx: &App) -> Vec<String> {
+        self.board.read(cx).ids().to_vec()
+    }
+
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep(cx);
         window.remove_window();
@@ -217,6 +222,19 @@ impl Overlay {
         };
         let _ = self.gallery.update(cx, |gallery, cx| gallery.dock_board(folder, ids, snapshot, cx));
         window.remove_window();
+    }
+
+    /// Files dropped on a folder's board go into the folder, and so onto the board.
+    pub(super) fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
+        let folder = self.board.read(cx).folder().map(str::to_string);
+        let paths = paths.paths().to_vec();
+        let _ = self.gallery.update(cx, |gallery, cx| match folder {
+            Some(folder) => gallery.import_into(paths, Some(folder), cx),
+            None => {
+                gallery.status = "Drop files on a folder's floating board to add them to it".into();
+                cx.notify();
+            }
+        });
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
@@ -406,6 +424,7 @@ impl Render for Overlay {
             .id("overlay")
             .track_focus(&self.focus)
             .on_key_down(cx.listener(Self::on_key))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| this.drop_files(paths, cx)))
             .size_full()
             .relative()
             .text_color(paint(TEXT))

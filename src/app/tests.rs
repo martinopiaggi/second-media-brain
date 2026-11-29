@@ -263,3 +263,35 @@ fn the_gallery_takes_clicks_back_from_a_floating_board(cx: &mut TestAppContext) 
     assert!(!with_overlay(floating[0], cx, |overlay, _, _| overlay.lets_clicks_through()));
     gallery.read_with(cx, |gallery, _| assert_eq!(gallery.status.as_ref(), "The floating board takes clicks again"));
 }
+
+#[gpui::test]
+fn a_folder_s_floating_board_shows_what_is_dropped_on_it(cx: &mut TestAppContext) {
+    let dir = pictures(&["One"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |gallery, cx| gallery.new_folder(None, cx));
+    cx.run_until_parked();
+    let folder = gallery.read_with(cx, |gallery, _| gallery.folders[0].id.clone());
+    gallery.update(cx, |gallery, cx| {
+        gallery.add_to_folder(vec!["picture0".into()], &folder, cx);
+        gallery.set_view(abacus_desktop::query::View::Folder(folder.clone()), cx);
+        gallery.float_board(cx);
+    });
+    cx.run_until_parked();
+    let floating = gallery.read_with(cx, |gallery, _| gallery.floating.clone());
+    assert_eq!(floating.len(), 1);
+    let members = |cx: &mut VisualTestContext| with_overlay(floating[0], cx, |overlay, _, cx| overlay.board_ids(cx));
+    assert_eq!(members(cx), ["picture0"]);
+
+    let dropped = dir.path().join("dropped.png");
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([9, 9, 9, 255])).save(&dropped).unwrap();
+    let paths = gpui::ExternalPaths(vec![dropped].into());
+    with_overlay(floating[0], cx, |overlay, _, cx| overlay.drop_files(&paths, cx));
+    cx.run_until_parked();
+    let after = members(cx);
+    assert_eq!(after.len(), 2, "the dropped picture joined the folder and its board: {after:?}");
+    gallery.read_with(cx, |gallery, _| {
+        let added = gallery.tile(&after[1]).expect("the dropped picture is in the library");
+        assert_eq!(added.folders, [folder.clone()]);
+    });
+}
