@@ -26,7 +26,8 @@ A library is either the new layout (`metadata/` and `files/`) or the old one (`l
 - **Select and edit:** click, Ctrl+click, Shift+click, a rubber band, Ctrl+A, arrow keys. Rating, name, tags, notes and folders for one item or many, in text fields with a cursor, selection and the clipboard. Trash, restore, delete forever, empty the trash.
 - **Drag tiles** onto a folder, a subfolder card or a tag to file them, onto Trash to trash them, out of the window to copy the files.
 - **Right-click** on items, folders and the grid for every command that applies there.
-- **Viewer:** the thumbnail at once, then the original decoded to fit the window; GIFs play; wheel zoom, drag to pan, double-click for actual pixels. Videos, AVIF and HEIC show the still Windows makes of them; Enter opens them in the default app.
+- **Viewer:** the thumbnail at once, then the original decoded to fit the window; GIFs play; wheel zoom, drag to pan, double-click for actual pixels. AVIF and HEIC show the still Windows makes of them; Enter opens an item in the default app.
+- **Videos** play in the viewer, looping, with their sound, as in the web app, decoded by Windows' Media Engine; the clips X makes of GIFs play muted. A click or K plays and pauses, M mutes, a click along the bar at the bottom jumps there.
 - **Boards:** a folder's board, saved in the web app's format, or a board of the selection. Waterfall or Grid lay the images out; Free keeps each where it is dragged, and the corner resizes it. Wheel to zoom, drag the background to pan, Fit to see it all. The arrangement, the hand-placed spots and the view are saved with the folder.
 - **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder. Ctrl+V pastes what was copied: files, a picture, or links, as the web app imports them: X posts (their photos, GIFs and videos, or the text of a post without media, with the author and date), pictures and videos by their address, and any other page as a link card with its title, description and picture. Addresses already in the library are skipped.
 - Press `?` in the app for every shortcut.
@@ -49,4 +50,4 @@ To measure:
 
 ## Not ported yet
 
-Importing Are.na exports, and links through an import provider such as cobalt (YouTube, TikTok, Instagram). Playing videos inside the app. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.
+Importing Are.na exports, and links through an import provider such as cobalt (YouTube, TikTok, Instagram). Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.
