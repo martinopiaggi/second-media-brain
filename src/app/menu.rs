@@ -696,16 +696,16 @@ pub fn kind_label(kind: &str) -> &'static str {
         "image" => "Images",
         "gif" => "GIFs",
         "video" => "Videos",
-        "bookmark" => "Links",
-        _ => "Files",
+        "bookmark" => "Posts & links",
+        _ => "Other files",
     }
 }
 
 /// What "descending" means for a sort, in words: an arrow alone doesn't say which end comes first.
 pub fn direction_label(key: SortKey, descending: bool) -> &'static str {
     match (key, descending) {
-        (SortKey::Created, true) => "Newest first",
-        (SortKey::Created, false) => "Oldest first",
+        (SortKey::Created | SortKey::Posted, true) => "Newest first",
+        (SortKey::Created | SortKey::Posted, false) => "Oldest first",
         (SortKey::Name, true) => "Z to A",
         (SortKey::Name, false) => "A to Z",
         (SortKey::Size | SortKey::Dimensions, true) => "Largest first",
@@ -719,6 +719,8 @@ pub fn direction_label(key: SortKey, descending: bool) -> &'static str {
 /// The sort in a few words, for the toolbar.
 pub fn sort_summary(key: SortKey, descending: bool) -> &'static str {
     match (key, descending) {
+        (SortKey::Posted, true) => "Newest posts",
+        (SortKey::Posted, false) => "Oldest posts",
         (SortKey::Size, true) => "Biggest files",
         (SortKey::Size, false) => "Smallest files",
         (SortKey::Dimensions, true) => "Most pixels",

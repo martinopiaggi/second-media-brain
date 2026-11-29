@@ -16,6 +16,9 @@ pub enum View {
 pub enum SortKey {
     #[serde(rename = "Date added")]
     Created,
+    /// When the source published it, for posts; otherwise when it was added, as the web app sorts them.
+    #[serde(rename = "Date posted")]
+    Posted,
     Name,
     #[serde(rename = "File size")]
     Size,
@@ -25,12 +28,20 @@ pub enum SortKey {
 }
 
 impl SortKey {
-    pub const ALL: [SortKey; 6] =
-        [SortKey::Created, SortKey::Name, SortKey::Size, SortKey::Dimensions, SortKey::Rating, SortKey::Random];
+    pub const ALL: [SortKey; 7] = [
+        SortKey::Created,
+        SortKey::Posted,
+        SortKey::Name,
+        SortKey::Size,
+        SortKey::Dimensions,
+        SortKey::Rating,
+        SortKey::Random,
+    ];
 
     pub fn label(self) -> &'static str {
         match self {
             SortKey::Created => "Date added",
+            SortKey::Posted => "Date posted",
             SortKey::Name => "Name",
             SortKey::Size => "File size",
             SortKey::Dimensions => "Dimensions",
@@ -317,6 +328,7 @@ fn sort(shown: &mut [usize], tiles: &[Tile], query: &Query) {
         let (left, right) = (&tiles[*a], &tiles[*b]);
         let order = match query.sort {
             SortKey::Created | SortKey::Random | SortKey::Name => left.created.cmp(&right.created),
+            SortKey::Posted => left.posted.unwrap_or(left.created).cmp(&right.posted.unwrap_or(right.created)),
             SortKey::Size => left.size.cmp(&right.size),
             SortKey::Dimensions => area(left).cmp(&area(right)),
             SortKey::Rating => left.rating.cmp(&right.rating),
@@ -417,6 +429,10 @@ mod tests {
             matching(&twins, &HashSet::new(), &Query { sort: SortKey::Name, descending: false, ..Query::default() });
         assert_eq!(ids(&twins, &shown), ["y", "x"], "names equal but for case: the newer first");
         assert_eq!(run(Query { sort: SortKey::Rating, ..Query::default() }), ["b", "a", "c"]);
+        let mut posts = tiles.clone();
+        posts[2].posted = Some(0);
+        let shown = matching(&posts, &HashSet::new(), &Query { sort: SortKey::Posted, ..Query::default() });
+        assert_eq!(ids(&posts, &shown), ["a", "b", "c"], "posted long ago, so last however recently added");
         let random = run(Query { sort: SortKey::Random, ..Query::default() });
         assert_eq!(random, run(Query { sort: SortKey::Random, ..Query::default() }));
     }
