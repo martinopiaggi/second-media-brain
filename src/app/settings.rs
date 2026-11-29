@@ -182,7 +182,7 @@ impl Render for Settings {
                     .text_color(paint(DIM))
                     .child("Kept in the library, so the web app and every device that opens it wear it too."),
             )
-            .child(row("MODE", segmented("scheme", schemes)))
+            .child(row("MODE", div().flex().child(segmented("scheme", schemes))))
             .child(row("THEME", self.themes(appearance, dark, cx)))
             .child(checkbox(
                 "oled",
@@ -190,7 +190,7 @@ impl Render for Settings {
                 oled,
                 cx.listener(move |this, _, window, cx| this.change(Change::Oled(!oled), window, cx)),
             ))
-            .child(row("CORNERS", segmented("corners", corners)))
+            .child(row("CORNERS", div().flex().child(segmented("corners", corners))))
             .child(row("ACCENT", self.accents(appearance, cx)))
             .child(div().flex().flex_row().justify_end().child(button(
                 "settings-done",
