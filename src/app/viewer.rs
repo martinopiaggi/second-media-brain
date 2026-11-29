@@ -442,14 +442,21 @@ impl Render for Viewer {
                             .flex_shrink_0()
                             .child(div().text_color(paint(DIM)).child(counter))
                             .child(div().text_color(paint(DIM)).child(hint))
-                            .child(button(
-                                "viewer-close",
-                                "Close  (Esc)",
-                                false,
-                                cx.listener(|viewer, _, _, cx| {
-                                    let _ = viewer.gallery.update(cx, |gallery, cx| gallery.close_viewer(cx));
-                                }),
-                            )),
+                            .child(
+                                button(
+                                    "viewer-close",
+                                    "Close  (Esc)",
+                                    false,
+                                    cx.listener(|viewer, _, _, cx| {
+                                        // Closing updates this viewer, which can't happen inside its own listener.
+                                        let gallery = viewer.gallery.clone();
+                                        cx.defer(move |cx| {
+                                            let _ = gallery.update(cx, |gallery, cx| gallery.close_viewer(cx));
+                                        });
+                                    }),
+                                )
+                                .debug_selector(|| "viewer-close".into()),
+                            ),
                     ),
             )
             .child(
@@ -518,6 +525,21 @@ mod tests {
             let viewer = gallery.viewer.as_ref().expect("the viewer is open").read(cx);
             assert_eq!(viewer.id(), "item0", "newest first, so the next is the older one");
         });
+    }
+
+    #[gpui::test]
+    #[cfg_attr(not(debug_assertions), ignore = "GPUI records where elements are only in builds with debug assertions")]
+    fn the_close_button_closes_the_viewer(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = pictures(&[("Tomato", [229, 57, 53])]);
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item0", window, cx));
+        cx.run_until_parked();
+        let close = cx.debug_bounds("viewer-close").expect("the viewer shows its close button");
+        cx.simulate_click(close.center(), gpui::Modifiers::none());
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| assert!(gallery.viewer.is_none()));
     }
 }
 
