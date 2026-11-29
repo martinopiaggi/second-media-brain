@@ -13,12 +13,16 @@ futures = "0.3.34"
 gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
 image = { version = "0.25.1", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
+percent-encoding = "2.3"
 rayon = "1.12"
+regex = "1.13"
 rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.154"
 smallvec = "1.15"
 unicode-segmentation = "1.13"
+ureq = "3.5"
+url = "2.5"
 zune-jpeg = "0.5.15"
 
 [target.'cfg(windows)'.dependencies]

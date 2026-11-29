@@ -75,6 +75,8 @@ impl Thumbs {
             }
         });
         let loader = match loader {
+            // Tests run on GPUI's deterministic scheduler, which answers from threads of their own would upset.
+            Ok(_) if cfg!(test) => None,
             Ok(loader) => Some(loader),
             Err(err) => {
                 cx.emit(ThumbsEvent::Failed(format!("Thumbnails can't be made: {err}")));

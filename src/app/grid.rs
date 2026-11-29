@@ -857,7 +857,7 @@ fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
             View::Folder(_) => {
                 ("This folder is empty", "Drag items onto it, or drop files here to import them into it.")
             }
-            _ => ("Nothing here yet", "Drop images and videos on the window, or press Ctrl+O to import."),
+            _ => ("Nothing here yet", "Drop files on the window, paste links with Ctrl+V, or press Ctrl+O to import."),
         }
     };
     div()

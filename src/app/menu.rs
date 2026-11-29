@@ -150,6 +150,7 @@ impl Gallery {
                     }
                 }),
                 action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
+                action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                 Entry::Separator,
                 action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
             ],
@@ -320,6 +321,7 @@ impl Gallery {
         }
         if self.query.view != View::Trash {
             entries.push(action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)));
+            entries.push(action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)));
             let label = if folder.is_some() { "New subfolder" } else { "New folder" };
             entries.push(action(label, "", move |this, _, cx| this.new_folder(folder.clone(), cx)));
         }
@@ -664,7 +666,7 @@ impl Gallery {
     }
 }
 
-const SHORTCUTS: [(&str, &str); 20] = [
+const SHORTCUTS: [(&str, &str); 21] = [
     ("Space, double-click", "Preview the item; Space again closes it"),
     ("Enter", "Open with the default app"),
     ("Arrow keys", "Move between items; in the preview, the next one"),
@@ -677,6 +679,7 @@ const SHORTCUTS: [(&str, &str); 20] = [
     ("Ctrl+C", "Copy the file paths"),
     ("/ or Ctrl+F", "Search; #tag finds tags"),
     ("Ctrl+O", "Import files"),
+    ("Ctrl+V", "Import what was copied: files, a picture, links to X posts, pictures, videos or pages"),
     ("[ and ]", "Smaller and bigger tiles"),
     ("B", "A board of the selection, or of the folder"),
     ("Right-click", "Everything that can be done to what is under the pointer"),

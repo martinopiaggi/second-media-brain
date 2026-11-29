@@ -1,6 +1,7 @@
 mod board;
 mod colors;
 mod grid;
+mod imports;
 mod input;
 mod inspector;
 mod menu;
@@ -1066,6 +1067,7 @@ impl Gallery {
                 "a" if self.viewer.is_none() => self.select_all(cx),
                 "c" => self.copy_paths(cx),
                 "o" => self.import_dialog(cx),
+                "v" => self.paste(cx),
                 _ => {}
             }
             return;

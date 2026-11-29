@@ -15,7 +15,7 @@ powershell -File packaging/build-installer.ps1
 
 It writes `target\installer\Abacus-<version>-x64.msi`, a per-user installer that needs no administrator rights: the app goes in `%LOCALAPPDATA%\Programs\Abacus`, with an entry in the Start menu and one in Settings, Apps, which uninstalls it. A newer build installs over an older one. Uninstalling leaves the preferences and thumbnails in `%LOCALAPPDATA%\Abacus`. Building it needs the .NET SDK (WiX 5 comes as a tool of this repository, restored into the NuGet cache) and the abacus checkout beside this one. The MSI is for x64, which Windows on ARM runs through emulation; it isn't signed, so SmartScreen may warn the first time. The icon is drawn by `assets/icons/generate-icon.ps1`.
 
-A library is either the new layout (`metadata/` and `files/`) or the old one (`library.db` and `thumbs/`). Without an argument the app opens `ABACUS_LIBRARY`, else the library it opened last, else the one `../abacus/data/data-location.json` points to. Edits are written straight to the library, in the same shape the web app writes them.
+A library is either the new layout (`metadata/` and `files/`) or the old one (`library.db` and `thumbs/`). Without an argument the app opens `ABACUS_LIBRARY`, else the library it opened last, else, when it runs from this checkout, the one `../abacus/data/data-location.json` points to. With none of these, or when the library is missing, it asks for one: open a library, or make a new one in an empty folder. Edits are written straight to the library, in the same shape the web app writes them.
 
 ## What it does
 
@@ -28,7 +28,7 @@ A library is either the new layout (`metadata/` and `files/`) or the old one (`l
 - **Right-click** on items, folders and the grid for every command that applies there.
 - **Viewer:** the thumbnail at once, then the original decoded to fit the window; GIFs play; wheel zoom, drag to pan, double-click for actual pixels. Videos, AVIF and HEIC show the still Windows makes of them; Enter opens them in the default app.
 - **Boards:** a folder's board, saved in the web app's format, or a board of the selection. Waterfall or Grid lay the images out; Free keeps each where it is dragged, and the corner resizes it. Wheel to zoom, drag the background to pan, Fit to see it all. The arrangement, the hand-placed spots and the view are saved with the folder.
-- **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder.
+- **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder. Ctrl+V pastes what was copied: files, a picture, or links, as the web app imports them: X posts (their photos, GIFs and videos, or the text of a post without media, with the author and date), pictures and videos by their address, and any other page as a link card with its title, description and picture. Addresses already in the library are skipped.
 - Press `?` in the app for every shortcut.
 
 ## How it stays fast
@@ -37,15 +37,16 @@ The library opens without asking the disk about each file: on Windows that alone
 
 Only what is on screen is built each frame, found with a binary search over the layout, which is computed again only when it changes. The window is split into views that GPUI caches: scrolling redraws the grid and nothing else.
 
-Thumbnails are JPEGs with as many pixels as a 224, 320 or 448 pixel square, whichever is the smallest that fills the tiles, kept in `%LOCALAPPDATA%\Abacus\thumbs\a224`, `a320` and `a448`, made once from the library's thumbnails, or from the file when there is none. The previews of a library are one file beside them, `previews-<hash>.bin`, read at startup. Deleting any of these only costs the time to make them again. Preferences live in `%LOCALAPPDATA%\Abacus\desktop.json`.
+Thumbnails are JPEGs with as many pixels as a 224, 320 or 448 pixel square, whichever is the smallest that fills the tiles, kept in `%LOCALAPPDATA%\Abacus\thumbs\a224`, `a320` and `a448`, made once from the library's thumbnails, or from the file when there is none. The previews of a library are one file beside them, `previews-<hash>.bin`, read at startup. Deleting any of these only costs the time to make them again. Preferences live in `%LOCALAPPDATA%\Abacus\desktop.json`, and a crash is written to `crash.log` beside them.
 
 To measure:
 
 - `cargo run --release --example bench` times opening the library and making every thumbnail. Run it twice: the first run may be filling the cache, the second reads it.
 - `ABACUS_BENCH=scroll` makes the app scroll itself, a long glide and then jumps like a dragged scrollbar, and print how long frames took and how many tiles were drawn sharp, as a preview, or blank.
 - `cargo run --release --example probe` decodes every video, AVIF and SVG in the default library and reports what fails.
+- `cargo run --release --example links -- <library> <links>` imports links as Ctrl+V does and prints what each became; try it on a new library.
 - `cargo run --release --example colors` times reading every picture's colours and, for an old library whose server indexed them, compares the matches with the web app's. On the library this was built with they agree on 84 to 96% of the pictures for each swatch.
 
 ## Not ported yet
 
-Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.
+Importing Are.na exports, and links through an import provider such as cobalt (YouTube, TikTok, Instagram). Playing videos inside the app. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.

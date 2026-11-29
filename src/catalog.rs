@@ -33,6 +33,8 @@ pub struct Tile {
     /// Lowercased text, author and address: what search reads besides name, notes and tags.
     pub about: String,
     pub url: Option<String>,
+    /// Where the media was downloaded from: importing the same address again skips it.
+    pub media_url: Option<String>,
     pub folders: Vec<String>,
     pub posted: Option<i64>,
     pub created: i64,
@@ -67,6 +69,7 @@ impl Tile {
             text: item.text.or(item.description).unwrap_or_default(),
             about,
             url: item.url,
+            media_url: item.media_url,
             folders: item.folders,
             posted: item.posted.map(|stamp| stamp.0),
             created: item.created.0,
@@ -188,7 +191,7 @@ fn load_legacy(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> {
                 (SELECT group_concat(tag, X'1F') FROM item_tags WHERE item_id = items.id),
                 (SELECT group_concat(folder_id, X'1F') FROM item_folders WHERE item_id = items.id),
                 ext, source, size, created_at, deleted_at,
-                text, description, author, author_handle, url, duration, posted_at
+                text, description, author, author_handle, url, duration, posted_at, media_url
          FROM items
          ORDER BY created_at DESC, id ASC",
     )?;
@@ -220,6 +223,7 @@ fn load_legacy(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> {
                 text: text.or(description).unwrap_or_default(),
                 about,
                 url,
+                media_url: row.get(23)?,
                 folders: split_list(row.get(10)?),
                 posted: row.get(22)?,
                 created: row.get::<_, Option<i64>>(14)?.unwrap_or(0),
@@ -348,16 +352,16 @@ pub(crate) mod tests {
                 id TEXT PRIMARY KEY, name TEXT, type TEXT, width INTEGER, height INTEGER,
                 thumb TEXT, file TEXT, rating INTEGER, notes TEXT, created_at INTEGER, deleted_at INTEGER,
                 ext TEXT, source TEXT, size INTEGER, text TEXT, description TEXT, author TEXT,
-                author_handle TEXT, url TEXT, duration REAL, posted_at INTEGER
+                author_handle TEXT, url TEXT, duration REAL, posted_at INTEGER, media_url TEXT
             );
             CREATE TABLE item_tags (item_id TEXT, tag TEXT);
             CREATE TABLE item_folders (item_id TEXT, folder_id TEXT);
             CREATE TABLE folders (id TEXT PRIMARY KEY, name TEXT, parent_id TEXT, color TEXT, sort REAL);
             INSERT INTO folders VALUES ('f', 'Ideas', NULL, '#ff6b6b', 1);
             INSERT INTO items VALUES ('a', 'Alpha', 'image', 10, 20, 'a.webp', 'a/a.jpg', 3, 'hello', 1, NULL,
-                'JPG', 'upload', 5, 'A Post', NULL, NULL, '@who', NULL, NULL, NULL);
+                'JPG', 'upload', 5, 'A Post', NULL, NULL, '@who', NULL, NULL, NULL, NULL);
             INSERT INTO items VALUES ('b', 'Beta', 'video', 10, 20, NULL, NULL, 0, NULL, 2, 9,
-                NULL, 'web', 0, NULL, NULL, NULL, NULL, NULL, 12.5, NULL);
+                NULL, 'web', 0, NULL, NULL, NULL, NULL, NULL, 12.5, NULL, 'https://example.com/b.mp4');
             INSERT INTO item_tags VALUES ('a', 'red');",
         )
         .unwrap();
@@ -370,6 +374,7 @@ pub(crate) mod tests {
         assert_eq!(ids, ["b", "a"]);
         assert_eq!(catalog.tiles[0].trashed, Some(9));
         assert_eq!(catalog.tiles[0].duration, Some(12.5));
+        assert_eq!(catalog.tiles[0].media_url.as_deref(), Some("https://example.com/b.mp4"));
         let alpha = &catalog.tiles[1];
         assert!(alpha.thumb.is_some());
         assert_eq!(alpha.tags, ["red"]);

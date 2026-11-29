@@ -30,6 +30,44 @@ pub enum Field {
     Trashed,
 }
 
+/// A new item, as an import found it. What isn't known stays empty: the kind follows from the media.
+#[derive(Debug, Default)]
+pub struct NewItem {
+    pub name: String,
+    pub kind: Option<&'static str>,
+    pub media: Option<Media>,
+    /// The media's extension, without the dot.
+    pub ext: String,
+    pub mime: Option<String>,
+    /// `upload`, `web`, `x`, …
+    pub source: &'static str,
+    /// The page it came from.
+    pub url: Option<String>,
+    /// Where the media was downloaded from: imports skip addresses already in the library.
+    pub media_url: Option<String>,
+    pub author: Option<String>,
+    pub author_handle: Option<String>,
+    pub author_avatar: Option<String>,
+    pub text: Option<String>,
+    pub description: Option<String>,
+    pub posted: Option<i64>,
+    pub width: Option<u32>,
+    pub height: Option<u32>,
+    pub duration: Option<f64>,
+    /// A video's poster: what the old format's thumbnail is made from.
+    pub poster: Option<Vec<u8>>,
+}
+
+#[derive(Debug)]
+pub enum Media {
+    /// Downloaded into memory: pictures.
+    Bytes(Vec<u8>),
+    /// A file of someone's, copied in and left where it is.
+    Copy(PathBuf),
+    /// A download beside the library's media, moved into place: videos.
+    Move(PathBuf),
+}
+
 /// Writes to a library, in the shape the web app writes it, in whichever of the two formats it is.
 pub struct Store {
     root: PathBuf,
@@ -280,47 +318,67 @@ impl Store {
         }
     }
 
-    /// Copies a file into the library as a new item: the media first, the record last, so an item never exists
-    /// without its media. The old format also gets a thumbnail, which its web app needs and nothing makes for it.
+    /// Copies a file into the library as a new item, named after the file as the web app names uploads.
     pub fn import(&self, source: &Path, folder: Option<&str>) -> anyhow::Result<Tile> {
         if !source.is_file() {
             bail!("{} is not a file", source.display());
         }
-        let id = new_id();
-        let name = clean_name(source.file_name().and_then(|name| name.to_str()).unwrap_or("file"), 120);
+        let name = source.file_stem().and_then(|name| name.to_str()).unwrap_or("file").to_string();
         let ext = source.extension().and_then(|ext| ext.to_str()).unwrap_or_default().to_ascii_lowercase();
-        let kind = kind_of(&ext);
-        let dest = self.root.join("files").join(&id).join(&name);
-        fs::create_dir_all(dest.parent().context("a file without a folder")?)?;
-        fs::copy(source, &dest).with_context(|| format!("copying {}", source.display()))?;
-        let size = fs::metadata(&dest)?.len();
-        let (width, height) = match image::image_dimensions(&dest) {
-            Ok((width, height)) => (Some(width), Some(height)),
-            Err(_) => (None, None),
+        let media = Some(Media::Copy(source.to_path_buf()));
+        self.add(NewItem { name, ext, source: "upload", media, ..NewItem::default() }, folder)
+    }
+
+    /// Adds an item: the media first, the record last, so an item never exists without its media. The old format also
+    /// gets a thumbnail, which its web app needs and nothing else makes for it.
+    pub fn add(&self, new: NewItem, folder: Option<&str>) -> anyhow::Result<Tile> {
+        let id = new_id();
+        let name = clean_name(&new.name, 120);
+        let ext = new.ext.trim_start_matches('.').to_ascii_lowercase();
+        let file_name = match ext.as_str() {
+            "" => clean_name(&name, 80),
+            ext => format!("{}.{ext}", clean_name(&name, 80)),
+        };
+        let dest = match &new.media {
+            Some(media) => Some(self.place_media(&id, &file_name, media)?),
+            None => None,
+        };
+        let size = match &dest {
+            Some(dest) => fs::metadata(dest)?.len(),
+            None => 0,
+        };
+        let measured = dest.as_deref().and_then(|dest| image::image_dimensions(dest).ok());
+        let video = new.mime.as_deref().is_some_and(|mime| mime.starts_with("video/"));
+        let kind = match (new.kind, &dest) {
+            (Some(kind), _) => kind,
+            (None, None) => "bookmark",
+            (None, Some(_)) if video => "video",
+            (None, Some(_)) if measured.is_some() && kind_of(&ext) == "file" => "image",
+            (None, Some(_)) => kind_of(&ext),
         };
         let now = Millis::now();
         let item = Item {
-            name: name.clone(),
+            name,
             kind: kind.to_string(),
-            file: Some(name.clone()),
-            mime: None,
-            width,
-            height,
-            duration: None,
+            file: dest.as_ref().map(|_| file_name.clone()),
+            mime: new.mime,
+            width: new.width.or(measured.map(|(width, _)| width)),
+            height: new.height.or(measured.map(|(_, height)| height)),
+            duration: new.duration,
             size,
-            source: "upload".into(),
-            url: None,
-            media_url: None,
-            author: None,
-            author_handle: None,
-            author_avatar: None,
-            text: None,
-            description: None,
+            source: new.source.to_string(),
+            url: new.url,
+            media_url: new.media_url,
+            author: new.author,
+            author_handle: new.author_handle,
+            author_avatar: new.author_avatar,
+            text: new.text,
+            description: new.description,
             notes: None,
             rating: 0,
             tags: Vec::new(),
             folders: folder.map(|folder| vec![folder.to_string()]).unwrap_or_default(),
-            posted: None,
+            posted: new.posted.map(Millis),
             created: now,
             updated: now,
             trashed: None,
@@ -332,31 +390,78 @@ impl Store {
                 None
             }
             Format::Legacy => {
-                let thumb = matches!(kind, "image" | "gif").then(|| self.legacy_thumbnail(&id, &dest)).flatten();
-                let thumb_name =
-                    thumb.as_ref().and_then(|path| path.file_name()).map(|name| name.to_string_lossy().into_owned());
-                let conn = self.connect()?;
-                let tx = conn.unchecked_transaction()?;
-                tx.execute(
-                    "INSERT INTO items (id, name, type, ext, file, thumb, width, height, size, source, rating, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 'upload', 0, ?10, ?10)",
-                    params![id, name, kind, ext, format!("{id}/{name}"), thumb_name, width, height, size as i64, now.0],
-                )?;
-                for folder in &item.folders {
-                    tx.execute(
-                        "INSERT INTO item_folders (item_id, folder_id, added_at) VALUES (?1, ?2, ?3)",
-                        params![id, folder, now.0],
-                    )?;
-                }
-                tx.commit()?;
+                let thumb = self.legacy_thumbnail(&id, new.poster.as_deref(), dest.as_deref());
+                self.insert_legacy(&id, &item, &ext, thumb.as_deref())?;
                 thumb
             }
         };
-        Ok(Tile::from_item(id, item, Some(dest), thumb))
+        Ok(Tile::from_item(id, item, dest, thumb))
     }
 
-    fn legacy_thumbnail(&self, id: &str, file: &Path) -> Option<PathBuf> {
-        let mut picture = decode::decode_file(file, Fit::Edge(720)).ok()?;
+    fn place_media(&self, id: &str, file_name: &str, media: &Media) -> anyhow::Result<PathBuf> {
+        let dest = self.root.join("files").join(id).join(file_name);
+        fs::create_dir_all(dest.parent().context("a file without a folder")?)?;
+        let placed = match media {
+            Media::Bytes(bytes) => fs::write(&dest, bytes),
+            Media::Copy(source) => fs::copy(source, &dest).map(drop),
+            Media::Move(source) => fs::rename(source, &dest),
+        };
+        placed.with_context(|| format!("writing {}", dest.display()))?;
+        Ok(dest)
+    }
+
+    fn insert_legacy(&self, id: &str, item: &Item, ext: &str, thumb: Option<&Path>) -> anyhow::Result<()> {
+        let thumb_name = thumb.and_then(Path::file_name).map(|name| name.to_string_lossy().into_owned());
+        let file = item.file.as_ref().map(|file| format!("{id}/{file}"));
+        let (created, posted) = (item.created.0, item.posted.map(|posted| posted.0));
+        let conn = self.connect()?;
+        let tx = conn.unchecked_transaction()?;
+        tx.execute(
+            "INSERT INTO items (id, name, type, ext, mime, file, thumb, width, height, duration, size, url, media_url,
+                source, author, author_handle, author_avatar, text, description, rating, posted_at, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0, ?20, ?21, ?21)",
+            params![
+                id,
+                item.name,
+                item.kind,
+                (!ext.is_empty()).then_some(ext),
+                item.mime,
+                file,
+                thumb_name,
+                item.width,
+                item.height,
+                item.duration,
+                item.size as i64,
+                item.url,
+                item.media_url,
+                item.source,
+                item.author,
+                item.author_handle,
+                item.author_avatar,
+                item.text,
+                item.description,
+                posted,
+                created
+            ],
+        )?;
+        for folder in &item.folders {
+            tx.execute(
+                "INSERT INTO item_folders (item_id, folder_id, added_at) VALUES (?1, ?2, ?3)",
+                params![id, folder, created],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// The thumbnail the old format's web app shows: from a video's poster when there is one, else from the media,
+    /// pictures as they are and videos as Windows sees them. None when neither can be read.
+    fn legacy_thumbnail(&self, id: &str, poster: Option<&[u8]>, media: Option<&Path>) -> Option<PathBuf> {
+        let mut picture = match (poster, media) {
+            (Some(poster), _) => decode::decode_bytes(poster, Fit::Edge(720)).ok()?,
+            (None, Some(media)) => decode::decode_file(media, Fit::Edge(720)).ok()?,
+            (None, None) => return None,
+        };
         decode::flatten(&mut picture, BACKDROP);
         let path = self.root.join("thumbs").join(format!("{id}.jpg"));
         decode::write_jpeg(&path, &picture, 80).ok()?;
@@ -460,7 +565,7 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
 }
 
 /// The web app's id: the time in base 36, then 12 random hex digits.
-fn new_id() -> String {
+pub fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut time = Millis::now().0.max(0) as u64;
     let mut digits = Vec::new();
@@ -495,8 +600,8 @@ mod tests {
                 id TEXT PRIMARY KEY, name TEXT, type TEXT, ext TEXT, mime TEXT, file TEXT, thumb TEXT,
                 width INTEGER, height INTEGER, size INTEGER NOT NULL DEFAULT 0, source TEXT NOT NULL DEFAULT 'upload',
                 rating INTEGER NOT NULL DEFAULT 0, notes TEXT, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL,
-                deleted_at INTEGER, text TEXT, description TEXT, author TEXT, author_handle TEXT, url TEXT,
-                duration REAL, posted_at INTEGER
+                deleted_at INTEGER, text TEXT, description TEXT, author TEXT, author_handle TEXT, author_avatar TEXT,
+                url TEXT, media_url TEXT, duration REAL, posted_at INTEGER
             );
             CREATE TABLE item_tags (item_id TEXT, tag TEXT);
             CREATE TABLE item_folders (item_id TEXT, folder_id TEXT, added_at INTEGER);

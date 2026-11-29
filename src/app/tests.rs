@@ -2,7 +2,7 @@
 
 use abacus_core::{Item, Library, Millis};
 use abacus_desktop::catalog;
-use gpui::{TestAppContext, VisualTestContext};
+use gpui::{ClipboardEntry, ClipboardItem, TestAppContext, VisualTestContext};
 
 use super::{Gallery, Root};
 
@@ -78,4 +78,44 @@ fn a_library_opens_in_the_gallery(cx: &mut TestAppContext) {
     gallery.read_with(cx, |gallery, _| assert_eq!(gallery.selection.len(), 3));
     cx.simulate_keystrokes("escape");
     gallery.read_with(cx, |gallery, _| assert!(gallery.selection.is_empty()));
+}
+
+fn png() -> Vec<u8> {
+    let mut bytes = Vec::new();
+    image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]))
+        .write_with_encoder(image::codecs::png::PngEncoder::new(&mut bytes))
+        .unwrap();
+    bytes
+}
+
+fn names(gallery: &gpui::Entity<Gallery>, cx: &mut VisualTestContext) -> Vec<String> {
+    gallery.read_with(cx, |gallery, _| gallery.tiles.iter().map(|tile| tile.name.clone()).collect())
+}
+
+#[gpui::test]
+fn pasting_imports_files_and_pictures_and_says_when_there_is_nothing(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+
+    cx.write_to_clipboard(ClipboardItem::new_string("just words".into()));
+    cx.simulate_keystrokes("ctrl-v");
+    gallery.read_with(cx, |gallery, _| assert_eq!(gallery.status.as_ref(), "No links in what was pasted"));
+
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png());
+    cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    assert!(names(&gallery, cx).contains(&"Pasted image".to_string()));
+
+    let copied = dir.path().join("copied photo.png");
+    std::fs::write(&copied, png()).unwrap();
+    let paths = gpui::ExternalPaths(vec![copied].into());
+    cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(paths)] });
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    let tiles = gallery.read_with(cx, |gallery, _| gallery.tiles.clone());
+    let imported = tiles.iter().find(|tile| tile.name == "copied photo").expect("the file was imported");
+    assert_eq!((imported.kind.as_str(), imported.width, imported.height), ("image", Some(6), Some(4)));
+    assert_eq!(catalog::load(dir.path(), None).unwrap().tiles.len(), 3, "both are in the library on disk");
 }
