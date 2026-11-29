@@ -873,6 +873,12 @@ impl Gallery {
         cx.notify();
     }
 
+    fn with_viewer(&mut self, cx: &mut Context<Self>, run: fn(&mut Viewer, &mut Context<Viewer>)) {
+        if let Some(viewer) = &self.viewer {
+            viewer.update(cx, run);
+        }
+    }
+
     pub(super) fn close_viewer(&mut self, cx: &mut Context<Self>) {
         if let Some(viewer) = self.viewer.take() {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
@@ -1083,6 +1089,8 @@ impl Gallery {
                 "enter" => self.open_current(cx),
                 "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
                 "delete" => self.trash_selection(cx),
+                "k" => self.with_viewer(cx, Viewer::toggle_play),
+                "m" => self.with_viewer(cx, Viewer::toggle_mute),
                 _ => {}
             }
             return;

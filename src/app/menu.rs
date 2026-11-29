@@ -666,8 +666,9 @@ impl Gallery {
     }
 }
 
-const SHORTCUTS: [(&str, &str); 21] = [
+const SHORTCUTS: [(&str, &str); 22] = [
     ("Space, double-click", "Preview the item; Space again closes it"),
+    ("K or a click, M", "In the preview of a video: play and pause, mute"),
     ("Enter", "Open with the default app"),
     ("Arrow keys", "Move between items; in the preview, the next one"),
     ("Page Up, Page Down, Home, End", "Scroll the grid"),
