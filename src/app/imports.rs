@@ -86,7 +86,8 @@ impl Gallery {
         let known = self.known_media();
         let mut progress = Progress { total: targets.len(), ..Progress::default() };
         let (sender, mut receiver) = mpsc::unbounded::<Done>();
-        let started = links::start(targets, self.store.root().to_path_buf(), folder, known, move |done| {
+        let import = links::Import { root: self.store.root().to_path_buf(), folder, known, ..links::Import::default() };
+        let started = links::start(targets, import, move |done| {
             // Only fails once the window is gone, when nobody is waiting for the result any more.
             let _ = sender.unbounded_send(done);
         });
@@ -103,7 +104,7 @@ impl Gallery {
                     progress.finished += 1;
                     progress.added += done.added.len();
                     progress.skipped += done.skipped;
-                    progress.failures.extend(done.error);
+                    progress.failures.extend(done.error.map(|err| format!("{}: {err}", done.label)));
                     if !done.added.is_empty() {
                         this.tiles.extend(done.added);
                         this.refresh();
@@ -203,7 +204,7 @@ impl Gallery {
     }
 
     /// The media addresses of what is in the library, outside the trash: importing one again skips it.
-    fn known_media(&self) -> HashSet<String> {
+    pub(super) fn known_media(&self) -> HashSet<String> {
         self.tiles.iter().filter(|tile| tile.trashed.is_none()).filter_map(|tile| tile.media_url.clone()).collect()
     }
 

@@ -58,6 +58,8 @@ pub struct NewItem {
     pub duration: Option<f64>,
     /// A video's poster: what the old format's thumbnail is made from.
     pub poster: Option<Vec<u8>>,
+    pub tags: Vec<String>,
+    pub notes: Option<String>,
 }
 
 #[derive(Debug)]
@@ -425,9 +427,9 @@ impl Store {
             author_avatar: new.author_avatar,
             text: new.text,
             description: new.description,
-            notes: None,
+            notes: new.notes.filter(|notes| !notes.trim().is_empty()),
             rating: 0,
-            tags: Vec::new(),
+            tags: normalize_tags(&new.tags),
             folders: folder.map(|folder| vec![folder.to_string()]).unwrap_or_default(),
             posted: new.posted.map(Millis),
             created: now,
@@ -469,8 +471,10 @@ impl Store {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "INSERT INTO items (id, name, type, ext, mime, file, thumb, width, height, duration, size, url, media_url,
-                source, author, author_handle, author_avatar, text, description, rating, posted_at, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, 0, ?20, ?21, ?21)",
+                source, author, author_handle, author_avatar, text, description, notes, rating, posted_at, created_at,
+                updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, 0, ?21, ?22,
+                ?22)",
             params![
                 id,
                 item.name,
@@ -491,6 +495,7 @@ impl Store {
                 item.author_avatar,
                 item.text,
                 item.description,
+                item.notes,
                 posted,
                 created
             ],
@@ -500,6 +505,9 @@ impl Store {
                 "INSERT INTO item_folders (item_id, folder_id, added_at) VALUES (?1, ?2, ?3)",
                 params![id, folder, created],
             )?;
+        }
+        for tag in &item.tags {
+            tx.execute("INSERT INTO item_tags (item_id, tag) VALUES (?1, ?2)", params![id, tag])?;
         }
         tx.commit()?;
         Ok(())
@@ -698,6 +706,18 @@ mod tests {
         let reloaded = catalog::load(root, None).unwrap();
         assert!(reloaded.tiles.iter().all(|tile| tile.rating == 4 && tile.tags == ["Red", "blue"]));
         assert_eq!(reloaded.tiles.iter().filter(|tile| tile.folders == [folder.id.clone()]).count(), 1);
+
+        let tagged = NewItem {
+            name: "Saved".into(),
+            tags: vec!["web".into(), "Web".into()],
+            notes: Some("for later".into()),
+            ..NewItem::default()
+        };
+        let tagged = store.add(tagged, None).unwrap();
+        let reloaded = catalog::load(root, None).unwrap();
+        let tagged = reloaded.tiles.iter().find(|tile| tile.id == tagged.id).unwrap();
+        assert_eq!((tagged.kind.as_str(), tagged.notes.as_str()), ("bookmark", "for later"));
+        assert_eq!(tagged.tags, ["web"]);
 
         let imported = store.import(&png(root), Some(&folder.id)).unwrap();
         assert!(imported.file.as_ref().unwrap().is_file());

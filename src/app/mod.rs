@@ -1,5 +1,6 @@
 mod board;
 mod colors;
+mod extension;
 mod grid;
 mod imports;
 mod input;
@@ -29,7 +30,7 @@ use abacus_desktop::{
     store::{self, Field, Store},
 };
 use gpui::{
-    AnyWindowHandle, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    AnyView, AnyWindowHandle, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
     KeyDownEvent, Modifiers, MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div,
     prelude::*, px,
 };
@@ -50,6 +51,7 @@ use thumbs::{Thumbs, ThumbsEvent};
 use toolbar::Toolbar;
 use viewer::Viewer;
 
+pub use extension::connect as connect_extension;
 pub use input::bindings as input_bindings;
 pub use prefs::{data_dir, remembered_library};
 pub use root::Root;
@@ -103,7 +105,8 @@ pub struct Gallery {
     menu: Option<Menu>,
     picker: Option<Picker>,
     confirm: Option<Confirm>,
-    settings: Option<Entity<Settings>>,
+    /// Settings, or another dialog over the window.
+    dialog: Option<AnyView>,
     help: bool,
     /// The status line's message, and when it was last seen to change: it fades after a while.
     status_seen: SharedString,
@@ -183,7 +186,7 @@ impl Gallery {
             menu: None,
             picker: None,
             confirm: None,
-            settings: None,
+            dialog: None,
             help: false,
             status_seen: SharedString::default(),
             status_timer: None,
@@ -241,7 +244,7 @@ impl Gallery {
         self.menu = None;
         let gallery = cx.entity();
         let accent = self.appearance.accent;
-        self.settings = Some(cx.new(|cx| Settings::new(&gallery, accent, window, cx)));
+        self.dialog = Some(cx.new(|cx| Settings::new(&gallery, accent, window, cx)).into());
         cx.notify();
     }
 
@@ -1179,9 +1182,9 @@ impl Gallery {
             || self.picker.is_some()
             || self.help
             || self.confirm.is_some()
-            || self.settings.is_some();
+            || self.dialog.is_some();
         self.menu = None;
-        self.settings = None;
+        self.dialog = None;
         self.picker = None;
         self.help = false;
         self.confirm = None;
@@ -1210,7 +1213,7 @@ impl Gallery {
             }
             return;
         }
-        if self.menu.is_some() || self.picker.is_some() || self.help || self.settings.is_some() {
+        if self.menu.is_some() || self.picker.is_some() || self.help || self.dialog.is_some() {
             if key == "escape" || key == "?" || (key == "/" && keystroke.modifiers.shift) {
                 self.dismiss(cx);
             }
@@ -1329,15 +1332,15 @@ impl Render for Gallery {
         let menu = self.menu_layer(window, cx);
         let help = self.help.then(|| self.help_layer(cx));
         let confirm = self.confirm_layer(cx);
-        let settings = self.settings.clone().map(|settings| {
-            scrim("settings-scrim")
+        let dialog = self.dialog.clone().map(|dialog| {
+            scrim("dialog-scrim")
                 .on_mouse_down(
                     MouseButton::Left,
                     cx.listener(|this, _, _, cx| {
                         this.dismiss(cx);
                     }),
                 )
-                .child(settings)
+                .child(dialog)
         });
 
         div()
@@ -1368,7 +1371,7 @@ impl Render for Gallery {
                     .child(self.status_bar()),
             )
             .children(viewer)
-            .children(settings)
+            .children(dialog)
             .children(picker)
             .children(menu)
             .children(help)

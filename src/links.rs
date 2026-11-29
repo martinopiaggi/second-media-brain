@@ -9,7 +9,7 @@ use std::{
     io::Read,
     path::PathBuf,
     sync::{LazyLock, Mutex, PoisonError},
-    thread,
+    thread::{self, JoinHandle},
     time::Duration,
 };
 
@@ -89,56 +89,83 @@ fn bare(url: &str) -> &str {
 
 /// What importing one target came to.
 pub struct Done {
+    /// Which of the targets it was.
+    pub at: usize,
     pub label: String,
     pub added: Vec<Tile>,
     /// Media already in the library, left alone.
     pub skipped: usize,
+    /// Why it failed: the label isn't in it.
     pub error: Option<String>,
 }
 
-/// Imports the targets into the library at `root`, into `folder` when given, a few at a time, on threads of its own:
-/// a video can take minutes. `known` holds the media addresses already in the library, which are skipped. `deliver`
-/// runs once per target, as each finishes.
+/// Where an import goes, and what the person importing added to it.
+#[derive(Debug, Default)]
+pub struct Import {
+    pub root: PathBuf,
+    pub folder: Option<String>,
+    /// The media addresses already in the library, which are skipped.
+    pub known: HashSet<String>,
+    pub tags: Vec<String>,
+    pub notes: Option<String>,
+    /// A name for what a lone link brings, instead of the one read from it.
+    pub name: Option<String>,
+    /// The page the links were found on. It goes as the Referer, since some sites refuse their pictures to anyone
+    /// else, and stays as the source of a picture or video taken by its own address.
+    pub page: Option<String>,
+    /// Other addresses of a lone link's file, best first, tried in turn when it fails.
+    pub fallbacks: Vec<String>,
+}
+
+/// Imports the targets a few at a time, on threads of its own: a video can take minutes. `deliver` runs once per
+/// target, as each finishes; the thread returned ends after the last.
 pub fn start(
     targets: Vec<Target>,
-    root: PathBuf,
-    folder: Option<String>,
-    known: HashSet<String>,
+    mut import: Import,
     deliver: impl Fn(Done) + Send + Sync + 'static,
-) -> std::io::Result<()> {
+) -> std::io::Result<JoinHandle<()>> {
+    // With several links there's no telling which one a name or another address stands for.
+    if targets.len() != 1 {
+        import.name = None;
+        import.fallbacks.clear();
+    }
     thread::Builder::new().name("import-links".into()).spawn(move || {
-        let queue = Mutex::new(VecDeque::from(targets));
-        let known = Mutex::new(known);
-        let importer = Importer { agent: agent(), store: Store::open(&root), folder, known };
+        let queue = Mutex::new(targets.into_iter().enumerate().collect::<VecDeque<_>>());
+        let store = Store::open(&import.root);
+        let known = Mutex::new(std::mem::take(&mut import.known));
+        let importer = Importer { agent: agent(), store, known, import };
         thread::scope(|scope| {
             for _ in 0..AT_ONCE {
                 scope.spawn(|| {
-                    while let Some(target) = queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front() {
-                        deliver(importer.import(&target));
+                    while let Some((at, target)) = queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front() {
+                        deliver(importer.import(at, &target));
                     }
                 });
             }
         });
-    })?;
-    Ok(())
+    })
 }
 
 struct Importer {
     agent: ureq::Agent,
     store: Store,
-    folder: Option<String>,
     known: Mutex<HashSet<String>>,
+    import: Import,
 }
 
 impl Importer {
-    fn import(&self, target: &Target) -> Done {
-        let mut done = Done { label: target.label(), added: Vec::new(), skipped: 0, error: None };
+    fn import(&self, at: usize, target: &Target) -> Done {
+        let mut done = Done { at, label: target.label(), added: Vec::new(), skipped: 0, error: None };
         let found = match target {
             Target::Post(id) => self.post(id, &mut done),
-            Target::Link(url) => self.link(url, &mut done),
+            Target::Link(url) => self.link(url, &mut done).or_else(|err| {
+                // The first address's failure is the one to report: the others only stand in for it.
+                let fallback = self.import.fallbacks.iter().find_map(|url| self.link(url, &mut done).ok());
+                fallback.ok_or(err)
+            }),
         };
         if let Err(err) = found {
-            done.error = Some(format!("{}: {err:#}", done.label));
+            done.error = Some(format!("{err:#}"));
         }
         done
     }
@@ -149,14 +176,20 @@ impl Importer {
     }
 
     fn add(&self, item: NewItem, done: &mut Done) -> anyhow::Result<()> {
-        done.added.push(self.store.add(item, self.folder.as_deref())?);
+        let item = NewItem { tags: self.import.tags.clone(), notes: self.import.notes.clone(), ..item };
+        done.added.push(self.store.add(item, self.import.folder.as_deref())?);
         Ok(())
+    }
+
+    /// The name given for what the link brings, else the one it came with.
+    fn named(&self, found: String) -> String {
+        self.import.name.clone().unwrap_or(found)
     }
 
     /// A post's photos, GIFs and videos, one item each; a post without media becomes a card of its text.
     fn post(&self, id: &str, done: &mut Done) -> anyhow::Result<()> {
         let post = self.fetch_post(id)?;
-        let title = post.title();
+        let title = self.named(post.title());
         let item = |name: String| NewItem {
             name,
             source: "x",
@@ -194,7 +227,7 @@ impl Importer {
                     NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base }
                 }
                 Attached::Gif | Attached::Video => {
-                    let file = self.save_video(&media.url)?;
+                    let file = self.save_video(&media.url, None)?;
                     let poster = media
                         .poster
                         .as_deref()
@@ -252,13 +285,14 @@ impl Importer {
             done.skipped += 1;
             return Ok(());
         }
-        let mut response = self.get(url, "text/html,image/*,video/*,*/*")?;
+        let referer = self.import.page.as_deref();
+        let mut response = self.request(url, "text/html,image/*,video/*,*/*", referer)?;
         let mime = content_type(&response);
         let ext = ext_from_mime(&mime).map(str::to_string).unwrap_or_else(|| ext_from_url(url));
         let base = NewItem {
-            name: name_from_url(url),
+            name: self.named(name_from_url(url)),
             source: "web",
-            url: Some(url.to_string()),
+            url: Some(referer.unwrap_or(url).to_string()),
             media_url: Some(url.to_string()),
             ..NewItem::default()
         };
@@ -268,7 +302,7 @@ impl Importer {
         }
         if mime.starts_with("video/") || (!mime.contains("html") && kind_of(&ext) == "video") {
             drop(response);
-            let file = self.save_video(url)?;
+            let file = self.save_video(url, referer)?;
             let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
             let mime = if mime.is_empty() { "video/mp4".to_string() } else { mime };
             return self.add(
@@ -281,7 +315,8 @@ impl Importer {
         let page = Page::read(&String::from_utf8_lossy(&html), url);
         let card = NewItem {
             kind: Some("bookmark"),
-            name: page.title,
+            name: self.named(page.title),
+            url: Some(url.to_string()),
             description: Some(page.description).filter(|text| !text.is_empty()),
             author: Some(page.site),
             ..base
@@ -299,8 +334,20 @@ impl Importer {
     }
 
     fn get(&self, url: &str, accept: &str) -> anyhow::Result<ureq::http::Response<ureq::Body>> {
-        let response =
-            self.agent.get(url).header("accept", accept).call().with_context(|| format!("fetching {url}"))?;
+        self.request(url, accept, None)
+    }
+
+    fn request(
+        &self,
+        url: &str,
+        accept: &str,
+        referer: Option<&str>,
+    ) -> anyhow::Result<ureq::http::Response<ureq::Body>> {
+        let mut request = self.agent.get(url).header("accept", accept);
+        if let Some(referer) = referer {
+            request = request.header("referer", referer);
+        }
+        let response = request.call().with_context(|| format!("fetching {url}"))?;
         if !response.status().is_success() {
             bail!("HTTP {} from {url}", response.status().as_u16());
         }
@@ -320,8 +367,8 @@ impl Importer {
     }
 
     /// Streams a video into a file beside the library's media, from where adding it moves it into place.
-    fn save_video(&self, url: &str) -> anyhow::Result<PathBuf> {
-        let mut response = self.get(url, "video/*,*/*")?;
+    fn save_video(&self, url: &str, referer: Option<&str>) -> anyhow::Result<PathBuf> {
+        let mut response = self.request(url, "video/*,*/*", referer)?;
         let dir = self.store.root().join("files");
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let path = dir.join(format!(".tmp-{}", crate::store::new_id()));

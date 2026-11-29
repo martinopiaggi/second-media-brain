@@ -1,3 +1,4 @@
+pub mod api;
 pub mod appearance;
 pub mod arena;
 pub mod catalog;
@@ -5,6 +6,7 @@ pub mod color;
 pub mod decode;
 pub mod layout;
 pub mod links;
+pub mod multipart;
 pub mod query;
 pub mod store;
 pub mod thumbs;

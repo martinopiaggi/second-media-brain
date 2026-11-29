@@ -140,9 +140,9 @@ fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
     let stored = abacus_desktop::store::Store::open(dir.path()).read_appearance().unwrap().unwrap();
     assert_eq!((stored["scheme"].as_str(), stored["corners"].as_str()), (Some("light"), Some("squared")));
 
-    gallery.read_with(cx, |gallery, _| assert!(gallery.settings.is_some()));
+    gallery.read_with(cx, |gallery, _| assert!(gallery.dialog.is_some()));
     cx.simulate_keystrokes("escape");
-    gallery.read_with(cx, |gallery, _| assert!(gallery.settings.is_none(), "Esc closes Settings"));
+    gallery.read_with(cx, |gallery, _| assert!(gallery.dialog.is_none(), "Esc closes Settings"));
 }
 
 #[gpui::test]
@@ -301,4 +301,53 @@ fn a_folder_s_floating_board_shows_what_is_dropped_or_pasted_on_it(cx: &mut Test
     board.simulate_keystrokes("ctrl-v");
     cx.run_until_parked();
     assert_eq!(members(cx).len(), 3, "a picture pasted on the board joins it too");
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "GPUI records where elements are only in builds with debug assertions")]
+fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestAppContext) {
+    use std::sync::mpsc::sync_channel;
+
+    use abacus_desktop::{
+        api::{Ask, Destination},
+        store::{NewItem, Store},
+    };
+
+    let dir = library(&["Alpha"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let (answer, answered) = sync_channel(1);
+    let destination = Destination { id: None, path: "Inbox / Web".into() };
+    gallery.update(cx, |gallery, cx| gallery.answer(Ask::Prepare(destination, answer), cx));
+    let ready = answered.recv().unwrap().unwrap();
+    gallery.read_with(cx, |gallery, _| {
+        let web = gallery.folders.iter().find(|folder| folder.name == "Web").expect("the folder named is made");
+        let inbox = gallery.folders.iter().find(|folder| folder.name == "Inbox").expect("and the one it is in");
+        assert_eq!((ready.folder.as_ref(), web.parent.as_ref()), (Some(&web.id), Some(&inbox.id)));
+    });
+    let (answer, answered) = sync_channel(1);
+    gallery.update(cx, |gallery, cx| gallery.answer(Ask::Library(answer), cx));
+    assert_eq!(answered.recv().unwrap().expect("a library is open").folders.len(), 2);
+
+    let saved = NewItem { name: "From Chrome".into(), ..NewItem::default() };
+    let tile = Store::open(&ready.root).add(saved, ready.folder.as_deref()).unwrap();
+    let elsewhere = Ask::Added { root: dir.path().join("another library"), tiles: vec![tile.clone()] };
+    gallery.update(cx, |gallery, cx| gallery.answer(elsewhere, cx));
+    gallery.read_with(cx, |gallery, _| assert_eq!(gallery.tiles.len(), 1, "another library's items stay out"));
+    gallery.update(cx, |gallery, cx| gallery.answer(Ask::Added { root: ready.root.clone(), tiles: vec![tile] }, cx));
+    gallery.read_with(cx, |gallery, _| {
+        assert_eq!(gallery.tiles.len(), 2);
+        assert_eq!(gallery.status.as_ref(), "Saved \u{201c}From Chrome\u{201d} from the browser");
+    });
+
+    gallery.update(cx, |gallery, cx| gallery.open_extension(cx));
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("extension-dialog").is_some(), "the dialog shows how to connect the extension");
+    cx.simulate_keystrokes("escape");
+    gallery.read_with(cx, |gallery, _| assert!(gallery.dialog.is_none(), "Esc closes it"));
+
+    let (empty, cx) = cx.add_window_view(|window, cx| Root::new(None, window, cx));
+    let (answer, answered) = sync_channel(1);
+    empty.update_in(cx, |root, window, cx| root.answer(Ask::Library(answer), window, cx));
+    assert!(answered.recv().is_err(), "without a library, the question goes unanswered");
 }

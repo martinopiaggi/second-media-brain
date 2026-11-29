@@ -169,6 +169,7 @@ impl Gallery {
                     action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                     Entry::Separator,
                     action("Appearance\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
+                    action("Browser extension\u{2026}", "", |this, _, cx| this.open_extension(cx)),
                     action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
                 ];
                 if self.floating_count() > 0 {

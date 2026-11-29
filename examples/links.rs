@@ -14,7 +14,7 @@ fn main() -> anyhow::Result<()> {
     let targets = links::targets(&text);
     let count = targets.len();
     let (sender, receiver) = mpsc::channel();
-    links::start(targets, library, None, known, move |done| {
+    links::start(targets, links::Import { root: library, known, ..links::Import::default() }, move |done| {
         let _ = sender.send(done);
     })?;
     for done in receiver.iter().take(count) {
