@@ -1,7 +1,11 @@
 use std::collections::{BTreeMap, HashMap};
 
 use abacus_core::{BoardSpot, BoardView};
-use abacus_desktop::{catalog::Tile, thumbs::Level};
+use abacus_desktop::{
+    catalog::Tile,
+    layout::{self, LAYOUT_GAP, Layout},
+    thumbs::Level,
+};
 use gpui::{
     Context, CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, ScrollDelta,
     ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, rgb,
@@ -11,13 +15,50 @@ use super::{Gallery, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command, menu::MenuKin
 
 const MIN_ZOOM: f64 = 0.08;
 const MAX_ZOOM: f64 = 4.0;
-const COLUMN: f64 = 240.0;
-const GUTTER: f64 = 16.0;
+/// The most fitting the board to the window enlarges it, as in the web app.
+const MAX_FIT: f64 = 1.5;
 const PARK_GAP: f64 = 64.0;
 /// The smallest an image can be resized to, as in the web app.
 const MIN_SPOT: f64 = 48.0;
 
-#[derive(Clone, Copy, Debug, PartialEq)]
+/// How a board arranges its images: laid out as a waterfall or a grid, or each where it was put by hand.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Mode {
+    Waterfall,
+    Grid,
+    Free,
+}
+
+impl Mode {
+    const ALL: [Mode; 3] = [Mode::Waterfall, Mode::Grid, Mode::Free];
+
+    /// As the library stores it. Anything else is a free board, as the web app reads it.
+    fn parse(stored: &str) -> Mode {
+        match stored {
+            "masonry" => Mode::Waterfall,
+            "grid" => Mode::Grid,
+            _ => Mode::Free,
+        }
+    }
+
+    fn stored(self) -> &'static str {
+        match self {
+            Mode::Waterfall => "masonry",
+            Mode::Grid => "grid",
+            Mode::Free => "free",
+        }
+    }
+
+    fn label(self) -> &'static str {
+        match self {
+            Mode::Waterfall => "Waterfall",
+            Mode::Grid => "Grid",
+            Mode::Free => "Free",
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
 struct Spot {
     x: f64,
     y: f64,
@@ -25,18 +66,25 @@ struct Spot {
     h: f64,
 }
 
-/// A board in the web app's shape: a spot per image in board coordinates, and a camera that draws board point `p`
-/// at `view + p * scale`. A folder's board is saved on the folder; a board of picked items is not, as in the web app.
+/// A board in the web app's shape: a camera that draws board point `p` at `view + p * scale`, and the images laid
+/// out by the mode, or, on a free board, each at its spot. A folder's board is saved on the folder; a board of picked
+/// items is not, as in the web app.
 pub struct Board {
     gallery: WeakEntity<Gallery>,
     thumbs: Entity<Thumbs>,
     folder: Option<String>,
     ids: Vec<String>,
-    /// None until the first frame, which fits every image in view.
-    view: Option<(f64, f64, f64)>,
+    /// Height over width of each image, in the order of `ids`.
+    aspects: Vec<f32>,
+    mode: Mode,
+    /// Where images were put by hand or last saved. A free board shows them; the others keep them for when it is
+    /// free again, as the web app does, and so do images that left the folder, for when they come back.
     spots: HashMap<String, Spot>,
     z_order: Vec<String>,
-    mode: String,
+    /// None until a frame fits every image in view.
+    view: Option<(f64, f64, f64)>,
+    /// The board's size on screen at the last frame: the layout is as wide as the room it has.
+    stage: (f64, f64),
     extra: serde_json::Map<String, serde_json::Value>,
     dragging: Option<String>,
     resizing: Option<String>,
@@ -55,24 +103,20 @@ impl Board {
         saved: Option<abacus_core::Board>,
         cx: &mut Context<Self>,
     ) -> Self {
-        let ids: Vec<String> = members.iter().map(|tile| tile.id.clone()).collect();
+        // A folder's board starts free, a board of picked items as a waterfall, as in the web app.
+        let first = if folder.is_some() { "free" } else { "masonry" };
         let saved = saved.unwrap_or_else(|| abacus_core::Board {
-            mode: "free".into(),
+            mode: first.into(),
             view: None,
             spots: BTreeMap::new(),
             z_order: Vec::new(),
             extra: Default::default(),
         });
-        let mut spots: HashMap<String, Spot> = saved
+        let spots = saved
             .spots
             .iter()
             .map(|(id, spot)| (id.clone(), Spot { x: spot.x, y: spot.y, w: spot.w, h: spot.h }))
             .collect();
-        let incoming: Vec<&Tile> = members.iter().filter(|tile| !spots.contains_key(&tile.id)).collect();
-        let placed: Vec<Spot> = ids.iter().filter_map(|id| spots.get(id).copied()).collect();
-        for (tile, spot) in incoming.iter().zip(park_beside(&placed, waterfall(&incoming))) {
-            spots.insert(tile.id.clone(), spot);
-        }
         let mut subscriptions = vec![cx.observe(&thumbs, |_, _, cx| cx.notify())];
         if let Some(entity) = gallery.upgrade() {
             subscriptions.push(cx.observe(&entity, |_, _, cx| cx.notify()));
@@ -81,11 +125,13 @@ impl Board {
             gallery,
             thumbs,
             folder,
-            ids,
-            view: saved.view.map(|view| (view.x, view.y, view.s)),
+            ids: members.iter().map(|tile| tile.id.clone()).collect(),
+            aspects: members.iter().map(layout::aspect).collect(),
+            mode: Mode::parse(&saved.mode),
             spots,
             z_order: saved.z_order,
-            mode: saved.mode,
+            view: saved.view.map(|view| (view.x, view.y, view.s)),
+            stage: (1200., 800.),
             extra: saved.extra,
             dragging: None,
             resizing: None,
@@ -96,38 +142,42 @@ impl Board {
         }
     }
 
-    /// The board to save, if it changed since it was last saved. Spots of images that left the folder stay, as the
-    /// web app keeps them, so bringing an image back puts it where it was.
+    /// The board to save, if it changed since it was last saved.
     pub fn take_changes(&mut self) -> Option<(String, abacus_core::Board)> {
         if !self.changed {
             return None;
         }
         self.changed = false;
         let folder = self.folder.clone()?;
-        let spots = self
-            .spots
-            .iter()
+        let mut spots = self.spots.clone();
+        if self.mode == Mode::Free {
+            spots.extend(self.ids.iter().cloned().zip(self.boxes()));
+        }
+        let spots = spots
+            .into_iter()
             .map(|(id, spot)| {
-                (
-                    id.clone(),
-                    BoardSpot {
-                        x: round(spot.x, 10.),
-                        y: round(spot.y, 10.),
-                        w: round(spot.w, 10.),
-                        h: round(spot.h, 10.),
-                    },
-                )
+                let spot = BoardSpot {
+                    x: round(spot.x, 10.),
+                    y: round(spot.y, 10.),
+                    w: round(spot.w, 10.),
+                    h: round(spot.h, 10.),
+                };
+                (id, spot)
             })
             .collect();
         let view = self.view.map(|(x, y, s)| BoardView { x: round(x, 10.), y: round(y, 10.), s: round(s, 1000.) });
         let board = abacus_core::Board {
-            mode: self.mode.clone(),
+            mode: self.mode.stored().into(),
             view,
             spots,
             z_order: self.z_order.clone(),
             extra: self.extra.clone(),
         };
         Some((folder, board))
+    }
+
+    fn boxes(&self) -> Vec<Spot> {
+        arrange(self.mode, &self.ids, &self.aspects, &self.spots, self.stage.0)
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -139,14 +189,42 @@ impl Board {
         }
     }
 
+    fn set_mode(&mut self, mode: Mode, cx: &mut Context<Self>) {
+        if mode == self.mode {
+            return;
+        }
+        self.mode = mode;
+        self.view = None;
+        self.changed = true;
+        self.save(cx);
+        cx.notify();
+    }
+
+    fn refit(&mut self, cx: &mut Context<Self>) {
+        self.view = None;
+        self.changed = true;
+        cx.notify();
+    }
+
+    /// Pins every image where it is before one moves: an image without a spot is laid out around those with one, and
+    /// would jump as they move.
+    fn pin_all(&mut self) {
+        for (id, spot) in self.ids.iter().zip(self.boxes()) {
+            self.spots.entry(id.clone()).or_insert(spot);
+        }
+    }
+
     fn mouse_down(&mut self, item: Option<String>, event: &MouseDownEvent, cx: &mut Context<Self>) {
         self.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-        self.dragging = item.clone();
         let additive = command(&event.modifiers) || event.modifiers.shift;
         match item {
             Some(id) => {
-                self.z_order.retain(|have| have != &id);
-                self.z_order.push(id.clone());
+                if self.mode == Mode::Free {
+                    self.pin_all();
+                    self.dragging = Some(id.clone());
+                    self.z_order.retain(|have| have != &id);
+                    self.z_order.push(id.clone());
+                }
                 let _ = self.gallery.update(cx, |gallery, cx| {
                     if additive {
                         gallery.click_tile(&id, event.modifiers, cx);
@@ -220,6 +298,27 @@ impl Board {
         self.changed = true;
         cx.notify();
     }
+
+    /// The arrangement's buttons, over the board's top left corner.
+    fn tools(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let modes: Vec<(&'static str, bool, Click)> = Mode::ALL
+            .into_iter()
+            .map(|mode| {
+                let pick: Click = Box::new(cx.listener(move |board, _, _, cx| board.set_mode(mode, cx)));
+                (mode.label(), mode == self.mode, pick)
+            })
+            .collect();
+        div()
+            .absolute()
+            .top(px(10.))
+            .left(px(12.))
+            .flex()
+            .flex_row()
+            .gap(px(6.))
+            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+            .child(segmented("board-mode", modes))
+            .child(button("board-fit", "Fit", false, cx.listener(|board, _, _, cx| board.refit(cx))))
+    }
 }
 
 impl Render for Board {
@@ -227,12 +326,12 @@ impl Render for Board {
         let Some(entity) = self.gallery.upgrade() else { return div().id("board") };
         let viewport = window.viewport_size();
         let inspector = if entity.read(cx).inspector_open() { INSPECTOR } else { 0. };
-        let size = (
+        self.stage = (
             (viewport.width.as_f32() - SIDEBAR - inspector).max(200.) as f64,
             (viewport.height.as_f32() - TOOLBAR - STATUS).max(200.) as f64,
         );
-        let (x, y, scale) =
-            *self.view.get_or_insert_with(|| fit_view(self.ids.iter().filter_map(|id| self.spots.get(id)), size));
+        let boxes = self.boxes();
+        let (x, y, scale) = *self.view.get_or_insert_with(|| fit_view(&boxes, self.stage));
         let planned = std::mem::replace(&mut self.planned, true);
         let ids = self.ids.clone();
         self.thumbs.update(cx, |thumbs, cx| {
@@ -246,15 +345,17 @@ impl Render for Board {
 
         let gallery = entity.read(cx);
         let thumbs = self.thumbs.read(cx);
+        let free = self.mode == Mode::Free;
         let rank: HashMap<&String, usize> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
-        let mut order: Vec<&String> = self.ids.iter().collect();
-        order.sort_by_key(|id| rank.get(id).copied().unwrap_or(0));
+        let mut order: Vec<(&String, Spot)> = self.ids.iter().zip(boxes).collect();
+        if free {
+            order.sort_by_key(|(id, _)| rank.get(id).copied().unwrap_or(0));
+        }
         let items: Vec<_> = order
             .into_iter()
             .enumerate()
-            .filter_map(|(n, id)| self.spots.get(id).map(|spot| (n, id.clone(), *spot)))
-            .map(|(n, id, spot)| {
-                let selected = gallery.selection.contains(&id);
+            .map(|(n, (id, spot))| {
+                let selected = gallery.selection.contains(id);
                 let (down, menu, resize) = (id.clone(), id.clone(), id.clone());
                 div()
                     .id(("board-item", n))
@@ -263,9 +364,10 @@ impl Render for Board {
                     .top(px((y + spot.y * scale) as f32))
                     .w(px((spot.w * scale) as f32))
                     .h(px((spot.h * scale) as f32))
+                    .overflow_hidden()
                     .bg(rgb(RAISED))
                     .cursor_pointer()
-                    .when_some(thumbs.picture(&id).cloned(), |item, image| {
+                    .when_some(thumbs.picture(id).cloned(), |item, image| {
                         item.child(img(image).size_full().object_fit(ObjectFit::Cover))
                     })
                     .when(selected, |item| item.border_2().border_color(rgb(ACCENT)))
@@ -294,7 +396,7 @@ impl Render for Board {
                             });
                         }),
                     )
-                    .when(selected, |item| {
+                    .when(selected && free, |item| {
                         item.child(
                             div()
                                 .id(("board-resize", n))
@@ -308,6 +410,7 @@ impl Render for Board {
                                     MouseButton::Left,
                                     cx.listener(move |board, event: &MouseDownEvent, _, cx| {
                                         cx.stop_propagation();
+                                        board.pin_all();
                                         board.resizing = Some(resize.clone());
                                         board.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
                                     }),
@@ -316,6 +419,11 @@ impl Render for Board {
                     })
             })
             .collect();
+        let how = if free {
+            "drag to arrange, the corner to resize, the background to pan, wheel to zoom"
+        } else {
+            "drag to pan, wheel to zoom; Free arranges them by hand"
+        };
         let saved = if self.folder.is_some() { "saved with the folder" } else { "not saved: a board of picked items" };
 
         div()
@@ -325,38 +433,59 @@ impl Render for Board {
             .overflow_hidden()
             .bg(rgb(0x0e0f11))
             .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| board.wheel(event, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|board, event: &MouseDownEvent, _, cx| board.mouse_down(None, event, cx)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|board, event: &MouseDownEvent, _, cx| board.mouse_down(None, event, cx)),
+            )
             .on_mouse_move(cx.listener(|board, event: &MouseMoveEvent, _, cx| board.mouse_move(event, cx)))
             .on_mouse_up(MouseButton::Left, cx.listener(|board, _: &MouseUpEvent, _, cx| board.mouse_up(cx)))
             .children(items)
-            .child(div().absolute().bottom(px(10.)).right(px(12.)).text_xs().text_color(rgb(FAINT)).child(format!(
-                "{}%  \u{00b7}  drag to arrange, the blue corner to resize, the background to pan, wheel to zoom  \u{00b7}  {saved}",
-                (scale * 100.).round()
-            )))
+            .child(self.tools(cx))
+            .child(
+                div()
+                    .absolute()
+                    .bottom(px(10.))
+                    .right(px(12.))
+                    .text_xs()
+                    .text_color(rgb(FAINT))
+                    .child(format!("{}%  \u{00b7}  {how}  \u{00b7}  {saved}", (scale * 100.).round())),
+            )
     }
 }
 
-/// Columns of equal width, each image under the shortest column so far, keeping its shape.
-fn waterfall(tiles: &[&Tile]) -> Vec<Spot> {
-    if tiles.is_empty() {
-        return Vec::new();
+/// Where each image goes, in the order of `ids`. Waterfall and grid lay every image out; a free board keeps the
+/// spots it has and lays out the images without one as a waterfall beside them, so nothing placed is pushed aside.
+fn arrange(mode: Mode, ids: &[String], aspects: &[f32], spots: &HashMap<String, Spot>, width: f64) -> Vec<Spot> {
+    let (width, tile) = sizing(ids.len(), width as f32);
+    let lay_out = |aspects: &[f32], layout: Layout| -> Vec<Spot> {
+        layout::arrange(aspects, width, layout, tile, 0.)
+            .boxes
+            .into_iter()
+            .map(|rect| Spot { x: rect.x as f64, y: rect.y as f64, w: rect.w as f64, h: rect.h as f64 })
+            .collect()
+    };
+    match mode {
+        Mode::Waterfall => lay_out(aspects, Layout::Masonry),
+        Mode::Grid => lay_out(aspects, Layout::Grid),
+        Mode::Free => {
+            let unplaced: Vec<f32> =
+                ids.iter().zip(aspects).filter(|(id, _)| !spots.contains_key(*id)).map(|(_, &aspect)| aspect).collect();
+            let placed: Vec<Spot> = ids.iter().filter_map(|id| spots.get(id).copied()).collect();
+            let mut parked = park_beside(&placed, lay_out(&unplaced, Layout::Masonry)).into_iter();
+            ids.iter().map(|id| spots.get(id).copied().or_else(|| parked.next()).unwrap_or_default()).collect()
+        }
     }
-    let columns = ((tiles.len() as f64).sqrt().ceil() as usize).clamp(1, 8);
-    let mut heights = vec![0.0f64; columns];
-    tiles
-        .iter()
-        .map(|tile| {
-            let aspect = match (tile.width, tile.height) {
-                (Some(w), Some(h)) if w > 0 && h > 0 => h as f64 / w as f64,
-                _ => 1.0,
-            };
-            let h = (COLUMN * aspect).clamp(40., COLUMN * 4.);
-            let column = heights.iter().enumerate().min_by(|a, b| a.1.total_cmp(b.1)).map_or(0, |(column, _)| column);
-            let spot = Spot { x: column as f64 * (COLUMN + GUTTER), y: heights[column], w: COLUMN, h };
-            heights[column] += h + GUTTER;
-            spot
-        })
-        .collect()
+}
+
+/// One wide canvas, as the web app makes it: about as many columns as there is room for, and no more than a squarish
+/// board needs, with tiles between 160 and 460 pixels wide. Returns the layout's width and the tile's.
+fn sizing(count: usize, room: f32) -> (f32, f32) {
+    let base = room.clamp(320., 1560.);
+    let wanted = if count <= 1 { 1 } else { (count as f32 * 1.1).sqrt().ceil() as usize };
+    let fits = (((base + LAYOUT_GAP) / (170. + LAYOUT_GAP)).floor() as usize).max(1);
+    let columns = wanted.min(fits).min(count.max(1));
+    let tile = ((base - LAYOUT_GAP * (columns - 1) as f32) / columns as f32).floor().clamp(160., 460.);
+    (columns as f32 * tile + LAYOUT_GAP * (columns - 1) as f32, tile)
 }
 
 /// Moves newly laid out images clear of the saved ones, to their right with tops aligned, as the web app does.
@@ -372,7 +501,8 @@ fn park_beside(occupied: &[Spot], incoming: Vec<Spot>) -> Vec<Spot> {
     incoming.into_iter().map(|spot| Spot { x: spot.x + dx, y: spot.y + dy, ..spot }).collect()
 }
 
-fn fit_view<'a>(spots: impl Iterator<Item = &'a Spot>, size: (f64, f64)) -> (f64, f64, f64) {
+/// The whole board in view and centred, with a margin, enlarged no more than half again.
+fn fit_view(spots: &[Spot], (width, height): (f64, f64)) -> (f64, f64, f64) {
     let (mut left, mut top, mut right, mut bottom) = (f64::MAX, f64::MAX, f64::MIN, f64::MIN);
     for spot in spots {
         left = left.min(spot.x);
@@ -383,10 +513,10 @@ fn fit_view<'a>(spots: impl Iterator<Item = &'a Spot>, size: (f64, f64)) -> (f64
     if left > right {
         return (0., 0., 1.);
     }
-    let margin = 40.;
-    let scale =
-        ((size.0 - margin * 2.) / (right - left)).min((size.1 - margin * 2.) / (bottom - top)).clamp(MIN_ZOOM, 1.);
-    (margin - left * scale, margin - top * scale, scale)
+    let margin = if width < 620. { 20. } else { 56. };
+    let (w, h) = ((right - left).max(1.), (bottom - top).max(1.));
+    let scale = ((width - margin * 2.) / w).min((height - margin * 2.) / h).clamp(MIN_ZOOM, MAX_FIT);
+    ((width - w * scale) / 2. - left * scale, (height - h * scale) / 2. - top * scale, scale)
 }
 
 fn round(value: f64, precision: f64) -> f64 {
@@ -397,6 +527,58 @@ fn round(value: f64, precision: f64) -> f64 {
 mod tests {
     use super::*;
 
+    fn ids(count: usize) -> Vec<String> {
+        (0..count).map(|n| format!("i{n}")).collect()
+    }
+
+    fn overlap(a: &Spot, b: &Spot) -> bool {
+        a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
+    }
+
+    #[test]
+    fn waterfall_and_grid_lay_every_image_out_apart() {
+        let ids = ids(7);
+        let aspects = [1., 0.5, 2., 1., 0.75, 1.5, 1.];
+        for mode in [Mode::Waterfall, Mode::Grid] {
+            let boxes = arrange(mode, &ids, &aspects, &HashMap::new(), 1200.);
+            assert_eq!(boxes.len(), 7);
+            for (at, a) in boxes.iter().enumerate() {
+                assert!(boxes[at + 1..].iter().all(|b| !overlap(a, b)), "{mode:?}");
+            }
+        }
+        let grid = arrange(Mode::Grid, &ids, &aspects, &HashMap::new(), 1200.);
+        assert!(grid.iter().all(|spot| spot.w == spot.h), "a grid's cells are square");
+    }
+
+    #[test]
+    fn a_free_board_keeps_its_spots_and_parks_the_rest_beside_them() {
+        let ids = ids(3);
+        let spots = HashMap::from([("i1".to_string(), Spot { x: 0., y: 10., w: 100., h: 100. })]);
+        let boxes = arrange(Mode::Free, &ids, &[1., 1., 1.], &spots, 1200.);
+        assert_eq!(boxes[1], spots["i1"]);
+        assert!(boxes[0].x >= 164. && boxes[2].x >= 164., "parked to the right, past the gap");
+        assert_eq!(boxes[0].y.min(boxes[2].y), 10., "tops aligned");
+        let none = arrange(Mode::Free, &ids, &[1., 1., 1.], &HashMap::new(), 1200.);
+        assert_eq!(none, arrange(Mode::Waterfall, &ids, &[1., 1., 1.], &HashMap::new(), 1200.));
+    }
+
+    #[test]
+    fn the_board_is_about_square_and_its_tiles_stay_useful() {
+        assert_eq!(sizing(1, 1200.), (460., 460.));
+        let (width, tile) = sizing(9, 1200.);
+        assert_eq!(((width + LAYOUT_GAP) / (tile + LAYOUT_GAP)).round(), 4., "nine images in four columns");
+        let (_, tile) = sizing(500, 1200.);
+        assert!(tile >= 160., "never smaller than 160");
+    }
+
+    #[test]
+    fn modes_read_and_write_as_the_web_app_stores_them() {
+        for mode in Mode::ALL {
+            assert_eq!(Mode::parse(mode.stored()), mode);
+        }
+        assert_eq!(Mode::parse("spiral"), Mode::Free);
+    }
+
     #[test]
     fn new_images_park_to_the_right_of_saved_ones() {
         let saved = [Spot { x: 0., y: 10., w: 100., h: 100. }];
@@ -405,10 +587,13 @@ mod tests {
     }
 
     #[test]
-    fn fitting_shows_every_spot() {
+    fn fitting_shows_every_spot_centred() {
         let spots = [Spot { x: 0., y: 0., w: 2000., h: 1000. }];
-        let (x, y, scale) = fit_view(spots.iter(), (1000., 700.));
-        assert!(x + 2000. * scale <= 1000.);
-        assert!(y + 1000. * scale <= 700.);
+        let (x, y, scale) = fit_view(&spots, (1000., 700.));
+        assert!(x >= 0. && x + 2000. * scale <= 1000.);
+        assert!(y >= 0. && y + 1000. * scale <= 700.);
+        assert!((x - (1000. - 2000. * scale) / 2.).abs() < 1e-9);
+        let (_, _, small) = fit_view(&[Spot { x: 0., y: 0., w: 10., h: 10. }], (1000., 700.));
+        assert_eq!(small, MAX_FIT);
     }
 }

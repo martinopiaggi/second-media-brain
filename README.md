@@ -27,7 +27,7 @@ A library is either the new layout (`metadata/` and `files/`) or the old one (`l
 - **Drag tiles** onto a folder, a subfolder card or a tag to file them, onto Trash to trash them, out of the window to copy the files.
 - **Right-click** on items, folders and the grid for every command that applies there.
 - **Viewer:** the thumbnail at once, then the original decoded to fit the window; GIFs play; wheel zoom, drag to pan, double-click for actual pixels. Videos, AVIF and HEIC show the still Windows makes of them; Enter opens them in the default app.
-- **Boards:** a folder's board, saved in the web app's format, or a board of the selection. Drag to arrange, drag the corner to resize, wheel to zoom.
+- **Boards:** a folder's board, saved in the web app's format, or a board of the selection. Waterfall or Grid lay the images out; Free keeps each where it is dragged, and the corner resizes it. Wheel to zoom, drag the background to pan, Fit to see it all. The arrangement, the hand-placed spots and the view are saved with the folder.
 - **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder.
 - Press `?` in the app for every shortcut.
 
@@ -48,4 +48,4 @@ To measure:
 
 ## Not ported yet
 
-Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Masonry and grid modes on boards. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.
+Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.
