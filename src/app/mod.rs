@@ -5,6 +5,7 @@ mod imports;
 mod input;
 mod inspector;
 mod menu;
+mod overlay;
 mod prefs;
 mod root;
 mod settings;
@@ -28,18 +29,20 @@ use abacus_desktop::{
     store::{self, Field, Store},
 };
 use gpui::{
-    App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable, KeyDownEvent, Modifiers,
-    MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div, prelude::*, px,
+    AnyWindowHandle, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    KeyDownEvent, Modifiers, MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div,
+    prelude::*, px,
 };
 
 use abacus_desktop::appearance::{Appearance, Change};
-use board::Board;
+use board::{Board, BoardEvent, Place};
 use gpui::WindowAppearance;
 use grid::Grid;
 use input::{InputEvent, TextInput};
 use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
-use prefs::{MAX_TILE, MIN_TILE, Prefs};
+use overlay::Floating;
+use prefs::{Float, MAX_TILE, MIN_TILE, Prefs};
 use settings::Settings;
 use sidebar::Sidebar;
 use theme::*;
@@ -113,6 +116,9 @@ pub struct Gallery {
     inspector: Entity<Inspector>,
     viewer: Option<Entity<Viewer>>,
     board: Option<Entity<Board>>,
+    board_events: Option<Subscription>,
+    /// Boards floating in windows of their own, over other programs.
+    floating: Vec<AnyWindowHandle>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -189,6 +195,8 @@ impl Gallery {
             inspector,
             viewer: None,
             board: None,
+            board_events: None,
+            floating: Vec::new(),
             _subscriptions: subscriptions,
         };
         gallery.refresh();
@@ -821,6 +829,10 @@ impl Gallery {
 
     fn switch_library(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
         self.close_board(cx);
+        for floating in self.floating.drain(..) {
+            // A floating board already closed by hand has nothing left to close.
+            let _ = floating.update(cx, |_, window, _| window.remove_window());
+        }
         self.close_viewer(cx);
         self.thumbs.update(cx, |thumbs, cx| thumbs.switch(&catalog.library, cx));
         self.store = Store::open(&catalog.library);
@@ -895,43 +907,166 @@ impl Gallery {
             self.close_board(cx);
             return;
         }
-        let (folder, members, saved) = if self.selection.len() > 1 {
-            let members = self
-                .selected_ids()
-                .iter()
-                .filter_map(|id| self.tile(id))
-                .filter(|tile| tile.is_visual())
-                .cloned()
-                .collect();
-            (None, members, None)
-        } else if let View::Folder(folder) = self.query.view.clone() {
-            let saved = match self.store.read_board(&folder) {
-                Ok(saved) => saved,
-                Err(err) => {
-                    self.status = format!("Couldn't read the board: {err:#}").into();
-                    cx.notify();
-                    return;
-                }
-            };
-            let mut members: Vec<Tile> = self
-                .tiles
-                .iter()
-                .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(&folder))
-                .cloned()
-                .collect();
-            members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
-            (Some(folder), members, saved)
-        } else {
+        if let Some((folder, members, saved)) = self.board_source(cx) {
+            self.open_board(folder, members, saved, cx);
+        }
+    }
+
+    /// What a new board shows: the selection when several items are selected, else the folder on screen, with the
+    /// board saved on it.
+    fn board_source(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(Option<String>, Vec<Tile>, Option<abacus_core::Board>)> {
+        if self.selection.len() > 1 {
+            let members = self.members(&self.selected_ids());
+            return Some((None, members, None));
+        }
+        let View::Folder(folder) = self.query.view.clone() else {
             self.status = "Select several items, or open a folder, to see them on a board".into();
             cx.notify();
-            return;
+            return None;
         };
+        let saved = match self.store.read_board(&folder) {
+            Ok(saved) => saved,
+            Err(err) => {
+                self.status = format!("Couldn't read the board: {err:#}").into();
+                cx.notify();
+                return None;
+            }
+        };
+        let mut members: Vec<Tile> = self
+            .tiles
+            .iter()
+            .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(&folder))
+            .cloned()
+            .collect();
+        members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
+        Some((Some(folder), members, saved))
+    }
+
+    /// The items a board can show, in the order given.
+    fn members(&self, ids: &[String]) -> Vec<Tile> {
+        ids.iter().filter_map(|id| self.tile(id)).filter(|tile| tile.is_visual()).cloned().collect()
+    }
+
+    fn open_board(
+        &mut self,
+        folder: Option<String>,
+        members: Vec<Tile>,
+        saved: Option<abacus_core::Board>,
+        cx: &mut Context<Self>,
+    ) {
         let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
-        self.board = Some(cx.new(|cx| Board::new(gallery, thumbs, folder, members, saved, cx)));
+        let board = cx.new(|cx| Board::new(gallery, thumbs, folder, members, saved, Place::Gallery, cx));
+        self.board_events = Some(cx.subscribe(&board, |_, _, event: &BoardEvent, cx| {
+            if let BoardEvent::Float = event {
+                // Floating closes this board, whose event is still being delivered: after it, then.
+                let gallery = cx.entity().downgrade();
+                cx.defer(move |cx| {
+                    let _ = gallery.update(cx, |gallery, cx| gallery.float_board(cx));
+                });
+            }
+        }));
+        self.board = Some(board);
         cx.notify();
     }
 
+    /// Moves the board on screen, or a new one, into a window of its own that floats over other programs.
+    pub(super) fn float_board(&mut self, cx: &mut Context<Self>) {
+        let source = match &self.board {
+            Some(board) => {
+                let board = board.read(cx);
+                let ids = board.ids().to_vec();
+                Some((board.folder().map(str::to_string), self.members(&ids), Some(board.snapshot())))
+            }
+            None => self.board_source(cx),
+        };
+        let Some((folder, members, saved)) = source else { return };
+        self.close_board(cx);
+        let title: SharedString = match folder.as_deref().and_then(|id| self.folder(id)) {
+            Some(folder) => folder.name.clone().into(),
+            None => format!("{} picked", plural(members.len())).into(),
+        };
+        let floating = Floating { title, folder, members, saved, look: self.prefs.float.clone() };
+        let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
+        // A new window draws at once, and its board reads the gallery: open it once this update is over.
+        cx.defer(move |cx| {
+            let opened = overlay::open(gallery.clone(), thumbs, floating, cx);
+            let _ = gallery.update(cx, |this, cx| {
+                match opened {
+                    Ok(window) => {
+                        this.floating.retain(|have| have.update(cx, |_, _, _| ()).is_ok());
+                        this.floating.push(window);
+                        this.status =
+                            "The board floats over other apps: drag its bar to move it, right-click for more".into();
+                    }
+                    Err(err) => this.status = format!("Couldn't open a floating board: {err:#}").into(),
+                }
+                cx.notify();
+            });
+        });
+        cx.notify();
+    }
+
+    /// Takes a floating board back into this window, as it was left.
+    pub(super) fn dock_board(
+        &mut self,
+        folder: Option<String>,
+        ids: Vec<String>,
+        saved: abacus_core::Board,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(folder) = &folder
+            && self.query.view != View::Folder(folder.clone())
+        {
+            self.set_view(View::Folder(folder.clone()), cx);
+        }
+        self.close_board(cx);
+        let members = self.members(&ids);
+        self.open_board(folder, members, Some(saved), cx);
+    }
+
+    /// Says how to get clicks back from a floating board that lets them through, since it can't be clicked.
+    pub(super) fn say_through(&mut self, through: bool, cx: &mut Context<Self>) {
+        self.status = if through {
+            "Clicks now go through the floating board. To take them back, click it in the taskbar and press \
+             Ctrl+Shift+T, or use the Abacus menu"
+                .into()
+        } else {
+            "The floating board takes clicks again".into()
+        };
+        cx.notify();
+    }
+
+    /// Makes every floating board take clicks again.
+    pub(super) fn take_clicks_back(&mut self, cx: &mut Context<Self>) {
+        self.floating.retain(|window| {
+            window
+                .update(cx, |view, window, cx| {
+                    if let Ok(overlay) = view.downcast::<overlay::Overlay>() {
+                        overlay.update(cx, |overlay, cx| overlay.set_through(false, window, cx));
+                    }
+                })
+                .is_ok()
+        });
+        self.say_through(false, cx);
+    }
+
+    pub(super) fn floating_count(&self) -> usize {
+        self.floating.len()
+    }
+
+    pub(super) fn remember_float(&mut self, look: Float, cx: &mut Context<Self>) {
+        if self.prefs.float != look {
+            self.prefs.float = look;
+            self.save_prefs();
+            cx.notify();
+        }
+    }
+
     fn close_board(&mut self, cx: &mut Context<Self>) {
+        self.board_events = None;
         let Some(board) = self.board.take() else { return };
         if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes()) {
             if let Err(err) = self.store.write_board(&folder, &saved) {
@@ -1121,6 +1256,7 @@ impl Gallery {
             "?" => self.show_help(cx),
             "/" if keystroke.modifiers.shift => self.show_help(cx),
             "/" => self.toolbar.update(cx, |toolbar, cx| toolbar.focus_search(window, cx)),
+            "b" if keystroke.modifiers.shift => self.float_board(cx),
             "b" => self.toggle_board(cx),
             "[" | "-" => self.resize_tiles(-1., cx),
             "]" | "=" => self.resize_tiles(1., cx),

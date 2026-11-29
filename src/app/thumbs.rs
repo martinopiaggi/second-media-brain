@@ -11,7 +11,7 @@ use abacus_desktop::{
     thumbs::{self, Cache, Job, Level, Loaded, Loader},
 };
 use futures::{StreamExt, channel::mpsc};
-use gpui::{Context, EventEmitter, RenderImage, Task, Window};
+use gpui::{App, Context, EventEmitter, RenderImage, Task, Window};
 use image::{Delay, Frame, RgbaImage};
 use smallvec::SmallVec;
 
@@ -131,11 +131,11 @@ impl Thumbs {
     }
 
     /// Starts a frame: what is drawn in it is marked as seen, and what was let go is freed on the GPU.
-    pub fn begin_frame(&mut self, window: &mut Window) {
+    /// Every window keeps its own copy of what it drew, a floating board's too: let go of them all.
+    pub fn begin_frame(&mut self, window: &mut Window, cx: &mut App) {
         self.frame += 1;
         for image in self.doomed.drain(..) {
-            // Only fails for an image the window never uploaded, which needs no freeing.
-            let _ = window.drop_image(image);
+            cx.drop_image(image, Some(&mut *window));
         }
     }
 

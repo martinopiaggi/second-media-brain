@@ -427,6 +427,12 @@ impl Inspector {
                         cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_board(cx))),
                     ))
                     .child(button(
+                        "folder-float",
+                        "Float board",
+                        false,
+                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.float_board(cx))),
+                    ))
+                    .child(button(
                         "folder-child",
                         "New subfolder",
                         false,

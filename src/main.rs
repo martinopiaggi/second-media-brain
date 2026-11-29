@@ -55,11 +55,21 @@ fn run() -> anyhow::Result<()> {
             },
             |window, cx| cx.new(|cx| app::Root::new(opened, window, cx)),
         );
-        if let Err(err) = opened {
-            report(&format!("abacus: opening the window: {err:#}"));
-            cx.quit();
-            return;
-        }
+        let main = match opened {
+            Ok(main) => main.window_id(),
+            Err(err) => {
+                report(&format!("abacus: opening the window: {err:#}"));
+                cx.quit();
+                return;
+            }
+        };
+        // Floating boards belong to the library in the main window: closing it closes them.
+        cx.on_window_closed(move |cx, closed| {
+            if closed == main {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
     Ok(())

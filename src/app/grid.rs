@@ -692,7 +692,7 @@ impl Render for Grid {
         let generation = self.thumbs.read(cx).generation;
         let frame = self.prepare(gallery_entity.read(cx), generation, window);
         self.thumbs.update(cx, |thumbs, cx| {
-            thumbs.begin_frame(window);
+            thumbs.begin_frame(window, cx);
             let gallery = gallery_entity.read(cx);
             for &place in &frame.visible {
                 thumbs.touch(&gallery.shown_tile(place).id);

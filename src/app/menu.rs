@@ -152,22 +152,33 @@ impl Gallery {
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
             MenuKind::View => self.view_entries(),
-            MenuKind::App => vec![
-                action("Open another library\u{2026}", "", |this, window, cx| this.choose_library(false, window, cx)),
-                action("New library\u{2026}", "", |this, window, cx| this.choose_library(true, window, cx)),
-                action("Show the library in Explorer", "", |this, _, cx| {
-                    let root = this.library_path();
-                    if let Err(err) = super::system::open(&root) {
-                        this.status = format!("Couldn't open {}: {err}", root.display()).into();
-                        cx.notify();
-                    }
-                }),
-                action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
-                action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
-                Entry::Separator,
-                action("Appearance\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
-                action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
-            ],
+            MenuKind::App => {
+                let mut entries = vec![
+                    action("Open another library\u{2026}", "", |this, window, cx| {
+                        this.choose_library(false, window, cx)
+                    }),
+                    action("New library\u{2026}", "", |this, window, cx| this.choose_library(true, window, cx)),
+                    action("Show the library in Explorer", "", |this, _, cx| {
+                        let root = this.library_path();
+                        if let Err(err) = super::system::open(&root) {
+                            this.status = format!("Couldn't open {}: {err}", root.display()).into();
+                            cx.notify();
+                        }
+                    }),
+                    action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
+                    action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
+                    Entry::Separator,
+                    action("Appearance\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
+                    action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
+                ];
+                if self.floating_count() > 0 {
+                    entries.push(Entry::Separator);
+                    entries.push(action("Take clicks back on floating boards", "", |this, _, cx| {
+                        this.take_clicks_back(cx)
+                    }));
+                }
+                entries
+            }
         }
     }
 
@@ -282,6 +293,7 @@ impl Gallery {
             }
         } else {
             entries.push(action(format!("Open {count} on a board"), "B", |this, _, cx| this.toggle_board(cx)));
+            entries.push(action("Float them over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));
             entries.push(action("Copy paths", "Ctrl+C", |this, _, cx| this.copy_paths(cx)));
         }
         entries.push(Entry::Separator);
@@ -307,13 +319,17 @@ impl Gallery {
     fn folder_entries(&self, id: &str) -> Vec<Entry> {
         let Some(folder) = self.folder(id) else { return Vec::new() };
         let owned = |id: &str| id.to_string();
-        let (open, board, child, rename, top, delete) =
-            (owned(id), owned(id), owned(id), owned(id), owned(id), owned(id));
+        let (open, board, float, child, rename, top, delete) =
+            (owned(id), owned(id), owned(id), owned(id), owned(id), owned(id), owned(id));
         let mut entries = vec![
             action("Open", "", move |this, _, cx| this.set_view(View::Folder(open.clone()), cx)),
             action("Open its board", "", move |this, _, cx| {
                 this.set_view(View::Folder(board.clone()), cx);
                 this.toggle_board(cx);
+            }),
+            action("Float its board over other apps", "", move |this, _, cx| {
+                this.set_view(View::Folder(float.clone()), cx);
+                this.float_board(cx);
             }),
             Entry::Separator,
             action("New subfolder", "", move |this, _, cx| this.new_folder(Some(child.clone()), cx)),
@@ -337,11 +353,13 @@ impl Gallery {
         };
         if folder.is_some() && self.selection.len() < 2 {
             entries.push(action("Open the folder's board", "B", |this, _, cx| this.toggle_board(cx)));
+            entries.push(action("Float it over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));
         }
         if self.selection.len() > 1 {
             entries.push(action(format!("Open {} on a board", self.selection.len()), "B", |this, _, cx| {
                 this.toggle_board(cx)
             }));
+            entries.push(action("Float them over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));
         }
         if !entries.is_empty() {
             entries.push(Entry::Separator);
@@ -699,7 +717,7 @@ impl Gallery {
     }
 }
 
-const SHORTCUTS: [(&str, &str); 22] = [
+const SHORTCUTS: [(&str, &str); 23] = [
     ("Space, double-click", "Preview the item; Space again closes it"),
     ("K or a click, M", "In the preview of a video: play and pause, mute"),
     ("Enter", "Open with the default app"),
@@ -716,6 +734,7 @@ const SHORTCUTS: [(&str, &str); 22] = [
     ("Ctrl+V", "Import what was copied: files, a picture, links to X posts, pictures, videos or pages"),
     ("[ and ]", "Smaller and bigger tiles"),
     ("B", "A board of the selection, or of the folder"),
+    ("Shift+B", "The board in a window that floats over other apps, as a reference"),
     ("Right-click", "Everything that can be done to what is under the pointer"),
     ("Drag tiles", "Onto a folder, a tag or the trash; or out to another app"),
     ("Drag a folder", "Onto another to nest it, onto FOLDERS for the top level"),

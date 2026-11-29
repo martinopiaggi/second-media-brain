@@ -185,3 +185,81 @@ fn an_are_na_export_becomes_a_folder_of_items(cx: &mut TestAppContext) {
         assert_eq!(gallery.status.as_ref(), "Imported 1 item into a new folder");
     });
 }
+
+/// Pictures whose files aren't there: a board takes them, and no thumbnail is ever made of them.
+fn pictures(names: &[&str]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path());
+    for (at, name) in names.iter().enumerate() {
+        let picture = Item { kind: "image".into(), width: Some(400), height: Some(300), ..item(name, at as i64 + 1) };
+        library.write_item(&format!("picture{at}"), &picture).unwrap();
+    }
+    root
+}
+
+/// Does `run` to the floating board in `window`.
+fn with_overlay<R>(
+    window: gpui::AnyWindowHandle,
+    cx: &mut VisualTestContext,
+    run: impl FnOnce(&mut super::overlay::Overlay, &mut gpui::Window, &mut gpui::Context<super::overlay::Overlay>) -> R,
+) -> R {
+    window
+        .update(cx, |view, window, cx| {
+            let overlay = view.downcast::<super::overlay::Overlay>().expect("a floating board");
+            overlay.update(cx, |overlay, cx| run(overlay, window, cx))
+        })
+        .expect("the floating board's window is open")
+}
+
+#[gpui::test]
+fn a_board_floats_in_a_window_of_its_own_and_comes_back(cx: &mut TestAppContext) {
+    let dir = pictures(&["One", "Two", "Three"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+
+    cx.simulate_keystrokes("ctrl-a shift-b");
+    let floating = gallery.read_with(cx, |gallery, _| {
+        assert!(!gallery.board_open(), "the board left the gallery's window");
+        gallery.floating.clone()
+    });
+    assert_eq!(floating.len(), 1);
+    assert_eq!(cx.windows().len(), 2, "the board has a window of its own");
+
+    let mut board = VisualTestContext::from_window(floating[0], cx);
+    board.simulate_keystrokes("[ [");
+    let opacity = with_overlay(floating[0], cx, |overlay, _, _| overlay.look().opacity);
+    assert!((opacity - 0.8).abs() < 1e-3, "two steps fainter: {opacity}");
+
+    with_overlay(floating[0], cx, |overlay, window, cx| overlay.dock(window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1, "docking closes the floating window");
+    gallery.read_with(cx, |gallery, _| assert!(gallery.board_open(), "and brings the board back"));
+
+    cx.simulate_keystrokes("shift-b");
+    let floating = gallery.read_with(cx, |gallery, _| gallery.floating.clone());
+    assert_eq!(floating.len(), 1, "a closed floating board is forgotten");
+    with_overlay(floating[0], cx, |overlay, window, cx| overlay.close(window, cx));
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+    gallery.read_with(cx, |gallery, _| {
+        assert!(!gallery.board_open());
+        assert!((gallery.prefs.float.opacity - 0.8).abs() < 1e-3, "the next floating board looks the same");
+    });
+}
+
+#[gpui::test]
+fn the_gallery_takes_clicks_back_from_a_floating_board(cx: &mut TestAppContext) {
+    let dir = pictures(&["One", "Two"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a shift-b");
+    let floating = gallery.read_with(cx, |gallery, _| gallery.floating.clone());
+    let mut board = VisualTestContext::from_window(floating[0], cx);
+    board.simulate_keystrokes("ctrl-shift-t");
+    assert!(with_overlay(floating[0], cx, |overlay, _, _| overlay.lets_clicks_through()));
+    gallery.read_with(cx, |gallery, _| assert!(gallery.status.contains("Ctrl+Shift+T"), "it says how to undo it"));
+
+    gallery.update(cx, |gallery, cx| gallery.take_clicks_back(cx));
+    assert!(!with_overlay(floating[0], cx, |overlay, _, _| overlay.lets_clicks_through()));
+    gallery.read_with(cx, |gallery, _| assert_eq!(gallery.status.as_ref(), "The floating board takes clicks again"));
+}

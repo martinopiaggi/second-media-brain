@@ -22,6 +22,24 @@ pub struct Prefs {
     /// Folders open in the sidebar.
     pub expanded: BTreeSet<String>,
     pub tags_open: bool,
+    /// How the last floating board was left.
+    pub float: Float,
+}
+
+/// A floating board's look: how see-through it is, whether it stays above other programs, and where it was.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Float {
+    pub opacity: f32,
+    pub on_top: bool,
+    /// Left, top, width and height on the screen.
+    pub bounds: Option<[f32; 4]>,
+}
+
+impl Default for Float {
+    fn default() -> Self {
+        Float { opacity: 1., on_top: true, bounds: None }
+    }
 }
 
 impl Default for Prefs {
@@ -35,6 +53,7 @@ impl Default for Prefs {
             library: None,
             expanded: BTreeSet::new(),
             tags_open: true,
+            float: Float::default(),
         }
     }
 }
@@ -91,5 +110,6 @@ mod tests {
         assert!(!prefs.captions);
         assert!(prefs.tags_open);
         assert_eq!(prefs.library, Some(PathBuf::from("C:\\lib")));
+        assert_eq!(prefs.float, Float::default(), "a floating board starts opaque and on top");
     }
 }
