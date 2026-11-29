@@ -6,6 +6,7 @@ pub mod links;
 pub mod query;
 pub mod store;
 pub mod thumbs;
+pub mod video;
 pub mod zoom;
 
 mod shell;
