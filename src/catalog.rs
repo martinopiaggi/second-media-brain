@@ -77,6 +77,11 @@ impl Tile {
     pub fn is_visual(&self) -> bool {
         matches!(self.kind.as_str(), "image" | "gif" | "video")
     }
+
+    /// What its thumbnail is made from: a server's thumbnail, or else the file itself.
+    pub fn picture_source(&self) -> Option<&Path> {
+        self.thumb.as_deref().or(self.file.as_deref())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

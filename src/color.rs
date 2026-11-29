@@ -1,0 +1,278 @@
+//! Colour search over the pixels actually in a picture, as the web app does it (`server/src/color.js`): a weighted
+//! histogram in OKLab, where distance follows what people see, scored with a Gaussian so that an exact code ranks
+//! above a merely similar one and a small accent of the right colour still counts.
+
+use std::{
+    collections::{HashMap, HashSet},
+    path::PathBuf,
+    sync::LazyLock,
+};
+
+use rayon::prelude::*;
+
+use crate::{
+    catalog::Tile,
+    decode::{self, Fit},
+    thumbs::{Cache, Level},
+};
+
+/// Cells per OKLab axis: about 3 ΔE wide, under one just-noticeable difference.
+const BINS: usize = 24;
+const LAB_MIN: [f32; 3] = [-0.1, -0.4, -0.4];
+const LAB_MAX: [f32; 3] = [1.05, 0.4, 0.4];
+/// The Gaussian's width, in OKLab units: about one just-noticeable difference.
+const SIGMA: f32 = 0.045;
+/// A picture is that colour when at least this share of it is, as in the web app.
+pub const MIN_SCORE: f32 = 0.02;
+/// As many pixels as the web server samples: it shrinks pictures to fit 128 by 128.
+const SAMPLE: Fit = Fit::Area(128 * 128);
+
+/// The web app's starting swatches: a neutral ramp, then the hues people search for most.
+pub const RECOMMENDED: [&str; 8] =
+    ["#ffffff", "#808080", "#000000", "#e53935", "#fb8c00", "#43a047", "#1e88e5", "#8e24aa"];
+
+/// The colours of a picture: each occupied cell keeps the mean colour of its pixels, not the cell's centre, so a code
+/// is compared with what is really there. Weights add up to one.
+#[derive(Debug, Clone, Default, PartialEq)]
+pub struct Histogram {
+    cells: Vec<[f32; 4]>,
+}
+
+impl Histogram {
+    /// From pixels in GPUI's order, blue, green, red, alpha. Nearly transparent pixels don't count.
+    pub fn from_bgra(pixels: &[u8]) -> Histogram {
+        let mut sums = vec![[0f32; 4]; BINS * BINS * BINS];
+        let mut total = 0f32;
+        for pixel in pixels.chunks_exact(4).filter(|pixel| pixel[3] >= 16) {
+            let lab = oklab([pixel[2], pixel[1], pixel[0]]);
+            let cell = &mut sums[(bin(lab[0], 0) * BINS + bin(lab[1], 1)) * BINS + bin(lab[2], 2)];
+            cell[0] += lab[0];
+            cell[1] += lab[1];
+            cell[2] += lab[2];
+            cell[3] += 1.;
+            total += 1.;
+        }
+        let cells = sums
+            .into_iter()
+            .filter(|cell| cell[3] > 0.)
+            .map(|[l, a, b, count]| [l / count, a / count, b / count, count / total])
+            .collect();
+        Histogram { cells }
+    }
+
+    pub fn from_cells(cells: Vec<[f32; 4]>) -> Histogram {
+        Histogram { cells }
+    }
+
+    /// The share of the picture that is perceptually `lab`.
+    pub fn score(&self, lab: [f32; 3]) -> f32 {
+        let spread = 1. / (2. * SIGMA * SIGMA);
+        // Beyond about three and a half widths a cell can't change the ranking.
+        let reach = SIGMA * SIGMA * 12.;
+        self.cells
+            .iter()
+            .map(|&[l, a, b, weight]| {
+                let distance = (l - lab[0]).powi(2) + (a - lab[1]).powi(2) + (b - lab[2]).powi(2);
+                if distance > reach { 0. } else { weight * (-distance * spread).exp() }
+            })
+            .sum()
+    }
+}
+
+/// The colours of the items indexed so far, and which items were tried, so one whose picture can't be read isn't
+/// read again each time.
+#[derive(Debug, Default)]
+pub struct Index {
+    histograms: HashMap<String, Histogram>,
+    tried: HashSet<String>,
+}
+
+impl Index {
+    /// The items with a picture that haven't been tried yet, and their pictures.
+    pub fn missing(&self, tiles: &[Tile]) -> Vec<(String, PathBuf)> {
+        tiles
+            .iter()
+            .filter(|tile| !self.tried.contains(&tile.id))
+            .filter_map(|tile| Some((tile.id.clone(), tile.picture_source()?.to_path_buf())))
+            .collect()
+    }
+
+    /// Takes in what `index` made of `asked`.
+    pub fn add(&mut self, asked: impl IntoIterator<Item = String>, made: Vec<(String, Histogram)>) {
+        self.tried.extend(asked);
+        self.histograms.extend(made);
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Histogram> {
+        self.histograms.get(id)
+    }
+}
+
+/// Keeps the items at `places` that are `color`, and, when `rank`, puts those that are most so first.
+pub fn keep_matching(places: &mut Vec<usize>, tiles: &[Tile], index: &Index, color: [u8; 3], rank: bool) {
+    let lab = oklab(color);
+    let mut scored: Vec<(usize, f32)> = places
+        .iter()
+        .filter_map(|&at| Some((at, index.get(&tiles[at].id)?.score(lab))))
+        .filter(|&(_, score)| score >= MIN_SCORE)
+        .collect();
+    if rank {
+        scored.sort_by(|a, b| b.1.total_cmp(&a.1));
+    }
+    *places = scored.into_iter().map(|(at, _)| at).collect();
+}
+
+/// The histograms of the pictures, read from this device's thumbnails, which are made first where missing. A picture
+/// that can't be read is left out. Runs on threads below normal priority, so the window stays smooth meanwhile.
+pub fn index(pictures: Vec<(String, PathBuf)>, cache: &Cache) -> anyhow::Result<Vec<(String, Histogram)>> {
+    let pool = rayon::ThreadPoolBuilder::new().start_handler(|_| crate::thumbs::lower_priority()).build()?;
+    Ok(pool.install(|| {
+        pictures
+            .into_par_iter()
+            .filter_map(|(id, source)| {
+                let picture = cache.picture(&id, &source, Level::Small).ok()?;
+                let histogram = Histogram::from_bgra(&decode::shrink(&picture, SAMPLE).pixels);
+                Some((id, histogram))
+            })
+            .collect()
+    }))
+}
+
+/// `#rgb`, `#rrggbb`, `rrggbb` or `rgb(r, g, b)`, as the web app's colour field takes them.
+pub fn parse(text: &str) -> Option<[u8; 3]> {
+    let text = text.trim().to_ascii_lowercase();
+    if let Some(inner) = text.strip_prefix("rgba(").or_else(|| text.strip_prefix("rgb(")) {
+        let mut channels = inner.trim_end_matches(')').split(',').map(|part| part.trim().parse::<u8>().ok());
+        return Some([channels.next()??, channels.next()??, channels.next()??]);
+    }
+    let digits = text.strip_prefix('#').unwrap_or(&text);
+    if !digits.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return None;
+    }
+    let value = |hex: &str| u8::from_str_radix(hex, 16).ok();
+    match digits.len() {
+        3 => {
+            let doubled: String = digits.chars().flat_map(|digit| [digit, digit]).collect();
+            parse(&doubled)
+        }
+        6 => Some([value(&digits[0..2])?, value(&digits[2..4])?, value(&digits[4..6])?]),
+        _ => None,
+    }
+}
+
+pub fn to_hex([red, green, blue]: [u8; 3]) -> String {
+    format!("#{red:02x}{green:02x}{blue:02x}")
+}
+
+/// Björn Ottosson's OKLab: lightness about 0 to 1, a and b about -0.4 to 0.4.
+pub fn oklab([red, green, blue]: [u8; 3]) -> [f32; 3] {
+    let (r, g, b) = (LINEAR[red as usize], LINEAR[green as usize], LINEAR[blue as usize]);
+    let l = (0.412_221_47 * r + 0.536_332_55 * g + 0.051_445_995 * b).cbrt();
+    let m = (0.211_903_5 * r + 0.680_699_5 * g + 0.107_396_96 * b).cbrt();
+    let s = (0.088_302_46 * r + 0.281_718_85 * g + 0.629_978_7 * b).cbrt();
+    [
+        0.210_454_26 * l + 0.793_617_8 * m - 0.004_072_047 * s,
+        1.977_998_5 * l - 2.428_592_2 * m + 0.450_593_7 * s,
+        0.025_904_037 * l + 0.782_771_77 * m - 0.808_675_77 * s,
+    ]
+}
+
+/// sRGB bytes as linear light, worked out once rather than for every pixel.
+static LINEAR: LazyLock<[f32; 256]> = LazyLock::new(|| {
+    std::array::from_fn(|byte| {
+        let value = byte as f32 / 255.;
+        if value <= 0.040_45 { value / 12.92 } else { ((value + 0.055) / 1.055).powf(2.4) }
+    })
+});
+
+fn bin(value: f32, axis: usize) -> usize {
+    let share = (value - LAB_MIN[axis]) / (LAB_MAX[axis] - LAB_MIN[axis]);
+    ((share * BINS as f32).floor().max(0.) as usize).min(BINS - 1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn picture(colors: &[([u8; 3], usize)]) -> Vec<u8> {
+        colors.iter().flat_map(|&([r, g, b], count)| [b, g, r, 255].repeat(count)).collect()
+    }
+
+    #[test]
+    fn codes_are_read_the_way_the_web_app_reads_them() {
+        assert_eq!(parse("#1E88E5"), Some([0x1e, 0x88, 0xe5]));
+        assert_eq!(parse("1e88e5"), Some([0x1e, 0x88, 0xe5]));
+        assert_eq!(parse(" #f00 "), Some([255, 0, 0]));
+        assert_eq!(parse("rgb(30, 136, 229)"), Some([30, 136, 229]));
+        assert_eq!(parse("rgba(1,2,3,0.5)"), Some([1, 2, 3]));
+        assert_eq!(parse("rgb(300, 0, 0)"), None);
+        assert_eq!(parse("red"), None);
+        assert_eq!(parse("#12345"), None);
+        assert_eq!(to_hex([0x1e, 0x88, 0xe5]), "#1e88e5");
+    }
+
+    #[test]
+    fn oklab_matches_the_reference_values() {
+        let close = |got: [f32; 3], want: [f32; 3]| got.iter().zip(want).all(|(got, want)| (got - want).abs() < 1e-3);
+        assert!(close(oklab([255, 255, 255]), [1.0, 0.0, 0.0]));
+        assert!(close(oklab([0, 0, 0]), [0.0, 0.0, 0.0]));
+        assert!(close(oklab([255, 0, 0]), [0.627_955, 0.224_863, 0.125_846]));
+        assert!(close(oklab([0, 0, 255]), [0.452_014, -0.032_457, -0.311_528]));
+    }
+
+    #[test]
+    fn a_picture_scores_by_how_much_of_it_is_the_colour() {
+        let red = [229, 57, 53];
+        let histogram = Histogram::from_bgra(&picture(&[(red, 30), ([30, 136, 229], 70)]));
+        let total: f32 = histogram.cells.iter().map(|cell| cell[3]).sum();
+        assert!((total - 1.).abs() < 1e-5);
+        assert!((histogram.score(oklab(red)) - 0.3).abs() < 0.01);
+        assert!(histogram.score(oklab([235, 60, 50])) < histogram.score(oklab(red)), "the exact code ranks first");
+        assert!(histogram.score(oklab([67, 160, 71])) < MIN_SCORE, "green is not in it");
+    }
+
+    #[test]
+    fn transparent_pixels_are_not_a_colour() {
+        let mut pixels = picture(&[([0, 0, 0], 50)]);
+        pixels.extend([255, 255, 255, 0].repeat(50));
+        let histogram = Histogram::from_bgra(&pixels);
+        assert!((histogram.score(oklab([0, 0, 0])) - 1.).abs() < 1e-3);
+        assert_eq!(histogram.score(oklab([255, 255, 255])), 0.);
+    }
+
+    #[test]
+    fn matching_keeps_the_items_of_that_colour_most_first() {
+        let tile = |id: &str| Tile::from_item(id.into(), crate::catalog::tests::item(id, 1), None, None);
+        let tiles = vec![tile("mostly"), tile("none"), tile("some"), tile("unindexed")];
+        let red = [229, 57, 53];
+        let mut index = Index::default();
+        let made = vec![
+            ("mostly".to_string(), Histogram::from_bgra(&picture(&[(red, 90), ([0, 0, 0], 10)]))),
+            ("none".to_string(), Histogram::from_bgra(&picture(&[([0, 0, 0], 100)]))),
+            ("some".to_string(), Histogram::from_bgra(&picture(&[(red, 20), ([0, 0, 0], 80)]))),
+        ];
+        let ids: Vec<String> = made.iter().map(|(id, _)| id.clone()).collect();
+        index.add(ids, made);
+        let mut ranked = vec![0, 1, 2, 3];
+        keep_matching(&mut ranked, &tiles, &index, red, true);
+        assert_eq!(ranked, [0, 2]);
+        let mut kept = vec![2, 1, 0];
+        keep_matching(&mut kept, &tiles, &index, red, false);
+        assert_eq!(kept, [2, 0], "without ranking, the order stays");
+    }
+
+    #[test]
+    fn the_index_asks_only_for_pictures_not_tried_yet() {
+        let mut tiles: Vec<Tile> = ["a", "b", "c"]
+            .iter()
+            .map(|id| Tile::from_item(id.to_string(), crate::catalog::tests::item(id, 1), None, None))
+            .collect();
+        tiles[0].file = Some("a.jpg".into());
+        tiles[1].thumb = Some("b.webp".into());
+        let mut index = Index::default();
+        let missing = index.missing(&tiles);
+        assert_eq!(missing, [("a".to_string(), PathBuf::from("a.jpg")), ("b".to_string(), PathBuf::from("b.webp"))]);
+        index.add(missing.into_iter().map(|(id, _)| id), Vec::new());
+        assert!(index.missing(&tiles).is_empty(), "a picture that couldn't be read isn't read again");
+    }
+}

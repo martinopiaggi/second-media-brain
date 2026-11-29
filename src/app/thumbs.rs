@@ -349,9 +349,8 @@ impl Thumbs {
     }
 }
 
-/// What a thumbnail is made from: a server's thumbnail, or else the file itself.
 pub fn source(tile: &Tile) -> Option<PathBuf> {
-    tile.thumb.clone().or_else(|| tile.file.clone())
+    tile.picture_source().map(Path::to_path_buf)
 }
 
 pub fn to_image(picture: Bgra) -> Option<Arc<RenderImage>> {

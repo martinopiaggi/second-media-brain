@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod color;
 pub mod decode;
 pub mod layout;
 pub mod query;

@@ -1,4 +1,5 @@
 mod board;
+mod colors;
 mod grid;
 mod input;
 mod inspector;
@@ -19,6 +20,7 @@ use std::{
 
 use abacus_desktop::{
     catalog::{Catalog, Folder, Tile},
+    color,
     layout::{Direction, Layout},
     query::{self, Query, SortKey, Stats, Tree, View},
     store::{self, Field, Store},
@@ -30,6 +32,7 @@ use gpui::{
 
 use board::Board;
 use grid::Grid;
+use input::{InputEvent, TextInput};
 use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
 use prefs::{MAX_TILE, MIN_TILE, Prefs};
@@ -74,6 +77,11 @@ pub struct Gallery {
     pub(super) folder_counts: HashMap<String, usize>,
     /// The item each folder shows on its card: the newest one with a picture.
     pub(super) covers: HashMap<String, usize>,
+    /// The colours of the pictures, for search by colour, read the first time a colour is searched.
+    colors: color::Index,
+    pub(super) indexing_colors: bool,
+    /// The Filter menu's field for a colour code.
+    color_code: Entity<TextInput>,
     pub(super) selection: HashSet<String>,
     anchor: Option<String>,
     pub(super) prefs: Prefs,
@@ -119,7 +127,11 @@ impl Gallery {
         let sidebar = cx.new(|cx| Sidebar::new(&this, window, cx));
         let grid = cx.new(|cx| Grid::new(&this, thumbs.clone(), focus.clone(), cx));
         let inspector = cx.new(|cx| Inspector::new(&this, thumbs.clone(), window, cx));
+        let color_code = cx.new(|cx| TextInput::new("#1e88e5", window, cx));
         let subscriptions = vec![
+            cx.subscribe_in(&color_code, window, |this, _, event: &InputEvent, window, cx| {
+                this.on_color_code(*event, window, cx)
+            }),
             cx.subscribe(&thumbs, |this, _, event: &ThumbsEvent, cx| {
                 let ThumbsEvent::Failed(message) = event;
                 this.status = message.clone().into();
@@ -141,6 +153,9 @@ impl Gallery {
             tags: Vec::new(),
             folder_counts: HashMap::new(),
             covers: HashMap::new(),
+            colors: color::Index::default(),
+            indexing_colors: false,
+            color_code,
             selection: HashSet::new(),
             anchor: None,
             prefs,
@@ -179,6 +194,11 @@ impl Gallery {
             self.query.view = View::All;
         }
         self.shown = query::matching(&self.tiles, &self.folder_ids, &self.query);
+        if let Some(color) = self.query.color.as_deref().and_then(color::parse) {
+            // With words searched, the sort keeps its order and the colour only filters, as in the web app.
+            let rank = self.query.text.trim().is_empty();
+            color::keep_matching(&mut self.shown, &self.tiles, &self.colors, color, rank);
+        }
         self.places = self.shown.iter().enumerate().map(|(place, &at)| (self.tiles[at].id.clone(), place)).collect();
         self.stats = query::stats(&self.tiles, &self.folder_ids);
         self.tags = query::tag_counts(&self.tiles);
@@ -748,6 +768,9 @@ impl Gallery {
                 }
                 .into();
                 this.refresh();
+                if this.query.color.is_some() {
+                    this.index_colors(cx);
+                }
                 cx.notify();
             });
         })
@@ -818,6 +841,8 @@ impl Gallery {
         self.folders = catalog.folders;
         self.query.view = View::All;
         self.query.text.clear();
+        self.query.color = None;
+        self.colors = color::Index::default();
         self.selection.clear();
         self.anchor = None;
         self.refresh();

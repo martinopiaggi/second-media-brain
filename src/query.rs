@@ -53,6 +53,8 @@ pub struct Query {
     pub kinds: Vec<String>,
     pub source: Option<String>,
     pub min_rating: u8,
+    /// `#rrggbb`: only pictures that really hold the colour. The gallery applies it, from its colour index.
+    pub color: Option<String>,
     pub sort: SortKey,
     pub descending: bool,
     pub seed: u64,
@@ -66,6 +68,7 @@ impl Default for Query {
             kinds: Vec::new(),
             source: None,
             min_rating: 0,
+            color: None,
             sort: SortKey::Created,
             descending: true,
             seed: 1,
@@ -76,7 +79,10 @@ impl Default for Query {
 impl Query {
     /// How many filters narrow the view, each type counting as one, as the web app counts them.
     pub fn filters(&self) -> usize {
-        self.kinds.len() + usize::from(self.source.is_some()) + usize::from(self.min_rating > 0)
+        self.kinds.len()
+            + usize::from(self.source.is_some())
+            + usize::from(self.min_rating > 0)
+            + usize::from(self.color.is_some())
     }
 
     /// Whether words or filters hide part of the view, so an empty grid means "no matches", not "nothing here".

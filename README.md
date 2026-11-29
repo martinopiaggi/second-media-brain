@@ -19,7 +19,8 @@ A library is either the new layout (`metadata/` and `files/`) or the old one (`l
 
 ## What it does
 
-- **Browse:** All, Uncategorized, Untagged, Trash, folders and tags, with counts. Waterfall, justified or grid layout, with or without names. Search reads names, notes, post text and tags (`#tag` matches tags only). Sort; filter by type, source and rating.
+- **Browse:** All, Uncategorized, Untagged, Trash, folders and tags, with counts. Waterfall, justified or grid layout, with or without names. Search reads names, notes, post text and tags (`#tag` matches tags only). Sort; filter by type, source, rating and colour.
+- **Search by colour:** the web app's swatches in the Filter menu, or any code (`#1e88e5`, `#f00`, `rgb(30, 136, 229)`). It finds the pictures that hold the colour, most of it first, as the web app does: each picture's colours are read once a session from its thumbnail, into a histogram in OKLab, in about half a second for four thousand pictures.
 - **Scroll:** the wheel glides; the scrollbar drags; Page Up, Page Down, Home and End jump. Tiles never show up empty, however fast or far the grid moves (see below).
 - **Folders nest:** open and close them in the sidebar (it remembers which are open), see a folder's subfolders as cards above its items, go back up through the path in the toolbar. Create, rename (double-click), colour, delete. Drag a folder onto another to nest it, onto FOLDERS for the top level.
 - **Select and edit:** click, Ctrl+click, Shift+click, a rubber band, Ctrl+A, arrow keys. Rating, name, tags, notes and folders for one item or many, in text fields with a cursor, selection and the clipboard. Trash, restore, delete forever, empty the trash.
@@ -43,7 +44,8 @@ To measure:
 - `cargo run --release --example bench` times opening the library and making every thumbnail. Run it twice: the first run may be filling the cache, the second reads it.
 - `ABACUS_BENCH=scroll` makes the app scroll itself, a long glide and then jumps like a dragged scrollbar, and print how long frames took and how many tiles were drawn sharp, as a preview, or blank.
 - `cargo run --release --example probe` decodes every video, AVIF and SVG in the default library and reports what fails.
+- `cargo run --release --example colors` times reading every picture's colours and, for an old library whose server indexed them, compares the matches with the web app's. On the library this was built with they agree on 84 to 96% of the pictures for each swatch.
 
 ## Not ported yet
 
-Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Masonry and grid modes on boards. Search by colour and semantic search, which need the server's indexes. Settings: appearance, providers, API keys.
+Importing links (X posts, Are.na, web pages): those importers live in the web server. Playing videos inside the app. Masonry and grid modes on boards. Semantic search, which needs an embedding service. Settings: appearance, providers, API keys.

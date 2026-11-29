@@ -269,7 +269,7 @@ fn make(cache: &Cache, job: &Job) -> anyhow::Result<Pictures> {
 }
 
 /// The grid must win every contest for the processor, or scrolling would stutter while thumbnails are made.
-fn lower_priority() {
+pub(crate) fn lower_priority() {
     #[cfg(windows)]
     // SAFETY: changes only the calling thread's scheduling priority, through its pseudo-handle.
     unsafe {

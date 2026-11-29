@@ -847,7 +847,9 @@ fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
 fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
     let query = &gallery.query;
     let filtered = query.is_filtered();
-    let (title, hint) = if filtered {
+    let (title, hint) = if gallery.indexing_colors && query.color.is_some() {
+        ("Reading the pictures' colours\u{2026}", "Once for each picture, from its thumbnail.")
+    } else if filtered {
         ("No matches", "Try other words, or clear the filters.")
     } else {
         match &query.view {

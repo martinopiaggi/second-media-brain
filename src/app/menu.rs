@@ -65,6 +65,9 @@ enum Entry {
     Label(&'static str),
     Sources,
     Stars,
+    /// The colours to search by, and a field for any other.
+    Swatches,
+    ColorCode,
     Separator,
 }
 
@@ -74,6 +77,7 @@ impl Entry {
             Entry::Separator => SEPARATOR,
             Entry::Label(_) => 24.,
             Entry::Sources => 64.,
+            Entry::ColorCode => 36.,
             _ => ROW,
         }
     }
@@ -191,6 +195,7 @@ impl Gallery {
         }
         entries.extend([Entry::Separator, Entry::Label("SOURCE"), Entry::Sources]);
         entries.extend([Entry::Separator, Entry::Label("MINIMUM RATING"), Entry::Stars]);
+        entries.extend([Entry::Separator, Entry::Label("COLOUR"), Entry::Swatches, Entry::ColorCode]);
         if self.query.filters() > 0 {
             entries.push(Entry::Separator);
             entries.push(action("Clear all filters", "", |this, _, cx| {
@@ -201,7 +206,8 @@ impl Gallery {
                         query.min_rating = 0;
                     },
                     cx,
-                )
+                );
+                this.set_color(None, cx);
             }));
         }
         entries
@@ -349,6 +355,8 @@ impl Gallery {
                     .into_any_element(),
                 Entry::Sources => self.source_row(cx),
                 Entry::Stars => self.rating_row(cx),
+                Entry::Swatches => self.swatch_row(cx),
+                Entry::ColorCode => self.color_code_row(),
                 Entry::Action { label, hint, danger, checked, keep_open, run } => div()
                     .id(("menu", index))
                     .h(px(ROW))
