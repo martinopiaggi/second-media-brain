@@ -1,9 +1,9 @@
 use std::collections::HashSet;
 
-use abacus_desktop::{catalog::Tile, query::View, store::FOLDER_COLORS};
+use abacus_desktop::{catalog::Tile, color, query::View, store::FOLDER_COLORS};
 use gpui::{
-    AnyElement, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit, Subscription, WeakEntity, Window,
-    div, img, prelude::*, px, rgb,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
+    Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
 };
 
 use super::{
@@ -107,6 +107,9 @@ impl Inspector {
             self.editing = item_id;
             self.tag.update(cx, |tag, cx| tag.set_text("", cx));
             self.previewed = false;
+            if let Some(id) = self.editing.clone() {
+                self.with_gallery(cx, |gallery, cx| gallery.request_palette(&id, cx));
+            }
         }
         if let Some((_, name, notes)) = item {
             for (field, text) in [(Fields::Name, name), (Fields::Notes, notes)] {
@@ -235,6 +238,7 @@ impl Inspector {
                         this.with_gallery(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
                     })),
             )
+            .children(self.palette_row(gallery, &tile.id, cx))
             .child(self.name.clone())
             .child(stars("rate", tile.rating, self.rate()))
             .child(div().flex().flex_col().gap(px(4.)).children(details))
@@ -294,6 +298,37 @@ impl Inspector {
                     })
                     .children(self.trash_buttons(trashed, cx)),
             )
+    }
+
+    /// The picture's main colours, each as wide as it is common. Clicking one shows the pictures that hold it, as in
+    /// the web app; Alt+click copies its code.
+    fn palette_row(&self, gallery: &Gallery, id: &str, cx: &Context<Self>) -> Option<Div> {
+        let swatches = gallery.colors.palette(id).filter(|swatches| !swatches.is_empty())?;
+        let weights: Vec<f32> = swatches.iter().map(|swatch| (swatch.share * 10.).max(0.6)).collect();
+        let total: f32 = weights.iter().sum();
+        let cells = swatches.iter().zip(weights).enumerate().map(|(index, (swatch, weight))| {
+            let picked = swatch.rgb;
+            let [red, green, blue] = picked;
+            div()
+                .id(("palette", index))
+                .h_full()
+                .w(relative(weight / total))
+                .bg(rgb(u32::from_be_bytes([0, red, green, blue])))
+                .cursor_pointer()
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    let code = color::to_hex(picked);
+                    if event.modifiers().alt {
+                        cx.write_to_clipboard(ClipboardItem::new_string(code.clone()));
+                        this.with_gallery(cx, |gallery, cx| {
+                            gallery.status = format!("Copied {code}").into();
+                            cx.notify();
+                        });
+                    } else {
+                        this.with_gallery(cx, |gallery, cx| gallery.set_color(Some(picked), cx));
+                    }
+                }))
+        });
+        Some(div().h(px(22.)).flex().flex_row().rounded(px(6.)).overflow_hidden().children(cells))
     }
 
     fn selection_panel(&self, gallery: &Gallery, cx: &Context<Self>) -> Div {

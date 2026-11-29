@@ -4,7 +4,7 @@
 
 use std::{
     collections::{HashMap, HashSet},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::LazyLock,
 };
 
@@ -79,12 +79,20 @@ impl Histogram {
     }
 }
 
+/// One of a picture's main colours, and the share of the picture it covers.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Swatch {
+    pub rgb: [u8; 3],
+    pub share: f32,
+}
+
 /// The colours of the items indexed so far, and which items were tried, so one whose picture can't be read isn't
-/// read again each time.
+/// read again each time. Also the main colours of the items someone looked at: None while they are being read.
 #[derive(Debug, Default)]
 pub struct Index {
     histograms: HashMap<String, Histogram>,
     tried: HashSet<String>,
+    palettes: HashMap<String, Option<Vec<Swatch>>>,
 }
 
 impl Index {
@@ -105,6 +113,23 @@ impl Index {
 
     pub fn get(&self, id: &str) -> Option<&Histogram> {
         self.histograms.get(id)
+    }
+
+    pub fn palette(&self, id: &str) -> Option<&[Swatch]> {
+        self.palettes.get(id)?.as_deref()
+    }
+
+    /// Notes that the item's main colours are being read. False when they were already asked for.
+    pub fn ask_palette(&mut self, id: &str) -> bool {
+        if self.palettes.contains_key(id) {
+            return false;
+        }
+        self.palettes.insert(id.to_string(), None);
+        true
+    }
+
+    pub fn add_palette(&mut self, id: String, swatches: Vec<Swatch>) {
+        self.palettes.insert(id, Some(swatches));
     }
 }
 
@@ -136,6 +161,77 @@ pub fn index(pictures: Vec<(String, PathBuf)>, cache: &Cache) -> anyhow::Result<
             })
             .collect()
     }))
+}
+
+/// The main colours of the item's picture, read from its thumbnail.
+pub fn palette_of(id: &str, source: &Path, cache: &Cache) -> anyhow::Result<Vec<Swatch>> {
+    let picture = cache.picture(id, source, Level::Small)?;
+    Ok(palette(&decode::shrink(&picture, Fit::Edge(56)).pixels))
+}
+
+/// Up to six main colours, most of the picture first, as the web server finds them (`extractPalette`): k-means in
+/// RGB, seeded deterministically with the farthest pixels, clusters closer than a near twin merged, and none under
+/// 2% of the picture. `pixels` are blue, green, red, alpha, as GPUI keeps them.
+pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
+    const CLUSTERS: usize = 6;
+    let points: Vec<[f32; 3]> =
+        pixels.chunks_exact(4).map(|pixel| [pixel[2] as f32, pixel[1] as f32, pixel[0] as f32]).collect();
+    if points.is_empty() {
+        return Vec::new();
+    }
+    let nearest = |centers: &[[f32; 3]], point: &[f32; 3]| -> (usize, f32) {
+        centers
+            .iter()
+            .map(|center| apart(point, center))
+            .enumerate()
+            .fold((0, f32::INFINITY), |best, (at, distance)| if distance < best.1 { (at, distance) } else { best })
+    };
+    let mut centers = vec![points[points.len() / 2]];
+    while centers.len() < CLUSTERS {
+        let farthest = points.iter().enumerate().step_by(3).fold((0, -1.), |best, (at, point)| {
+            let distance = nearest(&centers, point).1;
+            if distance > best.1 { (at, distance) } else { best }
+        });
+        centers.push(points[farthest.0]);
+    }
+    let mut counts = vec![0usize; CLUSTERS];
+    for _ in 0..10 {
+        let mut sums = vec![[0f32; 3]; CLUSTERS];
+        counts.fill(0);
+        for point in &points {
+            let (at, _) = nearest(&centers, point);
+            (0..3).for_each(|channel| sums[at][channel] += point[channel]);
+            counts[at] += 1;
+        }
+        for ((center, sum), &count) in centers.iter_mut().zip(&sums).zip(&counts) {
+            if count > 0 {
+                *center = sum.map(|total| total / count as f32);
+            }
+        }
+    }
+    let mut clusters: Vec<([f32; 3], usize)> =
+        centers.into_iter().zip(counts).filter(|&(_, count)| count > 0).collect();
+    clusters.sort_by(|a, b| b.1.cmp(&a.1));
+    let mut merged: Vec<([f32; 3], usize)> = Vec::new();
+    for (center, count) in clusters {
+        match merged.iter_mut().find(|(kept, _)| apart(kept, &center) < 18. * 18. * 3.) {
+            Some(near) => near.1 += count,
+            None => merged.push((center, count)),
+        }
+    }
+    let total = points.len() as f32;
+    merged
+        .into_iter()
+        .map(|(center, count)| Swatch { rgb: center.map(|value| value.round() as u8), share: count as f32 / total })
+        .filter(|swatch| swatch.share >= 0.02)
+        .take(CLUSTERS)
+        .collect()
+}
+
+/// The server's distance between two colours: green counts most, then red, then blue, as the eye weighs them.
+fn apart(a: &[f32; 3], b: &[f32; 3]) -> f32 {
+    let (red, green, blue) = ((a[0] - b[0]).powi(2), (a[1] - b[1]).powi(2), (a[2] - b[2]).powi(2));
+    red * 0.3 + green * 0.59 + blue * 0.11 + (red + green + blue) * 0.3
 }
 
 /// `#rgb`, `#rrggbb`, `rrggbb` or `rgb(r, g, b)`, as the web app's colour field takes them.
@@ -259,6 +355,28 @@ mod tests {
         let mut kept = vec![2, 1, 0];
         keep_matching(&mut kept, &tiles, &index, red, false);
         assert_eq!(kept, [2, 0], "without ranking, the order stays");
+    }
+
+    #[test]
+    fn a_palette_is_the_main_colours_most_first() {
+        let swatches = palette(&picture(&[([229, 57, 53], 60), ([30, 136, 229], 39), ([0, 255, 0], 1)]));
+        let colors: Vec<[u8; 3]> = swatches.iter().map(|swatch| swatch.rgb).collect();
+        assert_eq!(colors, [[229, 57, 53], [30, 136, 229]], "1% of green is too little to name");
+        assert!((swatches[0].share - 0.6).abs() < 1e-6);
+        let shades = palette(&picture(&[([200, 30, 30], 50), ([205, 32, 30], 50)]));
+        assert_eq!(shades.len(), 1, "near twins are one colour");
+        assert!((shades[0].share - 1.).abs() < 1e-6);
+        assert!(palette(&[]).is_empty());
+    }
+
+    #[test]
+    fn a_palette_is_asked_for_once() {
+        let mut index = Index::default();
+        assert!(index.ask_palette("a"));
+        assert!(!index.ask_palette("a"));
+        assert_eq!(index.palette("a"), None, "still being read");
+        index.add_palette("a".into(), vec![Swatch { rgb: [1, 2, 3], share: 1. }]);
+        assert_eq!(index.palette("a").map(<[Swatch]>::len), Some(1));
     }
 
     #[test]

@@ -1,6 +1,8 @@
 //! Search by colour: the swatches and the colour code in the Filter menu, and the index of the pictures' colours they
 //! search, read from this device's thumbnails the first time a colour is asked for.
 
+use std::path::Path;
+
 use abacus_desktop::color::{self, RECOMMENDED};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px, rgb};
 
@@ -50,6 +52,29 @@ impl Gallery {
                     this.refresh();
                     cx.emit(GalleryEvent::ViewChanged);
                 }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// Reads the main colours of the item's picture in the background, the first time it is asked for.
+    pub(super) fn request_palette(&mut self, id: &str, cx: &mut Context<Self>) {
+        let Some(source) = self.tile(id).and_then(|tile| tile.picture_source()).map(Path::to_path_buf) else { return };
+        if !self.colors.ask_palette(id) {
+            return;
+        }
+        let cache = self.thumbs.read(cx).cache().clone();
+        let id = id.to_string();
+        let task = cx.background_spawn({
+            let id = id.clone();
+            async move { color::palette_of(&id, &source, &cache) }
+        });
+        cx.spawn(async move |this, cx| {
+            // A picture that can't be read has no colours to show; its thumbnail says so already.
+            let swatches = task.await.unwrap_or_default();
+            let _ = this.update(cx, |this, cx| {
+                this.colors.add_palette(id, swatches);
                 cx.notify();
             });
         })
@@ -211,6 +236,21 @@ mod tests {
         gallery.read_with(cx, |gallery, cx| {
             assert_eq!(names(gallery).len(), 3);
             assert_eq!(gallery.color_code.read(cx).text(), "");
+        });
+    }
+
+    #[gpui::test]
+    fn an_item_shows_its_main_colours(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = pictures(&[("Tomato", RED)]);
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update(cx, |gallery, cx| gallery.select_only("item0", cx));
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            let swatches = gallery.colors.palette("item0").expect("the inspector asked for them");
+            assert_eq!(swatches.len(), 1);
+            assert!(swatches[0].rgb.iter().zip(RED).all(|(got, want)| got.abs_diff(want) <= 3));
         });
     }
 }
