@@ -767,56 +767,6 @@ impl Gallery {
 
     // Import and libraries.
 
-    pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
-        if files.is_empty() {
-            self.status = "Only files can be imported".into();
-            cx.notify();
-            return;
-        }
-        let root = self.store.root().to_path_buf();
-        let folder = match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        };
-        self.status = format!("Importing {}…", plural(files.len())).into();
-        cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let store = Store::open(&root);
-            files
-                .iter()
-                .map(|path| store.import(path, folder.as_deref()).map_err(|err| format!("{}: {err:#}", path.display())))
-                .collect::<Vec<_>>()
-        });
-        cx.spawn(async move |this, cx| {
-            let results = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let mut added = 0;
-                let mut failures = Vec::new();
-                for result in results {
-                    match result {
-                        Ok(tile) => {
-                            this.tiles.push(tile);
-                            added += 1;
-                        }
-                        Err(err) => failures.push(err),
-                    }
-                }
-                this.status = match failures.first() {
-                    Some(err) => format!("Imported {added}, {} failed: {err}", failures.len()),
-                    None => format!("Imported {}", plural(added)),
-                }
-                .into();
-                this.refresh();
-                if this.query.color.is_some() {
-                    this.index_colors(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
     pub(super) fn import_dialog(&mut self, cx: &mut Context<Self>) {
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,

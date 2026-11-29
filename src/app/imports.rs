@@ -1,6 +1,11 @@
-use std::collections::HashSet;
+use std::{
+    collections::HashSet,
+    path::{Path, PathBuf},
+};
 
 use abacus_desktop::{
+    arena,
+    catalog::Tile,
     links::{self, Done},
     query::View,
     store::{Media, NewItem, Store},
@@ -8,13 +13,16 @@ use abacus_desktop::{
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AppContext, ClipboardEntry, Context, Image};
 
-use super::Gallery;
+use super::{Gallery, theme::plural};
 
-/// How a link import is going, as its targets finish one by one.
+/// How an import is going: links finish one by one, files all at once.
+#[derive(Default)]
 struct Progress {
     total: usize,
     finished: usize,
     added: usize,
+    /// Folders made for the channels of Are.na exports.
+    folders: usize,
     skipped: usize,
     failures: Vec<String>,
 }
@@ -24,9 +32,10 @@ impl Progress {
         if self.finished < self.total {
             return format!("Importing {} of {}\u{2026}", self.finished + 1, links_count(self.total));
         }
-        let mut parts = vec![match self.added {
-            1 => "Imported 1 item".to_string(),
-            count => format!("Imported {count} items"),
+        let mut parts = vec![match self.folders {
+            0 => format!("Imported {}", plural(self.added)),
+            1 => format!("Imported {} into a new folder", plural(self.added)),
+            count => format!("Imported {} into {count} new folders", plural(self.added)),
         }];
         if self.skipped > 0 {
             parts.push(format!("{} already in the library", self.skipped));
@@ -68,9 +77,8 @@ impl Gallery {
             cx.notify();
             return;
         }
-        let known: HashSet<String> =
-            self.tiles.iter().filter(|tile| tile.trashed.is_none()).filter_map(|tile| tile.media_url.clone()).collect();
-        let mut progress = Progress { total: targets.len(), finished: 0, added: 0, skipped: 0, failures: Vec::new() };
+        let known = self.known_media();
+        let mut progress = Progress { total: targets.len(), ..Progress::default() };
         let (sender, mut receiver) = mpsc::unbounded::<Done>();
         let started = links::start(targets, self.store.root().to_path_buf(), self.open_folder(), known, move |done| {
             // Only fails once the window is gone, when nobody is waiting for the result any more.
@@ -132,6 +140,63 @@ impl Gallery {
         .detach();
     }
 
+    /// Copies files into the open folder, as items. An Are.na export becomes a folder of items for each of its
+    /// channels, inside the open folder, as the web app imports one.
+    pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
+        if files.is_empty() {
+            self.status = "Only files can be imported".into();
+            cx.notify();
+            return;
+        }
+        let root = self.store.root().to_path_buf();
+        let folder = self.open_folder();
+        let mut known = self.known_media();
+        self.status = format!("Importing {}\u{2026}", plural(files.len())).into();
+        cx.notify();
+        let task = cx.background_spawn(async move {
+            let store = Store::open(&root);
+            files.iter().map(|path| import_file(&store, path, folder.as_deref(), &mut known)).collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let imported = task.await;
+            let _ = this.update(cx, |this, cx| this.absorb_files(imported, cx));
+        })
+        .detach();
+    }
+
+    fn absorb_files(&mut self, imported: Vec<Imported>, cx: &mut Context<Self>) {
+        let mut progress = Progress { total: imported.len(), finished: imported.len(), ..Progress::default() };
+        for result in imported {
+            match result {
+                Imported::Item(tile) => {
+                    self.tiles.push(tile);
+                    progress.added += 1;
+                }
+                Imported::Export(summary) => {
+                    progress.added += summary.added.len();
+                    progress.folders += summary.folders.len();
+                    progress.skipped += summary.skipped;
+                    progress.failures.extend(summary.failures);
+                    self.tiles.extend(summary.added);
+                    self.folders.extend(summary.folders);
+                }
+                Imported::Failed(err) => progress.failures.push(err),
+            }
+        }
+        self.status = progress.status().into();
+        self.refresh();
+        if self.query.color.is_some() {
+            self.index_colors(cx);
+        }
+        cx.notify();
+    }
+
+    /// The media addresses of what is in the library, outside the trash: importing one again skips it.
+    fn known_media(&self) -> HashSet<String> {
+        self.tiles.iter().filter(|tile| tile.trashed.is_none()).filter_map(|tile| tile.media_url.clone()).collect()
+    }
+
     /// Where imports go: the folder on screen, if it is one.
     fn open_folder(&self) -> Option<String> {
         match &self.query.view {
@@ -139,6 +204,22 @@ impl Gallery {
             _ => None,
         }
     }
+}
+
+enum Imported {
+    Item(Tile),
+    Export(arena::Summary),
+    Failed(String),
+}
+
+fn import_file(store: &Store, path: &Path, folder: Option<&str>, known: &mut HashSet<String>) -> Imported {
+    let failed = |err: anyhow::Error| Imported::Failed(format!("{}: {err:#}", path.display()));
+    let zip = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
+    // A zip that isn't an export, or can't be read as one, is kept as the file it is, as the web app keeps it.
+    if zip && let Ok(Some(channels)) = arena::read(path) {
+        return arena::import(path, &channels, store, folder, known).map_or_else(failed, Imported::Export);
+    }
+    store.import(path, folder).map_or_else(failed, Imported::Item)
 }
 
 fn links_count(count: usize) -> String {

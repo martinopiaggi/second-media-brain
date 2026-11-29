@@ -1,4 +1,5 @@
 pub mod appearance;
+pub mod arena;
 pub mod catalog;
 pub mod color;
 pub mod decode;

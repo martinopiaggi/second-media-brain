@@ -158,3 +158,30 @@ fn a_narrow_window_folds_the_view_buttons_into_a_menu(cx: &mut TestAppContext) {
     let menu = cx.debug_bounds("view-menu").unwrap();
     assert!(menu.right() <= gpui::px(960.), "the menu button is inside the window: {menu:?}");
 }
+
+#[gpui::test]
+fn an_are_na_export_becomes_a_folder_of_items(cx: &mut TestAppContext) {
+    use std::io::Write;
+
+    let dir = library(&["Alpha"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let export = dir.path().join("channel.zip");
+    let mut zip = zip::ZipWriter::new(std::fs::File::create(&export).unwrap());
+    zip.start_file("trips-a1b2c3d4e5.csv", zip::write::SimpleFileOptions::default()).unwrap();
+    zip.write_all(b"ID,Filename,Title,Description,Created At,Updated At,Source\n7,,A page,,,,https://example.com\n")
+        .unwrap();
+    zip.finish().unwrap();
+
+    let paths = gpui::ExternalPaths(vec![export].into());
+    cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(paths)] });
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    gallery.read_with(cx, |gallery, _| {
+        let folder = gallery.folders.iter().find(|folder| folder.name == "trips").expect("the channel's folder");
+        let page = gallery.tiles.iter().find(|tile| tile.name == "A page").expect("the block's item");
+        assert_eq!((page.kind.as_str(), page.source.as_str()), ("bookmark", "arena"));
+        assert_eq!(page.folders, [folder.id.clone()]);
+        assert_eq!(gallery.status.as_ref(), "Imported 1 item into a new folder");
+    });
+}
