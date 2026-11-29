@@ -466,7 +466,12 @@ impl Grid {
         let count = if selected { gallery.selection.len() } else { 1 };
         let weak = self.gallery.clone();
         let picture = match thumbs.picture(&tile.id) {
-            Some(image) => img(image.clone()).size_full().object_fit(fit).rounded(px(8.)).into_any_element(),
+            Some(image) => img(image.clone())
+                .size_full()
+                .aspect_ratio(rect.w / face_height)
+                .object_fit(fit)
+                .rounded(px(8.))
+                .into_any_element(),
             None => placeholder(tile, thumbs.has_failed(&tile.id)).into_any_element(),
         };
 
@@ -588,7 +593,11 @@ impl Grid {
                             .justify_center()
                             .text_color(rgb(FAINT))
                             .child(match cover {
-                                Some(image) => img(image).size_full().object_fit(ObjectFit::Cover).into_any_element(),
+                                Some(image) => img(image)
+                                    .size_full()
+                                    .aspect_ratio(card_width / CARD_COVER)
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element(),
                                 None => div().text_xl().child("\u{1f4c1}").into_any_element(),
                             }),
                     )

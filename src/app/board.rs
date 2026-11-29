@@ -368,7 +368,9 @@ impl Render for Board {
                     .bg(rgb(RAISED))
                     .cursor_pointer()
                     .when_some(thumbs.picture(id).cloned(), |item, image| {
-                        item.child(img(image).size_full().object_fit(ObjectFit::Cover))
+                        item.child(
+                            img(image).size_full().aspect_ratio((spot.w / spot.h) as f32).object_fit(ObjectFit::Cover),
+                        )
                     })
                     .when(selected, |item| item.border_2().border_color(rgb(ACCENT)))
                     .on_mouse_down(

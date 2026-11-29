@@ -7,7 +7,7 @@ use gpui::{
 };
 
 use super::{
-    Gallery,
+    Gallery, INSPECTOR,
     input::{InputEvent, TextInput},
     menu::Confirm,
     read,
@@ -15,6 +15,9 @@ use super::{
     theme::*,
     thumbs::Thumbs,
 };
+
+/// The preview's size: the panel's width inside its border and padding, and a fixed height.
+const PREVIEW: (f32, f32) = (INSPECTOR - 29., 180.);
 
 pub struct Inspector {
     gallery: WeakEntity<Gallery>,
@@ -215,14 +218,18 @@ impl Inspector {
             .child(
                 div()
                     .id("preview")
-                    .h(px(180.))
+                    .h(px(PREVIEW.1))
                     .w_full()
                     .rounded(px(8.))
                     .bg(rgb(RAISED))
                     .cursor_pointer()
-                    .children(
-                        picture.map(|image| img(image).size_full().object_fit(ObjectFit::Contain).rounded(px(8.))),
-                    )
+                    .children(picture.map(|image| {
+                        img(image)
+                            .size_full()
+                            .aspect_ratio(PREVIEW.0 / PREVIEW.1)
+                            .object_fit(ObjectFit::Contain)
+                            .rounded(px(8.))
+                    }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let id = preview_id.clone();
                         this.with_gallery(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
