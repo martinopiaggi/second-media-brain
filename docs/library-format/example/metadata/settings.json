@@ -1,0 +1,9 @@
+{
+  "appearance": {
+    "scheme": "system",
+    "theme": "classic",
+    "oled": true,
+    "corners": "rounded",
+    "accent": "#e8798a"
+  }
+}

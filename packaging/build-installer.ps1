@@ -2,7 +2,7 @@
 #
 #   powershell -File packaging/build-installer.ps1
 #
-# Needs the Rust toolchain, the abacus checkout beside this one (for abacus-core) and the .NET SDK. WiX is a
+# Needs the Rust toolchain and the .NET SDK. WiX is a
 # repo-local dotnet tool (.config/dotnet-tools.json), restored into the user's NuGet cache; nothing is installed
 # system-wide.
 $ErrorActionPreference = 'Stop'

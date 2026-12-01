@@ -1,0 +1,16 @@
+[package]
+name = "abacus-core"
+version = "0.1.0"
+description = "The Abacus library on disk: JSON metadata beside a folder of media"
+edition = "2024"
+rust-version = "1.95"
+publish = false
+
+[dependencies]
+jiff = "1.0.3"
+serde = { version = "1.0", features = ["derive"] }
+serde_json = { version = "1.0.154", features = ["preserve_order", "float_roundtrip"] }
+thiserror = "2.0"
+
+[dev-dependencies]
+tempfile = "3.27"

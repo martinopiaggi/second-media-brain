@@ -1,0 +1,23 @@
+{
+  "name": "Clip from the trailer",
+  "type": "video",
+  "file": "Clip from the trailer.mp4",
+  "mime": "video/mp4",
+  "width": 1920,
+  "height": 1080,
+  "duration": 12.5,
+  "size": 4783210,
+  "source": "x",
+  "url": "https://x.com/someone/status/1790000000000000000",
+  "mediaUrl": "https://video.twimg.com/ext_tw_video/1790000000000000000/pu/vid/1920x1080/clip.mp4",
+  "author": "Someone",
+  "authorHandle": "someone",
+  "text": "A clip from the trailer",
+  "rating": 0,
+  "tags": [],
+  "folders": [],
+  "posted": "2026-10-28T09:00:00.000Z",
+  "created": "2026-10-31T11:34:31.584Z",
+  "updated": "2026-11-16T22:40:05.000Z",
+  "trashed": "2026-11-16T22:40:05.000Z"
+}
