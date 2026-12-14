@@ -1,8 +1,8 @@
 //! The app driven through GPUI's headless test platform: windows without a screen, clicks and keys simulated.
 
-use abacus_core::{Item, Library, Millis};
-use abacus_desktop::catalog;
 use gpui::{ClipboardEntry, ClipboardItem, TestAppContext, VisualTestContext};
+use second_media_brain::catalog;
+use second_media_brain_core::{Item, Library, Millis};
 
 use super::{Gallery, Root};
 
@@ -63,7 +63,7 @@ fn without_a_library_the_window_asks_for_one(cx: &mut TestAppContext) {
         assert!(root.gallery.is_none());
         assert!(root.problem.is_none());
     });
-    let missing = std::env::temp_dir().join("abacus-desktop-test-missing-library");
+    let missing = std::env::temp_dir().join("second-media-brain-test-missing-library");
     let (root, cx) = cx.add_window_view(|window, cx| Root::new(Some(catalog::load(&missing, None)), window, cx));
     root.read_with(cx, |root, _| assert!(root.problem.as_ref().is_some_and(|problem| problem.contains("isn't there"))));
 }
@@ -122,7 +122,7 @@ fn pasting_imports_files_and_pictures_and_says_when_there_is_nothing(cx: &mut Te
 
 #[gpui::test]
 fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
-    use abacus_desktop::appearance::{Change, Corners, Scheme};
+    use second_media_brain::appearance::{Change, Corners, Scheme};
 
     let dir = library(&["Alpha"]);
     let (root, cx) = open(&dir, cx);
@@ -137,7 +137,7 @@ fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
         })
     });
     assert!(!super::theme::is_dark());
-    let stored = abacus_desktop::store::Store::open(dir.path()).read_appearance().unwrap().unwrap();
+    let stored = second_media_brain::store::Store::open(dir.path()).read_appearance().unwrap().unwrap();
     assert_eq!((stored["scheme"].as_str(), stored["corners"].as_str()), (Some("light"), Some("squared")));
 
     gallery.read_with(cx, |gallery, _| assert!(gallery.dialog.is_some()));
@@ -274,7 +274,7 @@ fn a_folder_s_floating_board_shows_what_is_dropped_or_pasted_on_it(cx: &mut Test
     let folder = gallery.read_with(cx, |gallery, _| gallery.folders[0].id.clone());
     gallery.update(cx, |gallery, cx| {
         gallery.add_to_folder(vec!["picture0".into()], &folder, cx);
-        gallery.set_view(abacus_desktop::query::View::Folder(folder.clone()), cx);
+        gallery.set_view(second_media_brain::query::View::Folder(folder.clone()), cx);
         gallery.float_board(cx);
     });
     cx.run_until_parked();
@@ -308,7 +308,7 @@ fn a_folder_s_floating_board_shows_what_is_dropped_or_pasted_on_it(cx: &mut Test
 fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestAppContext) {
     use std::sync::mpsc::sync_channel;
 
-    use abacus_desktop::{
+    use second_media_brain::{
         api::{Ask, Destination},
         store::{NewItem, Store},
     };

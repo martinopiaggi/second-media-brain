@@ -1,14 +1,14 @@
 use std::{collections::BTreeSet, path::PathBuf};
 
-use abacus_desktop::{layout::Layout, query::SortKey};
 use anyhow::Context;
+use second_media_brain::{layout::Layout, query::SortKey};
 use serde::{Deserialize, Serialize};
 
 pub const DEFAULT_TILE: f32 = 168.0;
 pub const MIN_TILE: f32 = 96.0;
 pub const MAX_TILE: f32 = 360.0;
 
-/// This device's preferences, in `%LOCALAPPDATA%\Abacus\desktop.json`.
+/// This device's preferences, in `%LOCALAPPDATA%\Second Media Brain\desktop.json`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Prefs {
@@ -62,10 +62,10 @@ impl Default for Prefs {
 /// apart, so running them never touches those of the app in use.
 pub fn data_dir() -> PathBuf {
     if cfg!(test) {
-        return std::env::temp_dir().join(format!("abacus-desktop-test-{}", std::process::id()));
+        return std::env::temp_dir().join(format!("second-media-brain-test-{}", std::process::id()));
     }
     let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
-    base.join("Abacus")
+    second_media_brain::app_dir(&base)
 }
 
 impl Prefs {

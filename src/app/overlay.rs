@@ -1,10 +1,10 @@
-use abacus_desktop::catalog::Tile;
 use gpui::{
     AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId, Entity, ExternalPaths, FocusHandle,
     KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
     WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions, div, point, prelude::*, px,
     size,
 };
+use second_media_brain::catalog::Tile;
 
 use super::{
     Gallery,
@@ -30,7 +30,7 @@ pub struct Floating {
     pub title: SharedString,
     pub folder: Option<String>,
     pub members: Vec<Tile>,
-    pub saved: Option<abacus_core::Board>,
+    pub saved: Option<second_media_brain_core::Board>,
     pub look: Float,
 }
 
@@ -77,7 +77,7 @@ pub fn open(
             is_minimizable: true,
             window_background: WindowBackgroundAppearance::Transparent,
             window_min_size: Some(size(px(240.), px(180.))),
-            app_id: Some("abacus-board".into()),
+            app_id: Some("second-media-brain-board".into()),
             ..Default::default()
         },
         move |window, cx| {
@@ -151,7 +151,7 @@ impl Overlay {
     fn layer(&mut self, window: &mut Window) {
         self.faded = system::set_layering(window, self.look.opacity, self.through).is_err();
         let through = if self.through { "  (clicks pass through: Ctrl+Shift+T)" } else { "" };
-        window.set_window_title(&format!("{} \u{2014} Abacus board{through}", self.title));
+        window.set_window_title(&format!("{} \u{2014} Second Media Brain board{through}", self.title));
     }
 
     fn set_opacity(&mut self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) {
@@ -386,7 +386,7 @@ impl Overlay {
         ));
         rows.push((SEPARATOR, separator()));
         let dock = cx.listener(|this, _, window, cx| this.dock(window, cx));
-        rows.push((ROW, menu_row("overlay-menu-dock", "Back to Abacus", "", None, dock)));
+        rows.push((ROW, menu_row("overlay-menu-dock", "Back to Second Media Brain", "", None, dock)));
         let close = cx.listener(|this, _, window, cx| this.close(window, cx));
         rows.push((ROW, menu_row("overlay-menu-close", "Close", "Ctrl+W", None, close)));
 

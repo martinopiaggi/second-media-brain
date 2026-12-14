@@ -22,20 +22,19 @@ use std::{
     path::PathBuf,
 };
 
-use abacus_desktop::{
+use gpui::{
+    AnyView, AnyWindowHandle, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
+    KeyDownEvent, Modifiers, MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div,
+    prelude::*, px,
+};
+use second_media_brain::{
     catalog::{Catalog, Folder, Tile},
     color,
     layout::{Direction, Layout},
     query::{self, Query, SortKey, Stats, Tree, View},
     store::{self, Field, Store},
 };
-use gpui::{
-    AnyView, AnyWindowHandle, App, ClipboardItem, Context, Entity, EventEmitter, ExternalPaths, FocusHandle, Focusable,
-    KeyDownEvent, Modifiers, MouseButton, Pixels, Point, SharedString, StyleRefinement, Subscription, Window, div,
-    prelude::*, px,
-};
 
-use abacus_desktop::appearance::{Appearance, Change};
 use board::{Board, BoardEvent, Place};
 use gpui::WindowAppearance;
 use grid::Grid;
@@ -44,6 +43,7 @@ use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
 use overlay::Floating;
 use prefs::{Float, MAX_TILE, MIN_TILE, Prefs};
+use second_media_brain::appearance::{Appearance, Change};
 use settings::Settings;
 use sidebar::Sidebar;
 use theme::*;
@@ -656,7 +656,7 @@ impl Gallery {
         if ids.is_empty() {
             return;
         }
-        let stamp = abacus_core::Millis::now().0;
+        let stamp = second_media_brain_core::Millis::now().0;
         self.edit(&ids, Field::Trashed, format!("Moved {} to the trash", plural(ids.len())), |tile| {
             tile.trashed = Some(stamp)
         });
@@ -934,7 +934,7 @@ impl Gallery {
     fn board_source(
         &mut self,
         cx: &mut Context<Self>,
-    ) -> Option<(Option<String>, Vec<Tile>, Option<abacus_core::Board>)> {
+    ) -> Option<(Option<String>, Vec<Tile>, Option<second_media_brain_core::Board>)> {
         if self.selection.len() > 1 {
             let members = self.members(&self.selected_ids());
             return Some((None, members, None));
@@ -971,7 +971,7 @@ impl Gallery {
         &mut self,
         folder: Option<String>,
         members: Vec<Tile>,
-        saved: Option<abacus_core::Board>,
+        saved: Option<second_media_brain_core::Board>,
         cx: &mut Context<Self>,
     ) {
         let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
@@ -1031,7 +1031,7 @@ impl Gallery {
         &mut self,
         folder: Option<String>,
         ids: Vec<String>,
-        saved: abacus_core::Board,
+        saved: second_media_brain_core::Board,
         cx: &mut Context<Self>,
     ) {
         if let Some(folder) = &folder
@@ -1048,7 +1048,7 @@ impl Gallery {
     pub(super) fn say_through(&mut self, through: bool, cx: &mut Context<Self>) {
         self.status = if through {
             "Clicks now go through the floating board. To take them back, click it in the taskbar and press \
-             Ctrl+Shift+T, or use the Abacus menu"
+             Ctrl+Shift+T, or use the Second Media Brain menu"
                 .into()
         } else {
             "The floating board takes clicks again".into()
@@ -1093,7 +1093,7 @@ impl Gallery {
         cx.notify();
     }
 
-    pub(super) fn save_board(&mut self, folder: &str, board: &abacus_core::Board) {
+    pub(super) fn save_board(&mut self, folder: &str, board: &second_media_brain_core::Board) {
         if let Err(err) = self.store.write_board(folder, board) {
             self.status = format!("Couldn't save the board: {err:#}").into();
         }

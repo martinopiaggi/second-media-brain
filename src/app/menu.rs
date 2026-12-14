@@ -1,11 +1,11 @@
-use abacus_desktop::{
-    layout::Layout,
-    query::{KINDS, SOURCES, SortKey, View},
-    store::FOLDER_COLORS,
-};
 use gpui::{
     AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
     div, prelude::*, px,
+};
+use second_media_brain::{
+    layout::Layout,
+    query::{KINDS, SOURCES, SortKey, View},
+    store::FOLDER_COLORS,
 };
 
 use super::{Gallery, system::is_web, theme::*};

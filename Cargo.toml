@@ -1,13 +1,13 @@
 [package]
-name = "abacus-desktop"
+name = "second-media-brain"
 version = "0.1.0"
-description = "Abacus as a native GPUI application"
+description = "Second Media Brain as a native GPUI application"
 edition = "2024"
 rust-version = "1.95"
 publish = false
 
 [dependencies]
-abacus-core = { path = "crates/abacus-core" }
+second-media-brain-core = { path = "crates/second-media-brain-core" }
 anyhow = "1.0.105"
 futures = "0.3.34"
 getrandom = "0.3"
@@ -55,9 +55,9 @@ gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] 
 tempfile = "3.27"
 
 [lib]
-name = "abacus_desktop"
+name = "second_media_brain"
 path = "src/lib.rs"
 
-# abacus-core shares this target folder and Cargo.lock, and `cargo test --workspace` runs its tests too.
+# second-media-brain-core shares this target folder and Cargo.lock, and `cargo test --workspace` runs its tests too.
 [workspace]
-members = ["crates/abacus-core"]
+members = ["crates/second-media-brain-core"]

@@ -4,18 +4,18 @@ use std::{
     sync::Arc,
 };
 
-use abacus_core::{BoardSpot, BoardView};
-use abacus_desktop::{
-    catalog::Tile,
-    decode::{self, Fit},
-    layout::{self, LAYOUT_GAP, Layout},
-    thumbs::Level,
-};
 use gpui::{
     Bounds, Context, CursorStyle, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
     ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img, point,
     prelude::*, px, size,
 };
+use second_media_brain::{
+    catalog::Tile,
+    decode::{self, Fit},
+    layout::{self, LAYOUT_GAP, Layout},
+    thumbs::Level,
+};
+use second_media_brain_core::{BoardSpot, BoardView};
 
 use super::{
     Gallery, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command,
@@ -158,13 +158,13 @@ impl Board {
         thumbs: Entity<Thumbs>,
         folder: Option<String>,
         members: Vec<Tile>,
-        saved: Option<abacus_core::Board>,
+        saved: Option<second_media_brain_core::Board>,
         place: Place,
         cx: &mut Context<Self>,
     ) -> Self {
         // A folder's board starts free, a board of picked items as a waterfall, as in the web app.
         let first = if folder.is_some() { "free" } else { "masonry" };
-        let saved = saved.unwrap_or_else(|| abacus_core::Board {
+        let saved = saved.unwrap_or_else(|| second_media_brain_core::Board {
             mode: first.into(),
             view: None,
             spots: BTreeMap::new(),
@@ -256,7 +256,7 @@ impl Board {
     }
 
     /// The board as it stands, to carry into another window: a board of picked items is saved nowhere else.
-    pub fn snapshot(&self) -> abacus_core::Board {
+    pub fn snapshot(&self) -> second_media_brain_core::Board {
         let mut spots = self.spots.clone();
         if self.mode == Mode::Free {
             spots.extend(self.ids.iter().cloned().zip(self.boxes()));
@@ -274,7 +274,7 @@ impl Board {
             })
             .collect();
         let view = self.view.map(|(x, y, s)| BoardView { x: round(x, 10.), y: round(y, 10.), s: round(s, 1000.) });
-        abacus_core::Board {
+        second_media_brain_core::Board {
             mode: self.mode.stored().into(),
             view,
             spots,
@@ -284,7 +284,7 @@ impl Board {
     }
 
     /// The board to save, if it changed since it was last saved.
-    pub fn take_changes(&mut self) -> Option<(String, abacus_core::Board)> {
+    pub fn take_changes(&mut self) -> Option<(String, second_media_brain_core::Board)> {
         if !self.changed {
             return None;
         }

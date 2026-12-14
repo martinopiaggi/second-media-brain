@@ -5,14 +5,14 @@ use std::{
     time::Duration,
 };
 
-use abacus_desktop::{
+use futures::{StreamExt, channel::mpsc};
+use gpui::{App, Context, EventEmitter, RenderImage, Task, Window};
+use image::{Delay, Frame, RgbaImage};
+use second_media_brain::{
     catalog::Tile,
     decode::Bgra,
     thumbs::{self, Cache, Job, Level, Loaded, Loader},
 };
-use futures::{StreamExt, channel::mpsc};
-use gpui::{App, Context, EventEmitter, RenderImage, Task, Window};
-use image::{Delay, Frame, RgbaImage};
 use smallvec::SmallVec;
 
 /// Every item's thumbnail, as the GPU wants it. Each item keeps a tiny preview so no tile is ever blank; sharp

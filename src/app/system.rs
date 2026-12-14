@@ -66,7 +66,7 @@ pub fn alert(message: &str) {
             Win32::UI::WindowsAndMessaging::{MB_ICONERROR, MB_OK, MessageBoxW},
             core::{HSTRING, w},
         };
-        MessageBoxW(None, &HSTRING::from(message), w!("Abacus"), MB_OK | MB_ICONERROR);
+        MessageBoxW(None, &HSTRING::from(message), w!("Second Media Brain"), MB_OK | MB_ICONERROR);
     }
     #[cfg(not(windows))]
     eprintln!("{message}");

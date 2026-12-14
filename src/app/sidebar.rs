@@ -1,8 +1,8 @@
-use abacus_desktop::query::View;
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
+use second_media_brain::query::View;
 
 use super::{
     DragChip, DraggedFolder, DraggedItems, Gallery,
@@ -271,7 +271,6 @@ impl Render for Sidebar {
                     .flex_row()
                     .flex_shrink_0()
                     .items_center()
-                    .justify_between()
                     .border_b_1()
                     .border_color(paint(BORDER))
                     .child(
@@ -283,13 +282,12 @@ impl Render for Sidebar {
                             .cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
                             .hover(|style| style.bg(paint(HOVER)))
-                            .child("Abacus  \u{25be}")
+                            .child("Second Media Brain  \u{25be}")
                             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                                 let position = event.position();
                                 this.with_gallery(cx, |gallery, cx| gallery.open_menu(MenuKind::App, position, cx));
                             })),
-                    )
-                    .child(div().text_xs().text_color(paint(FAINT)).child(human_size(stats.bytes))),
+                    ),
             )
             .child(
                 div()
@@ -302,7 +300,13 @@ impl Render for Sidebar {
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .child(heading("LIBRARY"))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_between()
+                            .child(heading("LIBRARY"))
+                            .child(heading(human_size(stats.bytes))),
+                    )
                     .children(library)
                     .child(
                         div()

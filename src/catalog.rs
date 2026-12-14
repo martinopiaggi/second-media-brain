@@ -5,10 +5,10 @@ use std::{
     time::Duration,
 };
 
-use abacus_core::{Item, Library};
 use anyhow::{Context, bail};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags};
+use second_media_brain_core::{Item, Library};
 
 /// One item of the library. `thumb` is a thumbnail a server made, which this device may or may not have.
 #[derive(Debug, Clone, PartialEq)]
@@ -117,7 +117,7 @@ pub fn load(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog> {
     } else if !library.is_dir() {
         bail!("{} isn't there: a drive or a share may be missing", library.display());
     } else {
-        bail!("{} is not an Abacus library: it has neither metadata/ nor library.db", library.display());
+        bail!("{} is not a Second Media Brain library: it has neither metadata/ nor library.db", library.display());
     };
     let folders = load_folders(library)?;
     Ok(Catalog { library: library.to_path_buf(), source, tiles, folders })
@@ -142,7 +142,7 @@ pub fn load_folders(library: &Path) -> anyhow::Result<Vec<Folder>> {
                     Folder { id: entry.id, name: folder.name, parent: folder.parent, color: folder.color },
                 ))
             })
-            .collect::<Result<Vec<_>, abacus_core::Error>>()?;
+            .collect::<Result<Vec<_>, second_media_brain_core::Error>>()?;
         folders.sort_by(|(a_order, a), (b_order, b)| {
             a_order
                 .total_cmp(b_order)
@@ -174,7 +174,7 @@ fn load_metadata(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> 
             let thumb = thumbs.find(&format!("{}.webp", entry.id));
             Ok(Tile::from_item(entry.id, item, file, thumb))
         })
-        .collect::<Result<Vec<_>, abacus_core::Error>>()?;
+        .collect::<Result<Vec<_>, second_media_brain_core::Error>>()?;
     tiles.sort_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)));
     Ok(tiles)
 }
@@ -292,7 +292,7 @@ fn pointer_dir(path: &Path) -> Option<PathBuf> {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use abacus_core::Millis;
+    use second_media_brain_core::Millis;
 
     pub fn item(name: &str, created: i64) -> Item {
         Item {

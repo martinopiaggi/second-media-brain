@@ -1,15 +1,15 @@
 use std::{collections::HashSet, time::Instant};
 
-use abacus_desktop::{
-    catalog::Tile,
-    layout::{self, Arrangement, Direction, Layout, Rect},
-    query::View,
-    thumbs::Level,
-};
 use gpui::{
     AnyElement, Context, DispatchPhase, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Subscription, WeakEntity, Window,
     canvas, div, img, prelude::*, px, rgb, rgba,
+};
+use second_media_brain::{
+    catalog::Tile,
+    layout::{self, Arrangement, Direction, Layout, Rect},
+    query::View,
+    thumbs::Level,
 };
 
 use super::{
@@ -885,7 +885,7 @@ fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
         .child(div().text_sm().text_color(paint(DIM)).child(hint))
 }
 
-/// `ABACUS_BENCH=scroll` makes the grid scroll itself, a long glide then jumps like a dragged scrollbar, and print
+/// `SECOND_MEDIA_BRAIN_BENCH=scroll` makes the grid scroll itself, a long glide then jumps like a dragged scrollbar, and print
 /// how it kept up: how many of the tiles on screen were sharp, only a preview, or blank, sixty times a second. It
 /// runs on a timer rather than on frames, so it measures the thumbnails even where the screen can't show them.
 struct Bench {
@@ -919,7 +919,10 @@ const BENCH_JUMPS: u32 = 240;
 
 impl Bench {
     fn start(cx: &mut Context<Grid>) -> Option<Bench> {
-        if !std::env::var("ABACUS_BENCH").is_ok_and(|value| value == "scroll") {
+        if !std::env::var("SECOND_MEDIA_BRAIN_BENCH")
+            .or_else(|_| std::env::var("ABACUS_BENCH"))
+            .is_ok_and(|value| value == "scroll")
+        {
             return None;
         }
         cx.spawn(async move |this, cx| {

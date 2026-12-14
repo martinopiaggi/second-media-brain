@@ -1,10 +1,10 @@
 use std::time::Instant;
 
-use abacus_desktop::{
+use anyhow::Context;
+use second_media_brain::{
     catalog,
     decode::{Fit, decode_file},
 };
-use anyhow::Context;
 
 /// Decodes what the library's images can't show by themselves (videos, AVIF, SVG) and reports what fails.
 fn main() -> anyhow::Result<()> {

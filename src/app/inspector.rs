@@ -1,10 +1,10 @@
 use std::collections::HashSet;
 
-use abacus_desktop::{catalog::Tile, color, query::View, store::FOLDER_COLORS};
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
     Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
 };
+use second_media_brain::{catalog::Tile, color, query::View, store::FOLDER_COLORS};
 
 use super::{
     Gallery, INSPECTOR,

@@ -1,11 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use abacus_desktop::{
+use futures::channel::oneshot;
+use gpui::{App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Window, div, prelude::*, px};
+use second_media_brain::{
     catalog::{self, Catalog},
     store,
 };
-use futures::channel::oneshot;
-use gpui::{App, Context, Entity, Focusable, FontWeight, PathPromptOptions, SharedString, Window, div, prelude::*, px};
 
 use super::{Gallery, theme::*};
 
@@ -75,7 +75,7 @@ impl Root {
         };
         div().size_full().flex().items_center().justify_center().bg(paint(BG)).text_color(paint(TEXT)).child(
             dialog(480.)
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Abacus"))
+                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Second Media Brain"))
                 .child(div().text_sm().text_color(paint(DIM)).child(
                     "Images, GIFs, videos and saved posts, in folders, tags and boards. Open a library you \
                          have, or make a new one: an empty folder that the files you drop on the window are \

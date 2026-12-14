@@ -1,2 +1,2 @@
-# The example library is compared byte for byte by the abacus-core tests, so it keeps LF line endings on every checkout.
+# The example library is compared byte for byte by the second-media-brain-core tests, so it keeps LF line endings on every checkout.
 docs/library-format/example/** text eol=lf

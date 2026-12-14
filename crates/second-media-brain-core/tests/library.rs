@@ -1,6 +1,6 @@
 use std::{fs, path::PathBuf};
 
-use abacus_core::{Error, Item, Library, Millis, to_json};
+use second_media_brain_core::{Error, Item, Library, Millis, to_json};
 
 fn example() -> Library {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../docs/library-format/example");

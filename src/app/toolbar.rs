@@ -1,10 +1,10 @@
-use abacus_desktop::{
-    layout::Layout,
-    query::{SortKey, View},
-};
 use gpui::{
     AnyElement, ClickEvent, Context, Div, Entity, FocusHandle, Focusable, FontWeight, Subscription, WeakEntity, Window,
     div, prelude::*, px,
+};
+use second_media_brain::{
+    layout::Layout,
+    query::{SortKey, View},
 };
 
 use super::{

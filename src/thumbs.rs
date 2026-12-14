@@ -74,7 +74,7 @@ impl Cache {
             .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
             .unwrap_or_else(std::env::temp_dir);
-        base.join("Abacus").join("thumbs")
+        crate::app_dir(&base).join("thumbs")
     }
 
     pub fn path(&self, id: &str, level: Level) -> PathBuf {

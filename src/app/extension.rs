@@ -1,13 +1,13 @@
 use std::{path::PathBuf, sync::Arc};
 
-use abacus_desktop::{
-    api::{self, Ask, Destination, Ready, Server, Snapshot},
-    catalog::Tile,
-};
 use futures::{StreamExt, channel::mpsc};
 use gpui::{
     App, ClipboardItem, Context, Entity, FontWeight, Global, MouseButton, MouseDownEvent, SharedString, WeakEntity,
     Window, WindowHandle, div, prelude::*, px,
+};
+use second_media_brain::{
+    api::{self, Ask, Destination, Ready, Server, Snapshot},
+    catalog::Tile,
 };
 
 use super::{Gallery, Root, data_dir, theme::*};
@@ -112,7 +112,7 @@ impl Gallery {
     }
 }
 
-/// How to point the Abacus extension for Chrome at the app: the address and token to put in its options.
+/// How to point the Second Media Brain extension for Chrome at the app: the address and token to put in its options.
 pub struct Connect {
     gallery: WeakEntity<Gallery>,
 }
@@ -159,7 +159,7 @@ fn server(cx: &App) -> Option<Arc<Server>> {
     cx.try_global::<Bridge>().map(|bridge| bridge.0.clone())
 }
 
-/// `abacus_3f9a2c41…7be0`: enough to tell tokens apart, short enough to fit.
+/// `smb_3f9a2c418b2…7be0`: enough to tell tokens apart, short enough to fit.
 fn shortened(token: &str) -> String {
     let count = token.chars().count();
     if count <= 24 {
@@ -208,9 +208,11 @@ impl Render for Connect {
         let server = server(cx);
         let (url, token) = server.as_ref().map(|server| (server.url(), server.token())).unwrap_or_default();
         let (tone, state) = match server.as_ref().map(|server| server.problem()) {
-            Some(None) => (DIM, "Abacus answers at this address while it is open, on this computer only.".to_string()),
+            Some(None) => {
+                (DIM, "Second Media Brain answers at this address while it is open, on this computer only.".to_string())
+            }
             Some(Some(problem)) => (DANGER, problem.to_string()),
-            None => (DANGER, "Abacus isn't answering the extension.".to_string()),
+            None => (DANGER, "Second Media Brain isn't answering the extension.".to_string()),
         };
         let (copied_url, copied_token) = (url.clone(), token.clone());
         dialog(520.)
@@ -219,8 +221,8 @@ impl Render for Connect {
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Browser extension"))
             .child(div().text_xs().text_color(paint(DIM)).child(
-                "The Abacus extension for Chrome saves pages, links, pictures and screenshots into the library open \
-                 here, while Abacus runs. In the extension's options, set:",
+                "The Chrome extension saves pages, links, pictures and screenshots into the library open \
+                 here, while Second Media Brain runs. In the extension's options, set:",
             ))
             .child(field(
                 "SERVER URL",
@@ -266,8 +268,8 @@ mod tests {
 
     #[test]
     fn a_long_token_shows_its_ends() {
-        let token = format!("abacus_{}", "0123456789abcdef".repeat(4));
-        assert_eq!(shortened(&token), "abacus_01234567\u{2026}cdef");
+        let token = format!("smb_{}", "0123456789abcdef".repeat(4));
+        assert_eq!(shortened(&token), "smb_0123456789a\u{2026}cdef");
         assert_eq!(shortened("short"), "short");
     }
 }

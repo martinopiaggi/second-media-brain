@@ -3,15 +3,15 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use abacus_desktop::{
+use futures::{StreamExt, channel::mpsc};
+use gpui::{AppContext, ClipboardEntry, Context, Image};
+use second_media_brain::{
     arena,
     catalog::Tile,
     links::{self, Done},
     query::View,
     store::{Media, NewItem, Store},
 };
-use futures::{StreamExt, channel::mpsc};
-use gpui::{AppContext, ClipboardEntry, Context, Image};
 
 use super::{Gallery, theme::plural};
 

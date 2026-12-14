@@ -1,4 +1,4 @@
-//! The browser extension's way into the library. The Abacus extension for Chrome saves through the web server's API;
+//! The browser extension's way into the library. The Second Media Brain extension for Chrome saves through the web server's API;
 //! while the app is open, it answers the part of that API the extension uses, on this computer only. In the
 //! extension's options, the Server URL is `http://127.0.0.1:8095` and the API token is the one the app shows.
 //!
@@ -15,9 +15,9 @@ use std::{
     time::Duration,
 };
 
-use abacus_core::Millis;
 use anyhow::{Context, anyhow};
 use futures::channel::mpsc::UnboundedSender;
+use second_media_brain_core::Millis;
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response};
 use url::Url;
@@ -30,7 +30,7 @@ use crate::{
     store::{Media, NewItem, Store, clean_name, kind_of, new_id, normalize_tags},
 };
 
-/// Where the extension finds the app, unless `ABACUS_PORT` says otherwise. Not the web server's 8080, so both can run.
+/// Where the extension finds the app, unless `SECOND_MEDIA_BRAIN_PORT` says otherwise. Not the web server's 8080, so both can run.
 pub const PORT: u16 = 8095;
 const JSON_LIMIT: u64 = 10 << 20;
 const UPLOAD_LIMIT: u64 = 256 << 20;
@@ -40,7 +40,11 @@ const ANSWER_WAIT: Duration = Duration::from_secs(15);
 const SOURCES: [&str; 6] = ["api", "web", "upload", "x", "social", "arena"];
 
 pub fn port() -> u16 {
-    std::env::var("ABACUS_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(PORT)
+    std::env::var("SECOND_MEDIA_BRAIN_PORT")
+        .or_else(|_| std::env::var("ABACUS_PORT"))
+        .ok()
+        .and_then(|port| port.parse().ok())
+        .unwrap_or(PORT)
 }
 
 /// What the server needs of the app, which owns the library. A question carries the channel for its answer.
@@ -51,7 +55,7 @@ pub enum Ask {
     Prepare(Destination, Answer<Result<Ready, String>>),
     /// Items the extension added to the library in `root`, to show.
     Added { root: PathBuf, tiles: Vec<Tile> },
-    /// The window, brought forward: the extension's "Open Abacus".
+    /// The window, brought forward: the extension's "Open Second Media Brain".
     Show,
 }
 
@@ -201,7 +205,7 @@ impl Server {
 
     fn route(&self, request: &mut Request) -> Result<Reply, Failure> {
         if !local_host(header(request, "host").unwrap_or_default(), self.port) {
-            return Err(fail(403, "Abacus answers only on this computer"));
+            return Err(fail(403, "Second Media Brain answers only on this computer"));
         }
         let url = request.url().to_string();
         let (path, query) = url.split_once('?').unwrap_or((&url, ""));
@@ -247,7 +251,7 @@ impl Server {
         }
     }
 
-    /// The page the extension's "Open Abacus" opens, which also brings the window forward. Only a page opened by
+    /// The page the extension's "Open Second Media Brain" opens, which also brings the window forward. Only a page opened by
     /// hand or by the extension does: one a website embeds or links to says where it came from.
     fn welcome(&self, request: &Request) -> Reply {
         if header(request, "sec-fetch-site") == Some("none") {
@@ -258,12 +262,12 @@ impl Server {
 
     fn ask<T>(&self, question: impl FnOnce(Answer<T>) -> Ask) -> Result<T, Failure> {
         let (answer, answered) = mpsc::sync_channel(1);
-        self.asks.unbounded_send(question(answer)).map_err(|_| fail(503, "Abacus is closing"))?;
-        answered.recv_timeout(ANSWER_WAIT).map_err(|_| fail(503, "Abacus didn't answer in time: try again"))
+        self.asks.unbounded_send(question(answer)).map_err(|_| fail(503, "Second Media Brain is closing"))?;
+        answered.recv_timeout(ANSWER_WAIT).map_err(|_| fail(503, "Second Media Brain didn't answer in time: try again"))
     }
 
     fn snapshot(&self) -> Result<Snapshot, Failure> {
-        self.ask(Ask::Library)?.ok_or_else(|| fail(503, "No library is open in Abacus"))
+        self.ask(Ask::Library)?.ok_or_else(|| fail(503, "No library is open in Second Media Brain"))
     }
 
     fn prepare(&self, destination: &Destination) -> Result<Ready, Failure> {
@@ -416,7 +420,7 @@ fn listen(port: u16) -> Result<tiny_http::Server, String> {
     tiny_http::Server::http(("127.0.0.1", port)).map_err(|err| {
         let in_use = err.downcast_ref::<io::Error>().is_some_and(|err| err.kind() == io::ErrorKind::AddrInUse);
         if in_use {
-            format!("Another program uses port {port}, so the extension can't reach Abacus")
+            format!("Another program uses port {port}, so the extension can't reach Second Media Brain")
         } else {
             format!("Couldn't answer the extension on port {port}: {err}")
         }
@@ -433,11 +437,11 @@ fn load_token(file: &Path) -> anyhow::Result<String> {
     }
 }
 
-/// A token in the server's format: `abacus_` and 64 random hex digits.
+/// `smb_` and 64 random hex digits.
 fn new_token(file: &Path) -> anyhow::Result<String> {
     let mut bytes = [0u8; 32];
     getrandom::fill(&mut bytes).map_err(|err| anyhow!("no random numbers for a token: {err}"))?;
-    let token = format!("abacus_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
+    let token = format!("smb_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
     if let Some(dir) = file.parent() {
         fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
     }
@@ -830,13 +834,13 @@ impl Reply {
 }
 
 const WELCOME: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>Abacus</title>
+<html><head><meta charset="utf-8"><title>Second Media Brain</title>
 <style>
   html, body { margin: 0; height: 100%; background: #121316; color: #ececef; font: 15px/1.5 system-ui, sans-serif; }
   main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
   p { margin: 0; color: #a1a3ab; }
 </style></head>
-<body><main><strong>Abacus is open on this computer.</strong>
+<body><main><strong>Second Media Brain is open on this computer.</strong>
 <p>What the extension saves goes into the library on screen. You can close this tab.</p></main></body></html>
 "#;
 
@@ -1004,10 +1008,10 @@ mod tests {
     fn the_extension_must_bring_the_token() {
         let running = Running::start();
         let token = running.server.token();
-        assert!(token.starts_with("abacus_") && token.len() == 71);
+        assert!(token.starts_with("smb_") && token.len() == 68);
         assert_eq!(running.call("GET", "/api/health", None, None), (200, json!({ "ok": true })));
         assert_eq!(running.call("GET", "/api/autocomplete", None, None).0, 401);
-        assert_eq!(running.call("GET", "/api/autocomplete", Some("abacus_wrong"), None).0, 401);
+        assert_eq!(running.call("GET", "/api/autocomplete", Some("smb_wrong"), None).0, 401);
         let (status, suggestions) = running.call("GET", "/api/autocomplete", Some(&token), None);
         assert_eq!((status, &suggestions["tags"]), (200, &json!(["red"])));
         let (_, look) = running.call("GET", "/api/settings/appearance", Some(&token), None);
@@ -1031,7 +1035,7 @@ mod tests {
         assert_eq!((status, &answer["created"], &answer["pending"]), (201, &json!(1), &json!(false)), "{answer}");
         assert_eq!(answer["items"][0]["name"], "Buy milk");
 
-        let boundary = "----abacus";
+        let boundary = "----second-media-brain";
         let mut form = Vec::new();
         for (name, value) in [
             ("name", "Screenshot - A page"),

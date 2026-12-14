@@ -1,4 +1,4 @@
-# Builds the release binary and packs it into target/installer/Abacus-<version>-x64.msi.
+# Builds the release binary and packs it into target/installer/Second-Media-Brain-<version>-x64.msi.
 #
 #   powershell -File packaging/build-installer.ps1
 #
@@ -20,22 +20,22 @@ try {
     Invoke-Native { cargo build --release --locked }
 
     $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-    $version = $metadata.packages | Where-Object name -eq 'abacus-desktop' | ForEach-Object version
-    if (-not $version) { throw 'Could not read the abacus-desktop version from cargo metadata.' }
-    $exe = Join-Path $metadata.target_directory 'release/abacus-desktop.exe'
+    $version = $metadata.packages | Where-Object name -eq 'second-media-brain' | ForEach-Object version
+    if (-not $version) { throw 'Could not read the second-media-brain version from cargo metadata.' }
+    $exe = Join-Path $metadata.target_directory 'release/second-media-brain.exe'
 
     # The tool manifest names no package source, and a clean machine may have none configured.
     Invoke-Native { dotnet tool restore --add-source https://api.nuget.org/v3/index.json }
 
     $installerDir = Join-Path $metadata.target_directory 'installer'
     New-Item -ItemType Directory -Force $installerDir | Out-Null
-    $msi = Join-Path $installerDir "Abacus-$version-x64.msi"
+    $msi = Join-Path $installerDir "Second-Media-Brain-$version-x64.msi"
     Invoke-Native {
         dotnet tool run wix build -arch x64 -o $msi `
             -d "Version=$version" `
             -d "ExePath=$exe" `
-            -d "IconPath=$root/assets/icons/abacus.ico" `
-            packaging/abacus.wxs
+            -d "IconPath=$root/assets/icons/second-media-brain.ico" `
+            packaging/second-media-brain.wxs
     }
     # `wix build` skips the ICE consistency checks; this runs them. ICE61 (same-version upgrades) and ICE91 (a fixed
     # per-user folder) are intended.

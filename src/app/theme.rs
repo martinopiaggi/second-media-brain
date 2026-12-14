@@ -1,9 +1,9 @@
 use std::{cell::RefCell, rc::Rc};
 
-use abacus_desktop::appearance::{self, Accent, Appearance, Color};
 use gpui::{
     App, ClickEvent, Div, ElementId, FontWeight, Hsla, Rgba, SharedString, Stateful, Window, div, prelude::*, px, rgb,
 };
+use second_media_brain::appearance::{self, Accent, Appearance, Color};
 
 /// A part a colour plays. What it is painted with comes from the library's appearance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -367,7 +367,7 @@ pub fn human_size(bytes: u64) -> String {
 }
 
 pub fn day(millis: i64) -> String {
-    abacus_core::Millis(millis).to_iso().map(|iso| iso.chars().take(10).collect()).unwrap_or_default()
+    second_media_brain_core::Millis(millis).to_iso().map(|iso| iso.chars().take(10).collect()).unwrap_or_default()
 }
 
 /// `1:05`, or `1:02:05` past the hour.

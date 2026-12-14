@@ -502,7 +502,7 @@ impl Post {
             url: format!("https://x.com/{}/status/{id}", handle.as_deref().unwrap_or("i")),
             id,
             text: decode_entities(&text).trim().to_string(),
-            posted: json["created_at"].as_str().and_then(abacus_core::Millis::parse).map(|millis| millis.0),
+            posted: json["created_at"].as_str().and_then(second_media_brain_core::Millis::parse).map(|millis| millis.0),
             author: json["user"]["name"].as_str().map(str::to_string),
             avatar: json["user"]["profile_image_url_https"].as_str().map(|url| url.replace("_normal.", "_bigger.")),
             handle,

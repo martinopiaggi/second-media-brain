@@ -1,4 +1,4 @@
-//! The Abacus library on disk: small JSON files in `metadata/`, media in `files/`. See docs/library-format.md.
+//! The Second Media Brain library on disk: small JSON files in `metadata/`, media in `files/`. See docs/library-format.md.
 
 mod atomic;
 mod library;

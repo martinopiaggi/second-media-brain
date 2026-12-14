@@ -126,7 +126,7 @@ fn channel_name(slug: &str) -> String {
 /// Are.na writes `2023-05-01 12:34:56 UTC`.
 fn parse_date(text: &str) -> Option<i64> {
     let iso = text.replace(" UTC", "Z").replacen(' ', "T", 1);
-    abacus_core::Millis::parse(&iso).map(|millis| millis.0)
+    second_media_brain_core::Millis::parse(&iso).map(|millis| millis.0)
 }
 
 /// RFC 4180: quoted fields, commas and line breaks inside quotes, `""` for a quote. Empty rows are dropped.

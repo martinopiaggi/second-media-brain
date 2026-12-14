@@ -6,17 +6,17 @@ mod app;
 
 use std::{io::Write, path::PathBuf, time::Instant};
 
-use abacus_desktop::catalog;
 use anyhow::{Context as _, bail};
 use gpui::{
     App, Bounds, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
+use second_media_brain::catalog;
 
 fn main() {
     log_panics();
     if let Err(err) = run() {
-        report(&format!("abacus: {err:#}"));
+        report(&format!("second-media-brain: {err:#}"));
         std::process::exit(1);
     }
 }
@@ -39,7 +39,7 @@ fn run() -> anyhow::Result<()> {
         loaded
     });
     if args.check {
-        opened.context("pass the library folder, or set ABACUS_LIBRARY")??;
+        opened.context("pass the library folder, or set SECOND_MEDIA_BRAIN_LIBRARY")??;
         return Ok(());
     }
 
@@ -50,7 +50,10 @@ fn run() -> anyhow::Result<()> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(smallest),
-                titlebar: Some(TitlebarOptions { title: Some(SharedString::from("Abacus")), ..Default::default() }),
+                titlebar: Some(TitlebarOptions {
+                    title: Some(SharedString::from("Second Media Brain")),
+                    ..Default::default()
+                }),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| app::Root::new(opened, window, cx)),
@@ -58,7 +61,7 @@ fn run() -> anyhow::Result<()> {
         let main = match opened {
             Ok(main) => main,
             Err(err) => {
-                report(&format!("abacus: opening the window: {err:#}"));
+                report(&format!("second-media-brain: opening the window: {err:#}"));
                 cx.quit();
                 return;
             }
@@ -108,7 +111,7 @@ impl Args {
                 "--check" => check = true,
                 "--thumbs" => thumbs = Some(PathBuf::from(args.next().context("--thumbs needs a folder")?)),
                 "--help" | "-h" => {
-                    println!("abacus-desktop [library] [--thumbs folder] [--check]");
+                    println!("second-media-brain [library] [--thumbs folder] [--check]");
                     std::process::exit(0);
                 }
                 other if other.starts_with('-') => bail!("unknown argument {other}"),
@@ -117,7 +120,11 @@ impl Args {
             }
         }
         let library = library
-            .or_else(|| std::env::var_os("ABACUS_LIBRARY").map(PathBuf::from))
+            .or_else(|| {
+                std::env::var_os("SECOND_MEDIA_BRAIN_LIBRARY")
+                    .or_else(|| std::env::var_os("ABACUS_LIBRARY"))
+                    .map(PathBuf::from)
+            })
             .or_else(app::remembered_library)
             .or_else(catalog::default_library);
         Ok(Args { library, thumbs, check })
@@ -143,13 +150,13 @@ fn log_panics() {
     std::panic::set_hook(Box::new(move |info| {
         default(info);
         let path = app::data_dir().join("crash.log");
-        let when = abacus_core::Millis::now().to_iso().unwrap_or_default();
+        let when = second_media_brain_core::Millis::now().to_iso().unwrap_or_default();
         let logged = std::fs::create_dir_all(app::data_dir()).and_then(|_| {
             let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
             writeln!(log, "{when} {info}")
         });
         if let Err(err) = logged {
-            eprintln!("abacus: couldn't write {}: {err}", path.display());
+            eprintln!("second-media-brain: couldn't write {}: {err}", path.display());
         }
     }));
 }

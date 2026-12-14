@@ -4,10 +4,10 @@ use std::{
     time::Duration,
 };
 
-use abacus_core::{Board, Item, Library, Millis};
 use anyhow::{Context, bail};
 use rayon::prelude::*;
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
+use second_media_brain_core::{Board, Item, Library, Millis};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -162,7 +162,7 @@ impl Store {
     /// Removes the items and their media for good. The record goes first: without it the item is gone everywhere,
     /// and media left behind by a failure is only clutter.
     pub fn delete_forever(&self, tiles: &[&Tile], cache: &Cache) -> anyhow::Result<()> {
-        if let Some(bad) = tiles.iter().find(|tile| !abacus_core::is_valid_id(&tile.id)) {
+        if let Some(bad) = tiles.iter().find(|tile| !second_media_brain_core::is_valid_id(&tile.id)) {
             bail!("refusing to delete an item with the id {:?}", bad.id);
         }
         match &self.format {
@@ -200,7 +200,7 @@ impl Store {
                 let order = load_folders(&self.root)?.len() as f64 + 1.;
                 library.write_folder(
                     &folder.id,
-                    &abacus_core::Folder {
+                    &second_media_brain_core::Folder {
                         name: folder.name.clone(),
                         parent: folder.parent.clone(),
                         color: None,
@@ -273,7 +273,8 @@ impl Store {
             Format::Metadata(library) => {
                 for id in ids {
                     match library.remove_board(id) {
-                        Err(abacus_core::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {}
+                        Err(second_media_brain_core::Error::Io { source, .. })
+                            if source.kind() == io::ErrorKind::NotFound => {}
                         other => other?,
                     }
                     library.remove_folder(id)?;
@@ -345,7 +346,9 @@ impl Store {
         match &self.format {
             Format::Metadata(library) => match library.read_board(folder) {
                 Ok(board) => Ok(Some(board)),
-                Err(abacus_core::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(second_media_brain_core::Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => {
+                    Ok(None)
+                }
                 Err(err) => Err(err.into()),
             },
             Format::Legacy => {
@@ -530,7 +533,7 @@ impl Store {
     fn change_folder(
         &self,
         id: &str,
-        change: impl FnOnce(&mut abacus_core::Folder),
+        change: impl FnOnce(&mut second_media_brain_core::Folder),
         sql: &str,
         value: &dyn rusqlite::ToSql,
     ) -> anyhow::Result<()> {
@@ -556,11 +559,16 @@ impl Store {
     }
 }
 
-/// Makes an empty library in the new format, in `dir` when it is empty or doesn't exist yet, else in `dir/Abacus`,
-/// so choosing a folder full of other things never mixes a library into them. A library already there is left as it
-/// is. Returns the library's folder.
+/// Use an empty folder directly, or a dedicated subfolder beside other files. Reuse an existing library,
+/// including one created under the old name, rather than silently starting a second one.
 pub fn create_library(dir: &Path) -> anyhow::Result<PathBuf> {
-    let root = if is_library(dir) || is_empty(dir)? { dir.to_path_buf() } else { dir.join("Abacus") };
+    let root = if is_library(dir) || is_empty(dir)? {
+        dir.to_path_buf()
+    } else {
+        let current = dir.join("Second Media Brain");
+        let legacy = dir.join("Abacus");
+        if !current.exists() && is_library(&legacy) { legacy } else { current }
+    };
     if is_library(&root) {
         return Ok(root);
     }
@@ -723,7 +731,7 @@ mod tests {
         assert!(imported.file.as_ref().unwrap().is_file());
         assert_eq!((imported.width, imported.height), (Some(4), Some(2)));
         assert_eq!(imported.folders, std::slice::from_ref(&folder.id));
-        assert!(abacus_core::is_valid_id(&imported.id));
+        assert!(second_media_brain_core::is_valid_id(&imported.id));
 
         let mut trashed = imported.clone();
         trashed.trashed = Some(5);
@@ -796,14 +804,18 @@ mod tests {
         assert_eq!(catalog::load(&empty, None).unwrap().tiles.len(), 0);
         assert_eq!(create_library(&empty).unwrap(), empty, "a library is opened as it is");
 
+        let old = dir.path().join("old");
+        let legacy = create_library(&old.join("Abacus")).unwrap();
+        assert_eq!(create_library(&old).unwrap(), legacy);
+
         let busy = dir.path().join("busy");
         std::fs::create_dir_all(&busy).unwrap();
         std::fs::write(busy.join("notes.txt"), b"mine").unwrap();
-        assert_eq!(create_library(&busy).unwrap(), busy.join("Abacus"));
-        assert!(catalog::is_library(&busy.join("Abacus")));
+        assert_eq!(create_library(&busy).unwrap(), busy.join("Second Media Brain"));
+        assert!(catalog::is_library(&busy.join("Second Media Brain")));
 
-        std::fs::write(busy.join("Abacus/stray.txt"), b"x").unwrap();
-        std::fs::remove_dir_all(busy.join("Abacus/metadata")).unwrap();
+        std::fs::write(busy.join("Second Media Brain/stray.txt"), b"x").unwrap();
+        std::fs::remove_dir_all(busy.join("Second Media Brain/metadata")).unwrap();
         assert!(create_library(&busy).is_err());
     }
 

@@ -3,8 +3,8 @@
 
 use std::path::Path;
 
-use abacus_desktop::color::{self, RECOMMENDED};
 use gpui::{AnyElement, Context, SharedString, Window, div, prelude::*, px, rgb};
+use second_media_brain::color::{self, RECOMMENDED};
 
 use super::{Gallery, GalleryEvent, input::InputEvent, theme::*};
 
@@ -145,9 +145,9 @@ impl Gallery {
 
 #[cfg(test)]
 pub(super) mod tests {
-    use abacus_core::{Item, Library, Millis};
-    use abacus_desktop::catalog;
     use gpui::TestAppContext;
+    use second_media_brain::catalog;
+    use second_media_brain_core::{Item, Library, Millis};
 
     use super::super::{Gallery, input::InputEvent};
 

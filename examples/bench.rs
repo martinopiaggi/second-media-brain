@@ -4,11 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use abacus_desktop::{
+use anyhow::Context;
+use second_media_brain::{
     catalog,
     thumbs::{Cache, Job, Level, Loader},
 };
-use anyhow::Context;
 
 /// How long the library takes to open, and how fast thumbnails come: `cargo run --release --example bench [library]`.
 /// Run it twice: the first run may be making the cache, the second reads it.

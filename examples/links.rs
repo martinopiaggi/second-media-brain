@@ -1,7 +1,7 @@
 use std::{collections::HashSet, path::PathBuf, sync::mpsc};
 
-use abacus_desktop::{catalog, links};
 use anyhow::Context;
+use second_media_brain::{catalog, links};
 
 /// Imports the X posts and web addresses in the arguments into a library, as pasting them in the app does, and says
 /// what each became: `cargo run --release --example links -- <library> <links…>`. Try it on a copy, or a new library.

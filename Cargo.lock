@@ -3,49 +3,6 @@
 version = 4
 
 [[package]]
-name = "abacus-core"
-version = "0.1.0"
-dependencies = [
- "jiff",
- "serde",
- "serde_json",
- "tempfile",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "abacus-desktop"
-version = "0.1.0"
-dependencies = [
- "abacus-core",
- "anyhow",
- "futures",
- "getrandom 0.3.4",
- "gpui-pre",
- "gpui-pre-platform",
- "image",
- "memchr",
- "percent-encoding",
- "raw-window-handle",
- "rayon",
- "regex",
- "rusqlite",
- "serde",
- "serde_json",
- "smallvec",
- "tempfile",
- "tiny_http",
- "unicode-segmentation",
- "ureq",
- "url",
- "windows 0.62.2",
- "windows-core 0.62.2",
- "winresource",
- "zip",
- "zune-jpeg",
-]
-
-[[package]]
 name = "accesskit"
 version = "0.24.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4792,6 +4749,49 @@ name = "seahash"
 version = "4.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "1c107b6f4780854c8b126e228ea8869f4d7b71260f962fefb57b996b8959ba6b"
+
+[[package]]
+name = "second-media-brain"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "futures",
+ "getrandom 0.3.4",
+ "gpui-pre",
+ "gpui-pre-platform",
+ "image",
+ "memchr",
+ "percent-encoding",
+ "raw-window-handle",
+ "rayon",
+ "regex",
+ "rusqlite",
+ "second-media-brain-core",
+ "serde",
+ "serde_json",
+ "smallvec",
+ "tempfile",
+ "tiny_http",
+ "unicode-segmentation",
+ "ureq",
+ "url",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "winresource",
+ "zip",
+ "zune-jpeg",
+]
+
+[[package]]
+name = "second-media-brain-core"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "thiserror 2.0.21",
+]
 
 [[package]]
 name = "self_cell"

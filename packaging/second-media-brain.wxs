@@ -1,40 +1,40 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Per-user installer: no administrator rights, installs to %LOCALAPPDATA%\Programs\Abacus.
+<!-- Per-user installer: no administrator rights, installs to %LOCALAPPDATA%\Programs\Second Media Brain.
      Built by build-installer.ps1, which passes Version, ExePath and IconPath. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
-  <Package Name="Abacus" Manufacturer="Abacus" Version="$(Version)"
+  <Package Name="Second Media Brain" Manufacturer="Second Media Brain" Version="$(Version)"
            UpgradeCode="19BE4F3F-84ED-43B6-B184-B322B0655E00" Scope="perUser" Language="1033">
     <!-- The fixed UpgradeCode lets a newer MSI replace an older install in place; same-version upgrades let an MSI
          rebuilt from the same version (a new ProductCode) replace one built earlier. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
-                  DowngradeErrorMessage="A newer version of Abacus is already installed." />
+                  DowngradeErrorMessage="A newer version of Second Media Brain is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
-    <Icon Id="Abacus.ico" SourceFile="$(IconPath)" />
-    <Property Id="ARPPRODUCTICON" Value="Abacus.ico" />
+    <Icon Id="SecondMediaBrain.ico" SourceFile="$(IconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="SecondMediaBrain.ico" />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
-        <Directory Id="INSTALLFOLDER" Name="Abacus" />
+        <Directory Id="INSTALLFOLDER" Name="Second Media Brain" />
       </Directory>
     </StandardDirectory>
 
     <!-- Windows requires a per-user component to be keyed on an HKCU registry value, not a file, and such a
-         component needs an explicit GUID. Never change it: it identifies this component across upgrades. -->
-    <Component Id="Application" Directory="INSTALLFOLDER" Guid="809A1335-5878-486E-8E46-E41C0F9F74B0">
-      <File Id="AbacusExe" Source="$(ExePath)" Name="abacus-desktop.exe">
-        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Abacus"
+         component needs an explicit GUID. This component has a new install path and registry key. -->
+    <Component Id="Application" Directory="INSTALLFOLDER" Guid="51CEAAE9-9CAA-48FF-9335-9B2A82A304CB">
+      <File Id="SecondMediaBrainExe" Source="$(ExePath)" Name="second-media-brain.exe">
+        <Shortcut Id="StartMenuShortcut" Directory="ProgramMenuFolder" Name="Second Media Brain"
                   Description="Images, GIFs, videos and saved posts" WorkingDirectory="INSTALLFOLDER"
                   Advertise="no" />
       </File>
-      <RegistryValue Root="HKCU" Key="Software\Abacus" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
+      <RegistryValue Root="HKCU" Key="Software\Second Media Brain" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
       <!-- Folders in the user profile are not cleaned up on their own (ICE64). Only empty folders go, so a
            Programs folder other apps share survives. -->
       <RemoveFolder Id="RemoveInstallFolder" Directory="INSTALLFOLDER" On="uninstall" />
       <RemoveFolder Id="RemoveProgramsFolder" Directory="ProgramsDir" On="uninstall" />
     </Component>
 
-    <Feature Id="Main" Title="Abacus">
+    <Feature Id="Main" Title="Second Media Brain">
       <ComponentRef Id="Application" />
     </Feature>
   </Package>

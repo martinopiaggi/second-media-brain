@@ -1,11 +1,11 @@
 use std::{collections::HashSet, time::Instant};
 
-use abacus_desktop::{
+use anyhow::Context;
+use second_media_brain::{
     catalog,
     color::{self, Histogram, RECOMMENDED},
     thumbs::Cache,
 };
-use anyhow::Context;
 
 /// How long reading every picture's colours takes, and, for a library in the old format whose server indexed its
 /// colours, how well the matches agree with the web app's: `cargo run --release --example colors [library]`.

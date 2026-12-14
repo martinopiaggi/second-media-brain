@@ -1,7 +1,7 @@
 [package]
-name = "abacus-core"
+name = "second-media-brain-core"
 version = "0.1.0"
-description = "The Abacus library on disk: JSON metadata beside a folder of media"
+description = "The Second Media Brain library on disk: JSON metadata beside a folder of media"
 edition = "2024"
 rust-version = "1.95"
 publish = false

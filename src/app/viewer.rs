@@ -4,7 +4,11 @@ use std::{
     time::{Duration, Instant},
 };
 
-use abacus_desktop::{
+use gpui::{
+    Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollDelta,
+    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
+};
+use second_media_brain::{
     catalog::Tile,
     decode::{self, Fit},
     video::Player,
@@ -12,10 +16,6 @@ use abacus_desktop::{
         FIT, Size, Transform, clamp_pan, clamp_scale, fitted_box, format_zoom, is_at_fit, pixel_ratio, place,
         zoom_at_point,
     },
-};
-use gpui::{
-    Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollDelta,
-    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
 };
 
 use super::{
@@ -506,8 +506,8 @@ impl Render for Viewer {
 
 #[cfg(test)]
 mod tests {
-    use abacus_desktop::catalog;
     use gpui::TestAppContext;
+    use second_media_brain::catalog;
 
     use super::super::{Gallery, colors::tests::pictures};
 

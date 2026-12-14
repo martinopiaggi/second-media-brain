@@ -1,4 +1,4 @@
-# Draws the Abacus app icon, the abacus of the web app's favicon (the emoji 🧮), at every size Windows asks for,
+# Draws the Second Media Brain app icon, the abacus of the web app's favicon (the emoji 🧮), at every size Windows asks for,
 # and writes them into one PNG-compressed .ico. Needs only Windows PowerShell and System.Drawing.
 #
 #   powershell -File assets/icons/generate-icon.ps1 [-PreviewDir <dir>]
@@ -9,7 +9,7 @@ param([string]$PreviewDir)
 Add-Type -AssemblyName System.Drawing
 
 $sizes = 16, 20, 24, 32, 40, 48, 64, 256
-$out = Join-Path $PSScriptRoot 'abacus.ico'
+$out = Join-Path $PSScriptRoot 'second-media-brain.ico'
 
 function Rgb([string]$hex, [int]$alpha = 255) {
     [System.Drawing.Color]::FromArgb($alpha, [System.Drawing.ColorTranslator]::FromHtml($hex))

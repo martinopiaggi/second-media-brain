@@ -1,8 +1,8 @@
-use abacus_desktop::appearance::{ACCENTS, Appearance, Change, Corners as Shape, Scheme, Theme, parse_hex, to_hex};
 use gpui::{
     AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Subscription,
     WeakEntity, Window, div, prelude::*, px,
 };
+use second_media_brain::appearance::{ACCENTS, Appearance, Change, Corners as Shape, Scheme, Theme, parse_hex, to_hex};
 
 use super::{
     Gallery,
@@ -131,7 +131,7 @@ impl Settings {
                     .cursor_pointer()
                     .border_2()
                     .border_color(if on { paint(TEXT) } else { paint(PANEL) })
-                    .bg(color(abacus_desktop::appearance::Color::Rgb { rgb, a: 1. }))
+                    .bg(color(second_media_brain::appearance::Color::Rgb { rgb, a: 1. }))
                     .on_click(cx.listener(move |this, _, window, cx| this.change(Change::Accent(rgb), window, cx)))
             }))
             .child(div().w(px(110.)).child(self.accent.clone()))

@@ -2,7 +2,7 @@ name: Release
 
 # Every push to main builds the installer and publishes it as a GitHub Release, private like the
 # repository, so any machine signed in to GitHub can install the newest build from
-# https://github.com/martinopiaggi/abacus-desktop/releases/latest/download/Abacus-x64.msi
+# https://github.com/martinopiaggi/second-media-brain/releases/latest/download/Second-Media-Brain-x64.msi
 on:
   push:
     branches: [main]
@@ -45,8 +45,8 @@ jobs:
         shell: pwsh
         run: |
           $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
-          $version = $metadata.packages | Where-Object name -eq 'abacus-desktop' | ForEach-Object version
-          if (-not $version) { throw 'Could not read the abacus-desktop version.' }
+          $version = $metadata.packages | Where-Object name -eq 'second-media-brain' | ForEach-Object version
+          if (-not $version) { throw 'Could not read the second-media-brain version.' }
           $build = git rev-list --count HEAD
           "version=$version" >> $env:GITHUB_OUTPUT
           "build=$build" >> $env:GITHUB_OUTPUT
@@ -57,14 +57,14 @@ jobs:
         shell: pwsh
         run: ./packaging/build-installer.ps1
 
-      # A fixed name, so .../releases/latest/download/Abacus-x64.msi always fetches the newest build.
+      # A fixed name, so .../releases/latest/download/Second-Media-Brain-x64.msi always fetches the newest build.
       - name: Package
         shell: pwsh
         env:
           VERSION: ${{ steps.meta.outputs.version }}
         run: |
           New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item "target/installer/Abacus-$env:VERSION-x64.msi" dist/Abacus-x64.msi -ErrorAction Stop
+          Copy-Item "target/installer/Second-Media-Brain-$env:VERSION-x64.msi" dist/Second-Media-Brain-x64.msi -ErrorAction Stop
 
       - name: Publish release
         shell: bash
@@ -77,14 +77,14 @@ jobs:
           set -euo pipefail
           if gh release view "$TAG" >/dev/null 2>&1; then
             echo "Release $TAG exists (a re-run): replacing its installer"
-            gh release upload "$TAG" dist/Abacus-x64.msi --clobber
+            gh release upload "$TAG" dist/Second-Media-Brain-x64.msi --clobber
             exit 0
           fi
           previous="$(gh release list --limit 1 --exclude-drafts --json tagName --jq '.[0].tagName // empty')"
           {
-            echo "Install or update: open **Abacus-x64.msi** (per-user, no administrator rights; it replaces the installed version, and leaves preferences and thumbnails alone)."
+            echo "Install or update: open **Second-Media-Brain-x64.msi** (per-user, no administrator rights; it replaces the installed version, and leaves preferences and thumbnails alone)."
             echo
-            echo "The newest build is always at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/Abacus-x64.msi"
+            echo "The newest build is always at $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/releases/latest/download/Second-Media-Brain-x64.msi"
             echo
             echo "Commit: $GITHUB_SHA"
             echo
@@ -98,8 +98,8 @@ jobs:
               git log --no-merges --format='- %s' -20 "$GITHUB_SHA"
             fi
           } > notes.md
-          gh release create "$TAG" dist/Abacus-x64.msi \
+          gh release create "$TAG" dist/Second-Media-Brain-x64.msi \
             --target "$GITHUB_SHA" \
-            --title "Abacus $VERSION (build $BUILD)" \
+            --title "Second Media Brain $VERSION (build $BUILD)" \
             --notes-file notes.md \
             --latest
