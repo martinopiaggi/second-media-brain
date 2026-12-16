@@ -4,13 +4,13 @@ use gpui::{
 };
 use second_media_brain::{
     layout::Layout,
-    query::{KINDS, SOURCES, SortKey, View},
+    query::{KINDS, SortKey, View},
     store::FOLDER_COLORS,
 };
 
-use super::{Gallery, system::is_web, theme::*};
+use super::{Gallery, board::Action, system::is_web, theme::*};
 
-const MENU_WIDTH: f32 = 236.0;
+const MENU_WIDTH: f32 = 256.;
 const ROW: f32 = 28.0;
 const SEPARATOR: f32 = 9.0;
 
@@ -20,8 +20,9 @@ pub enum MenuKind {
     Items,
     Folder(String),
     Grid,
+    Board,
     Sort,
-    /// Types, source and rating together, as the web app's filter popover has them.
+    /// Type, rating and colour.
     Filter,
     /// The layout, names and tile size, for a toolbar too narrow to show them as buttons.
     View,
@@ -66,7 +67,6 @@ enum Entry {
     Colors(String),
     /// A small heading over the entries that follow.
     Label(&'static str),
-    Sources,
     Stars,
     /// The colours to search by, and a field for any other.
     Swatches,
@@ -79,7 +79,6 @@ impl Entry {
         match self {
             Entry::Separator => SEPARATOR,
             Entry::Label(_) => 24.,
-            Entry::Sources => 64.,
             Entry::ColorCode => 36.,
             _ => ROW,
         }
@@ -149,6 +148,17 @@ impl Gallery {
             MenuKind::Items => self.item_entries(),
             MenuKind::Folder(id) => self.folder_entries(id),
             MenuKind::Grid => self.grid_entries(),
+            MenuKind::Board => vec![
+                action("Frame selection", "F", |this, _, cx| this.board_action(Action::Frame, cx)),
+                action("Fit all", "Home", |this, _, cx| this.board_action(Action::Fit, cx)),
+                action("Actual size", "Ctrl+0", |this, _, cx| this.board_action(Action::ActualSize, cx)),
+                Entry::Separator,
+                action("Select all on board", "Ctrl+A", |this, _, cx| this.board_action(Action::SelectAll, cx)),
+                action("Toggle grid snapping", "G", |this, _, cx| this.board_action(Action::Snap, cx)),
+                Entry::Separator,
+                action("Float board", "Shift+B", |this, _, cx| this.float_board(cx)),
+                action("Close board", "B", |this, _, cx| this.close_board(cx)),
+            ],
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
             MenuKind::View => self.view_entries(),
@@ -158,7 +168,7 @@ impl Gallery {
                         this.choose_library(false, window, cx)
                     }),
                     action("New library\u{2026}", "", |this, window, cx| this.choose_library(true, window, cx)),
-                    action("Show the library in Explorer", "", |this, _, cx| {
+                    action("Show library folder", "", |this, _, cx| {
                         let root = this.library_path();
                         if let Err(err) = super::system::open(&root) {
                             this.status = format!("Couldn't open {}: {err}", root.display()).into();
@@ -174,9 +184,7 @@ impl Gallery {
                 ];
                 if self.floating_count() > 0 {
                     entries.push(Entry::Separator);
-                    entries.push(action("Take clicks back on floating boards", "", |this, _, cx| {
-                        this.take_clicks_back(cx)
-                    }));
+                    entries.push(action("Take clicks back", "Ctrl+Shift+T", |this, _, cx| this.take_clicks_back(cx)));
                 }
                 entries
             }
@@ -218,7 +226,7 @@ impl Gallery {
 
     /// Every filter at once, the menu staying open while they change, as in the web app.
     fn filter_entries(&self) -> Vec<Entry> {
-        let mut entries = vec![Entry::Label("TYPE")];
+        let mut entries = vec![Entry::Label("Type")];
         for kind in KINDS {
             let on = self.query.kinds.iter().any(|have| have == kind);
             entries.push(tick(kind_label(kind), on, move |this, _, cx| {
@@ -233,22 +241,11 @@ impl Gallery {
                 )
             }));
         }
-        entries.extend([Entry::Separator, Entry::Label("SOURCE"), Entry::Sources]);
-        entries.extend([Entry::Separator, Entry::Label("MINIMUM RATING"), Entry::Stars]);
-        entries.extend([Entry::Separator, Entry::Label("COLOUR"), Entry::Swatches, Entry::ColorCode]);
+        entries.extend([Entry::Separator, Entry::Label("Minimum rating"), Entry::Stars]);
+        entries.extend([Entry::Separator, Entry::Label("Colour"), Entry::Swatches, Entry::ColorCode]);
         if self.query.filters() > 0 {
             entries.push(Entry::Separator);
-            entries.push(action("Clear all filters", "", |this, _, cx| {
-                this.set_query(
-                    |query| {
-                        query.kinds.clear();
-                        query.source = None;
-                        query.min_rating = 0;
-                    },
-                    cx,
-                );
-                this.set_color(None, cx);
-            }));
+            entries.push(action("Clear all filters", "", |this, _, cx| this.clear_filters(false, cx)));
         }
         entries
     }
@@ -277,12 +274,11 @@ impl Gallery {
             entries.push(action("Preview", "Space", move |this, window, cx| this.open_viewer(&id, window, cx)));
             if tile.file.is_some() {
                 entries.push(action("Open with the default app", "Enter", |this, _, cx| this.open_current(cx)));
-                entries.push(action("Show in Explorer", "", |this, _, cx| this.reveal_current(cx)));
+                entries.push(action("Show in folder", "", |this, _, cx| this.reveal_current(cx)));
             }
             if let Some(url) = tile.url.clone().filter(|url| is_web(url)) {
-                let label = if tile.source == "x" { "Open the post on X" } else { "Open the source page" };
                 let copied = url.clone();
-                entries.push(action(label, "", move |this, _, cx| this.open_link(&url, cx)));
+                entries.push(action("Open link", "", move |this, _, cx| this.open_link(&url, cx)));
                 entries.push(action("Copy link", "", move |this, _, cx| {
                     cx.write_to_clipboard(ClipboardItem::new_string(copied.clone()));
                     this.status = "Link copied".into();
@@ -293,8 +289,10 @@ impl Gallery {
                 entries.push(action("Copy path", "Ctrl+C", |this, _, cx| this.copy_paths(cx)));
             }
         } else {
-            entries.push(action(format!("Open {count} on a board"), "B", |this, _, cx| this.toggle_board(cx)));
-            entries.push(action("Float them over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));
+            if !self.board_open() {
+                entries.push(action(format!("Open {count} on a board"), "B", |this, _, cx| this.toggle_board(cx)));
+                entries.push(action("Float them over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));
+            }
             entries.push(action("Copy paths", "Ctrl+C", |this, _, cx| this.copy_paths(cx)));
         }
         entries.push(Entry::Separator);
@@ -308,7 +306,13 @@ impl Gallery {
             }));
         }
         entries.push(Entry::Separator);
-        entries.push(action("Select all", "Ctrl+A", |this, _, cx| this.select_all(cx)));
+        if self.board_open() {
+            entries.push(action("Frame selection", "F", |this, _, cx| this.board_action(Action::Frame, cx)));
+            entries
+                .push(action("Select all on board", "Ctrl+A", |this, _, cx| this.board_action(Action::SelectAll, cx)));
+        } else {
+            entries.push(action("Select all", "Ctrl+A", |this, _, cx| this.select_all(cx)));
+        }
         entries.push(danger(
             if count > 1 { format!("Move {count} items to the trash") } else { "Move to the trash".into() },
             "Del",
@@ -401,7 +405,6 @@ impl Gallery {
                     .text_color(paint(FAINT))
                     .child(text)
                     .into_any_element(),
-                Entry::Sources => self.source_row(cx),
                 Entry::Stars => self.rating_row(cx),
                 Entry::Swatches => self.swatch_row(cx),
                 Entry::ColorCode => self.color_code_row(),
@@ -413,9 +416,10 @@ impl Gallery {
                     .flex_row()
                     .items_center()
                     .justify_between()
-                    .corner(5.)
+                    .corner(7.)
                     .cursor_pointer()
-                    .text_sm()
+                    .text_size(px(13.))
+                    .when(checked == Some(true), |row| row.text_color(paint(ACCENT_TEXT)))
                     .when(danger, |row| row.text_color(paint(DANGER)))
                     .hover(|style| style.bg(paint(HOVER)))
                     .child(
@@ -473,11 +477,11 @@ impl Gallery {
                         .top(px(y))
                         .w(px(MENU_WIDTH))
                         .p(px(6.))
-                        .corner(8.)
-                        .bg(paint(PANEL))
+                        .corner(13.)
+                        .bg(gradient(paint(FLOAT), fade(PANEL, 0.985)))
                         .border_1()
-                        .border_color(paint(BORDER))
-                        .shadow_lg()
+                        .border_color(paint(EDGE))
+                        .shadow_xl()
                         .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
                         .on_mouse_down(MouseButton::Right, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
                         .children(rows),
@@ -486,39 +490,6 @@ impl Gallery {
         )
     }
 
-    /// One source at a time, or any: chips, the current one lit.
-    fn source_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.query.source.clone();
-        let chips = std::iter::once((None, "Any")).chain(SOURCES.iter().map(|&(key, label)| (Some(key), label)));
-        div()
-            .px(px(8.))
-            .py(px(4.))
-            .flex()
-            .flex_row()
-            .flex_wrap()
-            .gap(px(4.))
-            .children(chips.enumerate().map(|(index, (key, label))| {
-                let on = current.as_deref() == key;
-                div()
-                    .id(("source", index))
-                    .px(px(8.))
-                    .py(px(2.))
-                    .corner(5.)
-                    .cursor_pointer()
-                    .text_xs()
-                    .border_1()
-                    .border_color(paint(if on { ACCENT } else { BORDER }))
-                    .bg(paint(if on { ACTIVE } else { RAISED }))
-                    .hover(|style| style.bg(paint(HOVER)))
-                    .child(label)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_query(|query| query.source = key.map(str::to_string), cx)
-                    }))
-            }))
-            .into_any_element()
-    }
-
-    /// Five stars: clicking one shows that rating and up, clicking it again shows every rating.
     fn rating_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.query.min_rating;
         div()
@@ -695,16 +666,20 @@ impl Gallery {
             }))
             .child(
                 dialog(600.)
-                    .gap(px(6.))
-                    .child(div().font_weight(FontWeight::SEMIBOLD).pb(px(6.)).child("Keyboard and mouse"))
+                    .id("shortcuts")
+                    .max_h(gpui::relative(0.9))
+                    .overflow_y_scroll()
+                    .gap(px(5.))
+                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).pb(px(6.)).child("Keyboard and mouse"))
                     .children(SHORTCUTS.iter().map(|(keys, what)| {
                         div()
                             .flex()
                             .flex_row()
                             .gap(px(12.))
-                            .text_sm()
+                            .flex_shrink_0()
+                            .text_size(px(13.))
                             .child(div().w(px(210.)).flex_shrink_0().text_color(paint(ACCENT_TEXT)).child(*keys))
-                            .child(div().text_color(paint(TEXT)).child(*what))
+                            .child(div().flex_1().min_w_0().text_color(paint(TEXT)).child(*what))
                     }))
                     .child(
                         div()
@@ -718,8 +693,10 @@ impl Gallery {
     }
 }
 
-const SHORTCUTS: [(&str, &str); 23] = [
+const SHORTCUTS: &[(&str, &str)] = &[
     ("Space, double-click", "Preview the item; Space again closes it"),
+    ("Drag, scroll, double-click", "Pan, zoom at the pointer or toggle zoom in preview"),
+    ("+ / −, F, Ctrl+0", "In preview: zoom, fit and center, or show at 100%"),
     ("K or a click, M", "In the preview of a video: play and pause, mute"),
     ("Enter", "Open with the default app"),
     ("Arrow keys", "Move between items; in the preview, the next one"),
@@ -731,14 +708,25 @@ const SHORTCUTS: [(&str, &str); 23] = [
     ("Delete", "Move to the trash; in the trash, delete for good"),
     ("Ctrl+C", "Copy the file paths"),
     ("/ or Ctrl+F", "Search; #tag finds tags"),
+    ("Alt+R in search", "Toggle regular expressions, e.g. ^sketch.*[0-9]$"),
+    ("Ctrl+B", "Show or hide the sidebar"),
+    ("I", "Show or hide details for the selection, folder or trash"),
     ("Ctrl+O", "Import files"),
-    ("Ctrl+V", "Import what was copied: files, a picture, links to X posts, pictures, videos or pages"),
-    ("[ and ]", "Smaller and bigger tiles"),
+    ("Ctrl+V", "Paste media, files or links"),
+    ("[ and ]", "Tile size, or background opacity on a floating board"),
     ("B", "A board of the selection, or of the folder"),
     ("Shift+B", "The board in a window that floats over other apps, as a reference"),
+    ("Right-drag or middle-drag", "Pan the board from anywhere; scroll to zoom at the pointer"),
+    ("V, M, H, Z", "Board tools: select and move, marquee, hand, zoom"),
+    ("Shift / Ctrl + marquee", "Add to or subtract from the selection"),
+    ("Drag a selected corner", "Resize the image; hold Shift to keep its proportions"),
+    ("F, Home, Ctrl+0", "Frame the selection, fit all, or zoom to 100%"),
+    ("G, Alt-drag", "Toggle grid snapping or bypass it for one drag"),
+    ("Arrows, Shift+arrows", "Nudge selected images by 1 or 10 board units"),
+    ("Esc, Ctrl+Z, Ctrl+Shift+Z", "Cancel a drag, undo or redo a layout edit"),
     ("Right-click", "Everything that can be done to what is under the pointer"),
     ("Drag tiles", "Onto a folder, a tag or the trash; or out to another app"),
-    ("Drag a folder", "Onto another to nest it, onto FOLDERS for the top level"),
+    ("Drag a folder", "Onto another to nest it, onto Folders for the top level"),
     ("Double-click a folder", "Rename it"),
     ("\u{25b8} beside a folder", "Show or hide its subfolders"),
     ("Drop files on the window", "Import them, into the open folder"),
@@ -749,8 +737,7 @@ pub fn kind_label(kind: &str) -> &'static str {
         "image" => "Images",
         "gif" => "GIFs",
         "video" => "Videos",
-        "bookmark" => "Posts & links",
-        _ => "Other files",
+        _ => "Other",
     }
 }
 

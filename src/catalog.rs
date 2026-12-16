@@ -113,7 +113,7 @@ pub fn load(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog> {
     let (source, tiles) = if library.join("metadata").is_dir() {
         ("metadata", load_metadata(library, &thumb_dir)?)
     } else if library.join("library.db").is_file() {
-        ("library.db", load_legacy(library, &thumb_dir)?)
+        ("library.db", load_legacy(library, &thumb_dir, None)?)
     } else if !library.is_dir() {
         bail!("{} isn't there: a drive or a share may be missing", library.display());
     } else {
@@ -179,7 +179,12 @@ fn load_metadata(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> 
     Ok(tiles)
 }
 
-fn load_legacy(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> {
+/// Items indexed by the companion importer while a SQLite gallery is open.
+pub fn telegram_items(library: &Path) -> anyhow::Result<Vec<Tile>> {
+    load_legacy(library, &library.join("thumbs"), Some("telegram"))
+}
+
+fn load_legacy(library: &Path, thumb_dir: &Path, source: Option<&str>) -> anyhow::Result<Vec<Tile>> {
     let db = library.join("library.db");
     let conn = Connection::open_with_flags(&db, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .with_context(|| format!("opening {}", db.display()))?;
@@ -192,11 +197,11 @@ fn load_legacy(library: &Path, thumb_dir: &Path) -> anyhow::Result<Vec<Tile>> {
                 (SELECT group_concat(folder_id, X'1F') FROM item_folders WHERE item_id = items.id),
                 ext, source, size, created_at, deleted_at,
                 text, description, author, author_handle, url, duration, posted_at, media_url
-         FROM items
+         FROM items WHERE (?1 IS NULL OR source = ?1)
          ORDER BY created_at DESC, id ASC",
     )?;
     let tiles = statement
-        .query_map([], |row| {
+        .query_map([source], |row| {
             let text: Option<String> = row.get(16)?;
             let description: Option<String> = row.get(17)?;
             let author: Option<String> = row.get(18)?;

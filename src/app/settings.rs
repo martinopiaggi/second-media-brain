@@ -76,7 +76,7 @@ impl Settings {
         }
     }
 
-    fn themes(&self, appearance: Appearance, dark: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn themes(&self, appearance: Appearance, dark: bool, cx: &Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_row()
@@ -116,7 +116,7 @@ impl Settings {
             .into_any_element()
     }
 
-    fn accents(&self, appearance: Appearance, cx: &mut Context<Self>) -> AnyElement {
+    fn accents(&self, appearance: Appearance, cx: &Context<Self>) -> AnyElement {
         div()
             .flex()
             .flex_row()
@@ -174,28 +174,61 @@ impl Render for Settings {
 
         dialog(560.)
             .id("settings")
+            .gap(px(8.))
+            .max_h(gpui::relative(0.95))
+            .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
-            .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Appearance"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(paint(DIM))
-                    .child("Kept in the library, so the web app and every device that opens it wear it too."),
-            )
-            .child(row("MODE", div().flex().child(segmented("scheme", schemes))))
-            .child(row("THEME", self.themes(appearance, dark, cx)))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance"))
+            .child(row("Mode", div().flex().child(segmented("scheme", schemes))))
+            .child(row("Theme", self.themes(appearance, dark, cx)))
             .child(checkbox(
                 "oled",
-                "Black backgrounds in dark mode, for OLED screens",
+                "OLED black in dark mode",
                 oled,
                 cx.listener(move |this, _, window, cx| this.change(Change::Oled(!oled), window, cx)),
             ))
-            .child(row("CORNERS", div().flex().child(segmented("corners", corners))))
-            .child(row("ACCENT", self.accents(appearance, cx)))
+            .child(row("Corners", div().flex().child(segmented("corners", corners))))
+            .child(row("Accent", self.accents(appearance, cx)))
+            .child(heading("On this device").px_0())
+            .child(
+                checkbox(
+                    "frosted",
+                    if dark && oled {
+                        "Frosted sidebar (off while OLED black is in use)"
+                    } else if gallery.can_blur {
+                        "Frosted sidebar"
+                    } else {
+                        "Tinted sidebar"
+                    },
+                    gallery.prefs.frosted,
+                    cx.listener(|this, _, window, cx| {
+                        if let Some(gallery) = this.gallery.upgrade() {
+                            gallery.update(cx, |gallery, cx| gallery.toggle_frosted(window, cx));
+                        }
+                    }),
+                )
+                .debug_selector(|| "frosted".into()),
+            )
+            .child(
+                checkbox(
+                    "wobbly-windows",
+                    "Wobbly windows on boards",
+                    gallery.prefs.wobbly_windows,
+                    cx.listener(|this, _, _, cx| {
+                        let _ = this.gallery.update(cx, |gallery, cx| {
+                            gallery.prefs.wobbly_windows = !gallery.prefs.wobbly_windows;
+                            gallery.save_prefs();
+                            cx.notify();
+                        });
+                    }),
+                )
+                .debug_selector(|| "wobbly-windows".into())
+                .tooltip(hint("Let images flex as you move them, then spring back into shape.")),
+            )
             .child(div().flex().flex_row().justify_end().child(button(
                 "settings-done",
-                "Done  (Esc)",
-                false,
+                "Done",
+                true,
                 cx.listener(|this, _, _, cx| {
                     if let Some(gallery) = this.gallery.upgrade() {
                         gallery.update(cx, |gallery, cx| {

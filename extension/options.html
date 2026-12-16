@@ -1,0 +1,24 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Second Media Brain — Options</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <main class="options">
+      <h1>Second Media Brain</h1>
+      <p class="dim">Save pictures, GIFs and videos to your open library. Copy the token from Second Media Brain → Browser extension.</p>
+      <form id="form">
+        <label>Token <input id="token" type="password" autocomplete="off" placeholder="smb_…" /></label>
+        <label>Default folder <input id="folder" type="text" list="folders" placeholder="No folder" /></label>
+        <label>Default tags <input id="tags" type="text" placeholder="comma, separated" /></label>
+        <label class="check"><input id="hd" type="checkbox" /> Look for the full-size file behind thumbnails</label>
+        <label>Server <input id="server" type="url" /> <small>Change only when Second Media Brain runs with another SECOND_MEDIA_BRAIN_PORT.</small></label>
+        <div><button type="submit">Save and test</button> <span id="status"></span></div>
+      </form>
+      <datalist id="folders"></datalist>
+    </main>
+    <script type="module" src="options.js"></script>
+  </body>
+</html>

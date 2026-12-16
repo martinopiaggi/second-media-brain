@@ -382,7 +382,12 @@ fn memory_budget() -> usize {
         let mut status = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
         GlobalMemoryStatusEx(&mut status).ok().map(|_| status.ullTotalPhys as usize)
     };
+    // Linux: the MemTotal line of /proc/meminfo, in kB. Other systems keep the 1 GB guess.
     #[cfg(not(windows))]
-    let total: Option<usize> = None;
+    let total: Option<usize> = std::fs::read_to_string("/proc/meminfo").ok().and_then(|info| {
+        let line = info.lines().find(|line| line.starts_with("MemTotal:"))?;
+        let kb: usize = line.split_whitespace().nth(1)?.parse().ok()?;
+        Some(kb << 10)
+    });
     total.map_or(1 << 30, |total| (total / 8).clamp(FLOOR, CEILING))
 }

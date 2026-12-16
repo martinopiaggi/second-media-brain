@@ -50,20 +50,31 @@ impl Fit {
     }
 }
 
+fn is_video(path: &Path) -> bool {
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| crate::store::kind_of(&ext.to_ascii_lowercase()) == "video")
+}
+
 /// A file this build can decode, or else the still the system makes of it: a frame of a video, an AVIF, a HEIC.
 pub fn decode_file(path: &Path, fit: Fit) -> anyhow::Result<Bgra> {
+    // Never read a whole movie into memory to decide it isn't a still image.
+    if is_video(path) {
+        return system_thumbnail(path, fit);
+    }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     match decode_bytes(&bytes, fit) {
         Ok(picture) => Ok(picture),
-        Err(own) => {
-            let edge = match fit {
-                Fit::Edge(edge) => edge,
-                Fit::Area(area) => ((area as f64).sqrt() * 2.) as u32,
-            };
-            let still = crate::shell::thumbnail(path, edge).map_err(|system| anyhow::anyhow!("{own:#}; {system:#}"))?;
-            Ok(shrink(&still, fit))
-        }
+        Err(own) => system_thumbnail(path, fit).map_err(|system| anyhow::anyhow!("{own:#}; {system:#}")),
     }
+}
+
+fn system_thumbnail(path: &Path, fit: Fit) -> anyhow::Result<Bgra> {
+    let edge = match fit {
+        Fit::Edge(edge) => edge,
+        Fit::Area(area) => ((area as f64).sqrt() * 2.) as u32,
+    };
+    Ok(shrink(&crate::shell::thumbnail(path, edge)?, fit))
 }
 
 pub fn decode_bytes(bytes: &[u8], fit: Fit) -> anyhow::Result<Bgra> {
@@ -92,6 +103,9 @@ pub fn decode_jpeg(bytes: &[u8]) -> anyhow::Result<Bgra> {
 
 /// Every frame of an animated GIF with how long it shows, fitted. A still picture is one frame.
 pub fn decode_frames(path: &Path, fit: Fit) -> anyhow::Result<Vec<(Bgra, Duration)>> {
+    if is_video(path) {
+        return Ok(vec![(system_thumbnail(path, fit)?, Duration::ZERO)]);
+    }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
     if image::guess_format(&bytes).ok() != Some(ImageFormat::Gif) {
         return Ok(vec![(decode_file(path, fit)?, Duration::ZERO)]);

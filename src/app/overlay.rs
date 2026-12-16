@@ -1,14 +1,16 @@
+mod frame;
+
+use frame::{Drag, Frame};
 use gpui::{
-    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, ElementId, Entity, ExternalPaths, FocusHandle,
-    KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity, Window,
-    WindowBackgroundAppearance, WindowBounds, WindowControlArea, WindowKind, WindowOptions, div, point, prelude::*, px,
-    size,
+    AnyElement, AnyWindowHandle, App, Bounds, ClickEvent, Context, CursorStyle, ElementId, Entity, ExternalPaths,
+    FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity,
+    Window, WindowControlArea, div, prelude::*, px,
 };
 use second_media_brain::catalog::Tile;
 
 use super::{
     Gallery,
-    board::{Board, BoardEvent, Mode, Place},
+    board::{Action, Board, BoardEvent, Mode, Place},
     command,
     prefs::Float,
     system,
@@ -20,10 +22,8 @@ const BAR: f32 = 34.0;
 const MENU_WIDTH: f32 = 230.0;
 const ROW: f32 = 26.0;
 const SEPARATOR: f32 = 9.0;
-/// The steps the bar's opacity button goes round.
-const OPACITIES: [f32; 4] = [1.0, 0.85, 0.7, 0.5];
-/// Fainter than this and the board is hard to find again.
-const FAINTEST: f32 = 0.2;
+/// Background opacity presets, from solid to just the references.
+const OPACITIES: [f32; 5] = [1., 0.75, 0.5, 0.25, 0.];
 
 /// What a floating board shows, and how floating boards were last left.
 pub struct Floating {
@@ -44,8 +44,8 @@ pub struct Overlay {
     /// Clicks fall through the window to the program below. Never remembered: a board that started so would be hard
     /// to get hold of.
     through: bool,
-    /// The system wouldn't make the window see-through as a whole, so its contents are faded instead.
-    faded: bool,
+    frame: Frame,
+    drag: Option<Drag>,
     menu: Option<Point<Pixels>>,
     problem: Option<SharedString>,
     focus: FocusHandle,
@@ -59,63 +59,74 @@ pub fn open(
     floating: Floating,
     cx: &mut App,
 ) -> anyhow::Result<AnyWindowHandle> {
-    let bounds = floating
-        .look
-        .bounds
-        .map(|[x, y, w, h]| Bounds::new(point(px(x), px(y)), size(px(w), px(h))))
-        .filter(|bounds| cx.displays().iter().any(|display| display.bounds().intersects(bounds)))
-        .unwrap_or_else(|| Bounds::centered(None, size(px(560.), px(420.)), cx));
-    let handle = cx.open_window(
-        WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
-            titlebar: None,
-            focus: true,
-            show: true,
-            kind: WindowKind::Normal,
-            is_movable: true,
-            is_resizable: true,
-            is_minimizable: true,
-            window_background: WindowBackgroundAppearance::Transparent,
-            window_min_size: Some(size(px(240.), px(180.))),
-            app_id: Some("second-media-brain-board".into()),
-            ..Default::default()
-        },
-        move |window, cx| {
-            let Floating { title, folder, members, saved, look } = floating;
-            let board = cx.new(|cx| Board::new(gallery.clone(), thumbs, folder, members, saved, Place::Window, cx));
-            cx.new(|cx| Overlay::new(gallery, board, title, look, window, cx))
-        },
-    )?;
-    Ok(handle.into())
+    let Floating { title, folder, members, saved, look } = floating;
+    let board = cx.new(|cx| Board::new(gallery.clone(), thumbs, folder, members, saved, Place::Window, cx));
+    show(&gallery, &board, &title, &look, false, cx)
+}
+
+fn show(
+    gallery: &WeakEntity<Gallery>,
+    board: &Entity<Board>,
+    title: &SharedString,
+    look: &Float,
+    through: bool,
+    cx: &mut App,
+) -> anyhow::Result<AnyWindowHandle> {
+    frame::open(look, cx, |frame, window, cx| {
+        cx.new(|cx| {
+            let focus = cx.focus_handle();
+            focus.focus(window, cx);
+            let mut overlay = Overlay {
+                gallery: gallery.clone(),
+                board: board.clone(),
+                title: title.clone(),
+                look: look.clone(),
+                through,
+                frame,
+                drag: None,
+                menu: None,
+                problem: None,
+                focus,
+                _subscriptions: Overlay::watch(board, window, cx),
+            };
+            if frame == Frame::Native && overlay.look.on_top {
+                overlay.look.on_top = false;
+                overlay.pin_native(true, window);
+            }
+            if let Frame::Layer(bounds) = frame {
+                overlay.remember_bounds(bounds);
+            }
+            // Only a Wayland pin change carries click-through across windows, never a new board.
+            if through {
+                window.set_input_region(Some(&[]));
+            }
+            overlay.update_title(window);
+            overlay
+        })
+    })
 }
 
 impl Overlay {
-    fn new(
-        gallery: WeakEntity<Gallery>,
-        board: Entity<Board>,
-        title: SharedString,
-        look: Float,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
-        let focus = cx.focus_handle();
-        focus.focus(window, cx);
+    fn watch(board: &Entity<Board>, window: &mut Window, cx: &mut Context<Self>) -> Vec<Subscription> {
+        let mut previous = window.bounds();
         let subscriptions = vec![
-            cx.subscribe(&board, |this, _, event: &BoardEvent, cx| {
+            cx.subscribe(board, |this, _, event: &BoardEvent, cx| {
                 if let BoardEvent::Menu(at) = event {
                     this.menu = Some(*at);
                     cx.notify();
                 }
             }),
-            cx.observe_window_bounds(window, |this, window, _| {
-                if let WindowBounds::Windowed(bounds) = window.window_bounds() {
-                    this.look.bounds = Some([
-                        bounds.origin.x.as_f32(),
-                        bounds.origin.y.as_f32(),
-                        bounds.size.width.as_f32(),
-                        bounds.size.height.as_f32(),
-                    ]);
+            cx.observe_window_bounds(window, move |this, window, cx| {
+                let current = window.bounds();
+                if !matches!(this.frame, Frame::Layer(_))
+                    && current.size == previous.size
+                    && current.origin != previous.origin
+                {
+                    let delta = current.origin - previous.origin;
+                    this.board.update(cx, |board, cx| board.window_moved(delta, cx));
                 }
+                previous = current;
+                this.bounds_changed(window);
             }),
         ];
         let this = cx.entity().downgrade();
@@ -125,60 +136,98 @@ impl Overlay {
             }
             true
         });
-        let mut overlay = Overlay {
-            gallery,
-            board,
-            title,
-            look,
-            through: false,
-            faded: false,
-            menu: None,
-            problem: None,
-            focus,
-            _subscriptions: subscriptions,
-        };
-        overlay.pin(overlay.look.on_top, window);
-        overlay.layer(window);
-        overlay
+        subscriptions
     }
 
-    fn pin(&mut self, on_top: bool, window: &mut Window) {
-        self.problem = system::keep_on_top(window, on_top).err().map(|err| format!("{err:#}").into());
-        self.look.on_top = on_top && self.problem.is_none();
+    fn remember_bounds(&mut self, bounds: Bounds<Pixels>) {
+        self.look.bounds = Some([
+            bounds.origin.x.as_f32(),
+            bounds.origin.y.as_f32(),
+            bounds.size.width.as_f32(),
+            bounds.size.height.as_f32(),
+        ]);
     }
 
-    /// Applies the opacity and the click-through to the window as a whole, or fades the contents where it can't.
-    fn layer(&mut self, window: &mut Window) {
-        self.faded = system::set_layering(window, self.look.opacity, self.through).is_err();
+    fn pin_native(&mut self, on_top: bool, window: &Window) {
+        match system::keep_on_top(window, on_top) {
+            Ok(()) => {
+                self.look.on_top = on_top;
+                self.problem = None;
+            }
+            Err(err) => self.problem = Some(format!("Couldn't change pin: {err:#}").into()),
+        }
+    }
+
+    fn toggle_pin(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        match self.frame {
+            Frame::Native => self.pin_native(!self.look.on_top, window),
+            Frame::DesktopMenu => window.show_window_menu(window.mouse_position()),
+            Frame::Wayland | Frame::Layer(_) => {
+                // A Wayland surface's role can't change. Keep the live board, including its camera and decoded
+                // images, and retire the old window only once the new one has opened.
+                let mut look = self.look.clone();
+                look.on_top = !look.on_top;
+                match show(&self.gallery, &self.board, &self.title, &look, self.through, cx) {
+                    Ok(next) => {
+                        let _ = self.gallery.update(cx, |gallery, _| {
+                            if let Some(old) = gallery.floating.iter_mut().find(|old| **old == window.window_handle()) {
+                                *old = next;
+                            }
+                        });
+                        window.remove_window();
+                    }
+                    Err(err) => self.problem = Some(format!("Couldn't change pin: {err:#}").into()),
+                }
+            }
+            #[cfg(test)]
+            Frame::Test => self.look.on_top = !self.look.on_top,
+        }
+        cx.notify();
+    }
+
+    fn update_title(&self, window: &mut Window) {
         let through = if self.through { "  (clicks pass through: Ctrl+Shift+T)" } else { "" };
         window.set_window_title(&format!("{} \u{2014} Second Media Brain board{through}", self.title));
     }
 
-    fn set_opacity(&mut self, opacity: f32, window: &mut Window, cx: &mut Context<Self>) {
-        self.look.opacity = opacity.clamp(FAINTEST, 1.);
-        self.layer(window);
+    fn set_opacity(&mut self, opacity: f32, cx: &mut Context<Self>) {
+        self.look.opacity = (opacity.clamp(0., 1.) * 100.).round() / 100.;
         cx.notify();
     }
 
-    fn next_opacity(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let next = OPACITIES.into_iter().find(|&step| step < self.look.opacity - 0.01).unwrap_or(1.);
-        self.set_opacity(next, window, cx);
+    fn next_opacity(&mut self, cx: &mut Context<Self>) {
+        let next = OPACITIES.into_iter().find(|&step| step < self.look.opacity).unwrap_or(1.);
+        self.set_opacity(next, cx);
     }
 
-    /// Lets clicks fall through to the program below, or takes them back. The gallery calls it too, so it says
-    /// nothing to the gallery: see `toggle_through`.
-    pub(super) fn set_through(&mut self, through: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.through = through;
+    /// The gallery also calls this to recover a board that can't be clicked.
+    pub(super) fn set_through(
+        &mut self,
+        through: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> anyhow::Result<()> {
         self.menu = None;
-        self.layer(window);
+        self.drag = None;
         cx.notify();
+        if self.through != through {
+            self.frame.click_through(window, through)?;
+            self.through = through;
+            self.update_title(window);
+        }
+        Ok(())
     }
 
-    /// The board's own switch, which tells the gallery's status line how to undo it.
     fn toggle_through(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let through = !self.through;
-        self.set_through(through, window, cx);
-        let _ = self.gallery.update(cx, |gallery, cx| gallery.say_through(through, cx));
+        match self.set_through(through, window, cx) {
+            Ok(()) => {
+                self.problem = None;
+                let _ = self.gallery.update(cx, |gallery, cx| gallery.say_through(through, cx));
+            }
+            Err(err) => self.problem = Some(format!("Couldn't change click-through: {err:#}").into()),
+        }
     }
 
     #[cfg(test)]
@@ -253,29 +302,39 @@ impl Overlay {
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
+        if self.menu.is_none() {
+            if let Some(action) = self.board.read(cx).shortcut(event) {
+                self.board.update(cx, |board, cx| board.act(action, cx));
+                return;
+            }
+            if self.board.read(cx).is_dragging() {
+                return;
+            }
+        }
         if command(&keystroke.modifiers) {
             match keystroke.key.as_str() {
                 "w" => self.close(window, cx),
                 "v" => self.paste(cx),
-                "t" if keystroke.modifiers.shift => self.toggle_through(window, cx),
+                "t" if keystroke.modifiers.shift && !event.is_held => self.toggle_through(window, cx),
                 _ => {}
             }
             return;
         }
         match keystroke.key.as_str() {
             "escape" => self.menu = None,
-            "f" => self.board.update(cx, |board, cx| board.refit(cx)),
-            "t" => self.pin(!self.look.on_top, window),
-            "[" => self.set_opacity(self.look.opacity - 0.1, window, cx),
-            "]" => self.set_opacity(self.look.opacity + 0.1, window, cx),
+            "t" if !event.is_held => self.toggle_pin(window, cx),
+            "[" => self.set_opacity(self.look.opacity - 0.1, cx),
+            "]" => self.set_opacity(self.look.opacity + 0.1, cx),
             _ => return,
         }
         cx.notify();
     }
 
     /// The window's bar: a handle to move it by, and what can be done with the board.
-    fn bar(&self, cx: &mut Context<Self>) -> impl IntoElement + use<> {
-        let opacity = format!("{:.0}%", self.look.opacity * 100.);
+    fn bar(&self, width: Pixels, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let opacity = format!("Background {:.0}%   [ / ]", self.look.opacity * 100.);
+        let wide = width >= px(320.);
+        let desktop = self.frame == Frame::DesktopMenu;
         let title = self.problem.clone().unwrap_or_else(|| self.title.clone());
         div()
             .id("overlay-bar")
@@ -290,7 +349,7 @@ impl Overlay {
             .items_center()
             .gap(px(4.))
             .occlude()
-            .bg(fade(PANEL, 0.94))
+            .bg(paint(PANEL))
             .border_b_1()
             .border_color(paint(BORDER))
             .child(
@@ -303,54 +362,91 @@ impl Overlay {
                     .flex()
                     .items_center()
                     .window_control_area(WindowControlArea::Drag)
+                    .cursor(CursorStyle::OpenHand)
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event, window, cx| {
+                            this.start_drag(None, event, window, cx);
+                        }),
+                    )
                     .text_xs()
                     .text_color(paint(if self.problem.is_some() { DANGER } else { DIM }))
                     .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(title)),
             )
-            .child(button(
-                "overlay-fit",
-                "Fit",
-                false,
-                cx.listener(|this, _, _, cx| this.board.update(cx, |board, cx| board.refit(cx))),
-            ))
-            .child(button(
+            .when(wide, |bar| {
+                bar.child(tool(
+                    "overlay-fit",
+                    Icon::Fit,
+                    "Fit all   Home",
+                    false,
+                    cx.listener(|this, _, _, cx| this.board.update(cx, Board::refit)),
+                ))
+            })
+            .child(tool(
                 "overlay-opacity",
+                Icon::Opacity,
                 opacity,
                 self.look.opacity < 1.,
-                cx.listener(|this, _, window, cx| this.next_opacity(window, cx)),
+                cx.listener(|this, _, _, cx| this.next_opacity(cx)),
             ))
-            .child(button(
+            .child(tool(
                 "overlay-pin",
-                if self.look.on_top { "On top" } else { "Pin" },
-                self.look.on_top,
-                cx.listener(|this, _, window, cx| {
-                    this.pin(!this.look.on_top, window);
-                    cx.notify();
-                }),
+                Icon::Pin,
+                if desktop {
+                    "Window menu"
+                } else if self.look.on_top {
+                    "Unpin   T"
+                } else {
+                    "Keep on top   T"
+                },
+                !desktop && self.look.on_top,
+                cx.listener(|this, _, window, cx| this.toggle_pin(window, cx)),
             ))
-            .child(button("overlay-dock", "Dock", false, cx.listener(|this, _, window, cx| this.dock(window, cx))))
-            .child(button(
+            .child(tool(
+                "overlay-dock",
+                Icon::Dock,
+                "Dock in gallery",
+                false,
+                cx.listener(|this, _, window, cx| this.dock(window, cx)),
+            ))
+            .child(tool(
                 "overlay-close",
-                "\u{2715}",
+                Icon::Close,
+                "Close board   Ctrl+W",
                 false,
                 cx.listener(|this, _, window, cx| this.close(window, cx)),
             ))
     }
 
-    fn menu_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let at = self.menu?;
+    fn menu_layer(&self, bounds: Bounds<Pixels>, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let at = self.menu? - bounds.origin;
         let mode = self.board.read(cx).mode();
         let mut rows: Vec<(f32, AnyElement)> = vec![
             (
                 ROW,
                 menu_row(
-                    "overlay-menu-fit",
-                    "Fit all",
+                    "overlay-menu-frame",
+                    "Frame selection",
                     "F",
                     None,
                     cx.listener(|this, _, _, cx| {
                         this.menu = None;
+                        this.board.update(cx, |board, cx| board.act(Action::Frame, cx));
+                        cx.notify();
+                    }),
+                ),
+            ),
+            (
+                ROW,
+                menu_row(
+                    "overlay-menu-fit",
+                    "Fit all",
+                    "Home",
+                    None,
+                    cx.listener(|this, _, _, cx| {
+                        this.menu = None;
                         this.board.update(cx, |board, cx| board.refit(cx));
+                        cx.notify();
                     }),
                 ),
             ),
@@ -360,29 +456,36 @@ impl Overlay {
             let pick = cx.listener(move |this, _, _, cx| {
                 this.menu = None;
                 this.board.update(cx, |board, cx| board.set_mode(choice, cx));
+                cx.notify();
             });
             rows.push((ROW, menu_row(("overlay-menu-mode", index), choice.label(), "", Some(choice == mode), pick)));
         }
         rows.push((SEPARATOR, separator()));
         for (index, step) in OPACITIES.into_iter().enumerate() {
             let on = (self.look.opacity - step).abs() < 0.01;
-            let pick = cx.listener(move |this, _, window, cx| {
+            let pick = cx.listener(move |this, _, _, cx| {
                 this.menu = None;
-                this.set_opacity(step, window, cx);
+                this.set_opacity(step, cx);
             });
-            let label = format!("Opacity {:.0}%", step * 100.);
+            let label = format!("Background {:.0}%", step * 100.);
             rows.push((ROW, menu_row(("overlay-menu-opacity", index), label, "", Some(on), pick)));
         }
-        let pin = cx.listener(|this, _, window, cx| {
-            this.menu = None;
-            this.pin(!this.look.on_top, window);
-            cx.notify();
-        });
-        rows.push((ROW, menu_row("overlay-menu-pin", "Keep on top", "T", Some(self.look.on_top), pin)));
+        let pin = cx.listener(|this, _, window, cx| this.toggle_pin(window, cx));
+        let desktop = self.frame == Frame::DesktopMenu;
+        rows.push((
+            ROW,
+            menu_row(
+                "overlay-menu-pin",
+                if desktop { "Window menu…" } else { "Keep on top" },
+                "T",
+                (!desktop).then_some(self.look.on_top),
+                pin,
+            ),
+        ));
         let through = cx.listener(|this, _, window, cx| this.toggle_through(window, cx));
         rows.push((
             ROW,
-            menu_row("overlay-menu-through", "Let clicks through", "Ctrl+Shift+T", Some(self.through), through),
+            menu_row("overlay-menu-through", "Click-through", "Ctrl+Shift+T", Some(self.through), through),
         ));
         rows.push((SEPARATOR, separator()));
         let dock = cx.listener(|this, _, window, cx| this.dock(window, cx));
@@ -391,7 +494,7 @@ impl Overlay {
         rows.push((ROW, menu_row("overlay-menu-close", "Close", "Ctrl+W", None, close)));
 
         let height = rows.iter().map(|(height, _)| height).sum::<f32>() + 12.;
-        let viewport = window.viewport_size();
+        let viewport = bounds.size;
         let x = at.x.as_f32().min(viewport.width.as_f32() - MENU_WIDTH - 4.).max(4.);
         let y = at.y.as_f32().min(viewport.height.as_f32() - height - 4.).max(4.);
         let dismiss = |this: &mut Self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>| {
@@ -415,6 +518,8 @@ impl Overlay {
                         .left(px(x))
                         .top(px(y))
                         .w(px(MENU_WIDTH))
+                        .max_h(viewport.height - px(8.))
+                        .overflow_y_scroll()
                         .p(px(6.))
                         .rounded(px(8.))
                         .bg(paint(PANEL))
@@ -432,9 +537,10 @@ impl Overlay {
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chrome = window.is_window_hovered() || self.menu.is_some() || self.problem.is_some();
-        let menu = self.menu_layer(window, cx);
-        let faded = self.faded.then_some(self.look.opacity);
+        let chrome = !self.through && (window.is_window_hovered() || self.menu.is_some() || self.drag.is_some());
+        let bounds = self.frame.bounds(window);
+        self.board.update(cx, |board, _| board.set_window_stage(bounds, chrome));
+        let menu = self.menu_layer(bounds, cx);
         div()
             .id("overlay")
             .track_focus(&self.focus)
@@ -445,10 +551,26 @@ impl Render for Overlay {
             .text_color(paint(TEXT))
             .text_sm()
             .child(
-                div().size_full().when_some(faded, |board, opacity| board.opacity(opacity)).child(self.board.clone()),
+                div()
+                    .absolute()
+                    .left(bounds.origin.x)
+                    .top(bounds.origin.y)
+                    .w(bounds.size.width)
+                    .h(bounds.size.height)
+                    // Only the canvas contributes variable alpha. Never fade a parent of the images.
+                    .bg(fade(STAGE, self.look.opacity))
+                    .child(self.board.clone())
+                    .when(chrome, |overlay| {
+                        overlay
+                            .child(div().absolute().top_0().left_0().size_full().border_1().border_color(paint(BORDER)))
+                            .child(self.bar(bounds.size.width, cx))
+                    })
+                    .when(cfg!(any(target_os = "linux", target_os = "freebsd")), |overlay| {
+                        overlay.children(self.edges(cx))
+                    })
+                    .children(menu),
             )
-            .when(chrome, |overlay| overlay.child(self.bar(cx)))
-            .children(menu)
+            .children(self.drag_layer(cx))
     }
 }
 

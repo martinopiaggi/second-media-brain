@@ -4,7 +4,7 @@
 //! is the original palette written out by hand, the other themes a hue and a saturation run through a lightness
 //! ladder per mode.
 
-use serde_json::{Map, Value, json};
+use serde_json::{Map, Value};
 
 /// The key of the appearance in the library's shared settings.
 pub const KEY: &str = "appearance";
@@ -116,18 +116,6 @@ pub enum Color {
         rgb: [u8; 3],
         a: f32,
     },
-}
-
-impl Color {
-    /// As CSS writes it, which is how the server sends it to the browser extension.
-    pub fn css(self) -> String {
-        match self {
-            Color::Hsl { h, s, l, a } if a >= 1. => format!("hsl({h} {s}% {l}%)"),
-            Color::Hsl { h, s, l, a } => format!("hsl({h} {s}% {l}% / {a})"),
-            Color::Rgb { rgb, a } if a >= 1. => to_hex(rgb),
-            Color::Rgb { rgb: [r, g, b], a } => format!("rgba({r}, {g}, {b}, {a})"),
-        }
-    }
 }
 
 const fn hex(rgb: u32) -> Color {
@@ -285,8 +273,6 @@ fn palette(theme: Theme, mode: Mode) -> Palette {
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Accent {
     pub color: [u8; 3],
-    /// The second stop of the accent's gradients: the same colour turned 35 degrees round the hue wheel.
-    pub second: [u8; 3],
     /// Text and icons on the accent: white, unless that drops under 3:1.
     pub ink: [u8; 3],
     /// The accent as ink on the surfaces, darkened on light ones so labels keep their contrast.
@@ -297,7 +283,7 @@ pub struct Accent {
 impl Accent {
     pub fn new(color: [u8; 3]) -> Accent {
         let ink = if contrast(luminance(color), 1.) >= 3. { [0xff, 0xff, 0xff] } else { [0x14, 0x12, 0x0d] };
-        Accent { color, second: rotate_hue(color, 35.), ink, text_light: mix(color, [0, 0, 0], 0.38), text_dark: color }
+        Accent { color, ink, text_light: mix(color, [0, 0, 0], 0.38), text_dark: color }
     }
 
     /// The wash for selected rows, selection fills and focus rings.
@@ -421,70 +407,6 @@ impl Appearance {
         let palette = palette(theme, if dark { Mode::Dark } else { Mode::Light });
         [palette.bg, palette.panel3, palette.text]
     }
-
-    /// The server's answer to `GET /api/settings/appearance`, the part its clients paint with: the browser
-    /// extension wears the library's look from it.
-    pub fn resolved(self) -> Value {
-        let accent = Accent::new(self.accent);
-        let preset = ACCENTS.iter().find(|(_, rgb)| *rgb == self.accent);
-        json!({
-            "scheme": self.scheme.id(),
-            "theme": self.theme.id(),
-            "corners": self.corners.id(),
-            "oled": self.oled,
-            "accent": {
-                "id": preset.map_or("custom".to_string(), |(label, _)| label.to_lowercase()),
-                "label": preset.map_or("Custom", |(label, _)| label),
-                "hex": to_hex(self.accent),
-                "hex2": to_hex(accent.second),
-                "ink": to_hex(accent.ink),
-                "soft": accent.soft().css(),
-                "text": { "light": to_hex(accent.text_light), "dark": to_hex(accent.text_dark) },
-            },
-            "palettes": {
-                "light": css_palette(self.theme, Mode::Light),
-                "dark": css_palette(self.theme, Mode::Dark),
-                "oled": css_palette(self.theme, Mode::Oled),
-            },
-        })
-    }
-}
-
-/// A palette as the web app's custom properties, shadows included.
-fn css_palette(theme: Theme, mode: Mode) -> Value {
-    let palette = palette(theme, mode);
-    let dark = mode != Mode::Light;
-    let (hue, _) = theme.tint();
-    let shadow = if dark {
-        "0 18px 50px rgba(0, 0, 0, 0.5), 0 2px 8px rgba(0, 0, 0, 0.35)".to_string()
-    } else {
-        format!("0 18px 50px hsl({hue} 12% 20% / 0.14), 0 2px 8px hsl({hue} 12% 20% / 0.08)")
-    };
-    json!({
-        "bg": palette.bg.css(),
-        "panel": palette.panel.css(),
-        "panel2": palette.panel2.css(),
-        "panel3": palette.panel3.css(),
-        "raise": palette.raise.css(),
-        "hover": palette.hover.css(),
-        "track": palette.track.css(),
-        "border": palette.border.css(),
-        "borderStrong": palette.border_strong.css(),
-        "text": palette.text.css(),
-        "textDim": palette.text_dim.css(),
-        "textFaint": palette.text_faint.css(),
-        "overlay": palette.overlay.css(),
-        "float": palette.float.css(),
-        "scrim": palette.scrim.css(),
-        "stage": palette.stage.css(),
-        "checkerA": palette.checker_a.css(),
-        "checkerB": palette.checker_b.css(),
-        "shadow": shadow,
-        // how dark the stylesheet's other shadows are: they multiply their opacity by it
-        "shade": if dark { "1" } else { "0.35" },
-        "danger": palette.danger.css(),
-        "ok": palette.ok.css(),
-    })
 }
 
 /// `#rrggbb`, any case.
@@ -522,37 +444,6 @@ fn mix(color: [u8; 3], toward: [u8; 3], amount: f64) -> [u8; 3] {
     [0, 1, 2].map(|at| round_channel(color[at] as f64 + (toward[at] as f64 - color[at] as f64) * amount))
 }
 
-fn rotate_hue(color: [u8; 3], degrees: f64) -> [u8; 3] {
-    let [r, g, b] = color.map(|value| value as f64 / 255.);
-    let (max, min) = (r.max(g).max(b), r.min(g).min(b));
-    let l = (max + min) / 2.;
-    let d = max - min;
-    if d == 0. {
-        return color;
-    }
-    let s = d / (1. - (2. * l - 1.).abs());
-    let h = if max == r {
-        ((g - b) / d) % 6.
-    } else if max == g {
-        (b - r) / d + 2.
-    } else {
-        (r - g) / d + 4.
-    };
-    let hue = ((h * 60. + degrees) % 360. + 360.) % 360.;
-    let c = (1. - (2. * l - 1.).abs()) * s;
-    let x = c * (1. - ((hue / 60.) % 2. - 1.).abs());
-    let m = l - c / 2.;
-    let (r1, g1, b1) = match hue {
-        hue if hue < 60. => (c, x, 0.),
-        hue if hue < 120. => (x, c, 0.),
-        hue if hue < 180. => (0., c, x),
-        hue if hue < 240. => (0., x, c),
-        hue if hue < 300. => (x, 0., c),
-        _ => (c, 0., x),
-    };
-    [r1, g1, b1].map(|value| round_channel((value + m) * 255.))
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -582,18 +473,11 @@ mod tests {
     }
 
     #[test]
-    fn accents_carry_their_ink_and_second_stop() {
+    fn accents_carry_their_ink() {
         let rose = Accent::new([0xe8, 0x79, 0x8a]);
-        assert_eq!(
-            (to_hex(rose.second), to_hex(rose.ink), to_hex(rose.text_light)),
-            ("#e8a979".to_string(), "#14120d".to_string(), "#904b56".to_string())
-        );
+        assert_eq!((to_hex(rose.ink), to_hex(rose.text_light)), ("#14120d".to_string(), "#904b56".to_string()));
         let blue = Accent::new(ACCENTS[0].1);
-        assert_eq!(
-            (to_hex(blue.second), to_hex(blue.ink), to_hex(blue.text_light)),
-            ("#8a5bff".to_string(), "#ffffff".to_string(), "#38579e".to_string())
-        );
-        assert_eq!(to_hex(Accent::new([0xe8, 0xa3, 0x3d]).second), "#c9e83d");
+        assert_eq!((to_hex(blue.ink), to_hex(blue.text_light)), ("#ffffff".to_string(), "#38579e".to_string()));
     }
 
     #[test]
@@ -626,42 +510,5 @@ mod tests {
         assert_eq!(map["accent"], "#010203");
         assert_eq!(map["scheme"], "light");
         assert_eq!(map["later"], 1, "keys of newer versions stay");
-    }
-
-    // Expected values come from the server's resolveAppearance, run in node.
-    #[test]
-    fn the_extension_gets_the_look_the_server_would_send() {
-        let default = Appearance::default().resolved();
-        assert_eq!(default["accent"]["id"], "blue");
-        assert_eq!(default["accent"]["hex2"], "#8a5bff");
-        assert_eq!(default["accent"]["soft"], "rgba(91, 140, 255, 0.16)");
-        assert_eq!(default["accent"]["text"]["light"], "#38579e");
-        let light = &default["palettes"]["light"];
-        assert_eq!(light["bg"], "hsl(230 9% 95%)");
-        assert_eq!(light["hover"], "hsl(230 9% 12% / 0.055)");
-        assert_eq!(light["scrim"], "hsl(0 0% 0% / 0.32)");
-        assert_eq!(light["shadow"], "0 18px 50px hsl(230 12% 20% / 0.14), 0 2px 8px hsl(230 12% 20% / 0.08)");
-        assert_eq!(light["shade"], "0.35");
-        assert_eq!(light["danger"], "hsl(0 68% 48%)");
-        assert_eq!(default["palettes"]["dark"]["bg"], "#121316");
-        assert_eq!(default["palettes"]["dark"]["hover"], "rgba(255, 255, 255, 0.055)");
-
-        let chosen = Appearance {
-            scheme: Scheme::Light,
-            theme: Theme::Slate,
-            oled: true,
-            corners: Corners::Squared,
-            accent: [0xe8, 0x79, 0x8a],
-        }
-        .resolved();
-        assert_eq!(
-            (&chosen["scheme"], &chosen["corners"], &chosen["oled"]),
-            (&json!("light"), &json!("squared"), &json!(true))
-        );
-        assert_eq!((&chosen["accent"]["label"], &chosen["accent"]["ink"]), (&json!("Rose"), &json!("#14120d")));
-        assert_eq!(chosen["palettes"]["dark"]["raise"], "hsl(214 10% 20%)");
-        assert_eq!(chosen["palettes"]["dark"]["hover"], "hsl(214 10% 93% / 0.055)");
-        assert_eq!(chosen["palettes"]["oled"]["bg"], "hsl(214 10% 0%)");
-        assert_eq!(Appearance { accent: [1, 2, 3], ..Appearance::default() }.resolved()["accent"]["id"], "custom");
     }
 }

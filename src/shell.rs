@@ -78,7 +78,37 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
+    use anyhow::{Context, ensure};
+
+    let edge = edge.clamp(1, 4096);
+    let scale = format!("scale={edge}:{edge}:force_original_aspect_ratio=decrease");
+    let output = std::process::Command::new("ffmpeg")
+        .args(["-nostdin", "-v", "error", "-threads", "1", "-protocol_whitelist", "file", "-i"])
+        .arg(path)
+        .args([
+            "-map",
+            "0:v:0",
+            "-frames:v",
+            "1",
+            "-vf",
+            &scale,
+            "-threads",
+            "1",
+            "-f",
+            "image2pipe",
+            "-vcodec",
+            "png",
+            "-",
+        ])
+        .output()
+        .context("starting ffmpeg for the thumbnail")?;
+    ensure!(output.status.success(), "ffmpeg could not make a thumbnail");
+    crate::decode::decode_bytes(&output.stdout, crate::decode::Fit::Edge(edge))
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 pub fn thumbnail(path: &Path, _edge: u32) -> anyhow::Result<Bgra> {
     anyhow::bail!("no thumbnailer for {} on this system", path.display())
 }

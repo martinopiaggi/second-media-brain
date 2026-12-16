@@ -1,0 +1,76 @@
+:root {
+  color-scheme: light dark;
+  --bg: #121316;
+  --panel: #1f2025;
+  --border: rgba(255, 255, 255, 0.12);
+  --text: #ececef;
+  --dim: #a1a3ab;
+  --accent: #5b8cff;
+  --ok: #3ddc97;
+  --danger: #ff5f5f;
+  font: 13px/1.45 system-ui, -apple-system, 'Segoe UI', sans-serif;
+}
+@media (prefers-color-scheme: light) {
+  :root { --bg: #f3f3f5; --panel: #fff; --border: rgba(0, 0, 0, 0.12); --text: #1b1c20; --dim: #5f616a; --accent: #3a6fe8; --ok: #1f8a5b; --danger: #c92a2a; }
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { margin: 0; background: var(--bg); color: var(--text); }
+h1 { margin: 0; font-size: 16px; font-weight: 600; }
+p { margin: 0; }
+label { display: grid; gap: 4px; font-size: 12px; font-weight: 500; }
+small, .dim { color: var(--dim); font-weight: 400; }
+input[type='text'], input[type='password'], input[type='url'] {
+  height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--panel); color: inherit; font: inherit; outline: none;
+}
+input:focus { border-color: var(--accent); }
+button {
+  height: 32px; padding: 0 14px; border: 0; border-radius: 8px; cursor: pointer;
+  background: var(--accent); color: #fff; font: inherit; font-weight: 600;
+}
+button:disabled { opacity: 0.45; cursor: default; }
+.check { display: flex; align-items: center; gap: 6px; font-weight: 400; cursor: pointer; }
+.ok { color: var(--ok); }
+.error { color: var(--danger); }
+
+/* options */
+.options { max-width: 520px; margin: 40px auto; padding: 0 20px; display: grid; gap: 16px; }
+.options form { display: grid; gap: 14px; }
+
+/* picker */
+.bar {
+  position: sticky; top: 0; z-index: 1; display: flex; flex-wrap: wrap; align-items: end; gap: 12px 16px;
+  padding: 14px 20px; background: var(--bg); border-bottom: 1px solid var(--border);
+}
+.bar .heading { display: flex; flex-wrap: wrap; flex-basis: 100%; min-width: 0; gap: 10px; align-items: center; }
+.bar .title { flex: 1 1 320px; display: flex; align-items: baseline; gap: 10px; min-width: 0; }
+.bar h1 { white-space: nowrap; }
+.bar .selection { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.selection button { background: var(--panel); color: inherit; border: 1px solid var(--border); padding: 0 10px; }
+.selection kbd { color: var(--dim); font: 11px system-ui; margin-left: 4px; }
+#count { font-variant-numeric: tabular-nums; }
+.bar .title small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.bar .filters { display: flex; flex-wrap: wrap; gap: 6px 14px; min-height: 32px; align-items: center; }
+.bar input[type='checkbox'] { margin: 0; accent-color: var(--accent); }
+.bar > label { min-width: 180px; }
+.bar .end { margin-left: auto; display: flex; align-items: center; gap: 12px; }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(160px, 1fr)); gap: 10px; padding: 16px 20px 40px; }
+.card {
+  position: relative; display: grid; grid-template-rows: 140px auto; padding: 0; height: auto;
+  border: 2px solid transparent; border-radius: 10px; background: var(--panel); color: var(--dim);
+  font-weight: 400; overflow: hidden; text-align: left;
+}
+.card[aria-pressed='true'], .card:enabled:hover, .selection button:enabled:hover { border-color: var(--accent); }
+.card:disabled { opacity: 0.8; }
+.card .thumb { display: grid; place-items: center; overflow: hidden; }
+.card img { max-width: 100%; max-height: 140px; object-fit: contain; }
+.card .meta { display: flex; justify-content: space-between; padding: 5px 8px; font-size: 11px; }
+.card .state {
+  position: absolute; top: 7px; right: 7px; display: grid; place-items: center; width: 20px; height: 20px;
+  border: 1px solid #fff9; border-radius: 6px; background: #0005; color: white; font-weight: 700;
+}
+.card .state:not(:empty) { background: var(--accent); border-color: var(--accent); }
+.card:is([data-state='saved'], [data-state='skipped']) .state { background: var(--ok); border-color: var(--ok); }
+.card[data-state='failed'] .state { background: var(--danger); border-color: var(--danger); }
+.empty { padding: 40px 20px; text-align: center; }

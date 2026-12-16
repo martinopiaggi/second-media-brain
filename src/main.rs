@@ -50,6 +50,8 @@ fn run() -> anyhow::Result<()> {
             WindowOptions {
                 window_bounds: Some(WindowBounds::Windowed(bounds)),
                 window_min_size: Some(smallest),
+                // The desktop entry's name, so Linux docks show the window under Second Media Brain's icon.
+                app_id: Some("second-media-brain".into()),
                 titlebar: Some(TitlebarOptions {
                     title: Some(SharedString::from("Second Media Brain")),
                     ..Default::default()

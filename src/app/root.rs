@@ -73,38 +73,31 @@ impl Root {
             (Some(problem), false) => div().text_sm().text_color(paint(DANGER)).child(problem.clone()),
             (None, false) => div(),
         };
-        div().size_full().flex().items_center().justify_center().bg(paint(BG)).text_color(paint(TEXT)).child(
-            dialog(480.)
-                .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Second Media Brain"))
-                .child(div().text_sm().text_color(paint(DIM)).child(
-                    "Images, GIFs, videos and saved posts, in folders, tags and boards. Open a library you \
-                         have, or make a new one: an empty folder that the files you drop on the window are \
-                         copied into.",
-                ))
-                .child(note)
-                .child(
-                    div()
-                        .flex()
-                        .flex_row()
-                        .gap(px(8.))
-                        .child(button(
-                            "open-library",
-                            "Open a library\u{2026}",
-                            true,
-                            cx.listener(|this, _, window, cx| this.choose(false, window, cx)),
-                        ))
-                        .child(button(
-                            "new-library",
-                            "New library\u{2026}",
-                            false,
-                            cx.listener(|this, _, window, cx| this.choose(true, window, cx)),
-                        )),
-                )
-                .child(div().text_xs().text_color(paint(FAINT)).child(
-                    "A library is the folder that holds metadata and files, as the web app keeps it, or an \
-                         older one with library.db.",
-                )),
-        )
+        div().size_full().flex().items_center().justify_center()
+            .bg(shell(true, false)).text_color(paint(TEXT))
+            .child(
+                dialog(460.).p(px(28.)).gap(px(16.))
+                    .child(mark(56.))
+                    .child(div().text_xl().font_weight(FontWeight::SEMIBOLD).child("Second Media Brain"))
+                    .child(div().text_sm().text_color(paint(ROW)).child(
+                        "Keep images, GIFs and videos together in a library. Open an existing folder or start with an empty one.",
+                    ))
+                    .when(self.problem.is_some() || self.opening, |panel| panel.child(note))
+                    .child(
+                        div().flex().gap(px(8.))
+                            .child(button(
+                                "open-library", "Open library…", true,
+                                cx.listener(|this, _, window, cx| this.choose(false, window, cx)),
+                            ))
+                            .child(button(
+                                "new-library", "New library…", false,
+                                cx.listener(|this, _, window, cx| this.choose(true, window, cx)),
+                            )),
+                    )
+                    .child(div().text_xs().text_color(paint(FAINT)).child(
+                        "Look for a folder containing metadata and files, or library.db for older libraries.",
+                    )),
+            )
     }
 }
 

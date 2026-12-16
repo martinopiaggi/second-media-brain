@@ -1,0 +1,21 @@
+{
+  "manifest_version": 3,
+  "name": "Second Media Brain",
+  "version": "2.1.0",
+  "description": "Save pictures, GIFs and videos to Second Media Brain.",
+  "permissions": ["activeTab", "contextMenus", "notifications", "scripting", "storage"],
+  "host_permissions": ["http://127.0.0.1/*", "http://localhost/*"],
+  "background": { "service_worker": "background.js", "type": "module" },
+  "content_scripts": [{
+    "matches": ["https://*.x.com/*", "https://*.twitter.com/*"],
+    "js": ["context.js"],
+    "run_at": "document_start",
+    "all_frames": true
+  }],
+  "action": {
+    "default_title": "Pick pictures and videos to save to Second Media Brain",
+    "default_icon": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+  },
+  "options_page": "options.html",
+  "icons": { "16": "icons/icon16.png", "32": "icons/icon32.png", "48": "icons/icon48.png", "128": "icons/icon128.png" }
+}

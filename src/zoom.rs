@@ -1,4 +1,4 @@
-/// The same fit, zoom and pan rules as the web viewer. Scale 1 means fitted, not actual pixels.
+/// Image-space transforms in the preview. Scale 1 means fitted, not actual pixels.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Size {
     pub w: f32,
@@ -29,12 +29,13 @@ pub fn clamp_scale(scale: f32, actual: f32) -> f32 {
 }
 
 pub fn clamp_pan(point: (f32, f32), scale: f32, fitted: Size, bounds: Size) -> (f32, f32) {
-    let max_x = ((fitted.w * scale - bounds.w) / 2.).max(0.);
-    let max_y = ((fitted.h * scale - bounds.h) / 2.).max(0.);
-    (
-        if max_x > 0. { point.0.clamp(-max_x, max_x) } else { 0. },
-        if max_y > 0. { point.1.clamp(-max_y, max_y) } else { 0. },
-    )
+    // Even a fitted picture can be moved. Keep a grabbable strip (or half of a tiny image) in the stage.
+    let axis = |offset: f32, image: f32, viewport: f32| {
+        let half = image * scale * 0.5;
+        let limit = viewport * 0.5 + half - half.min(48.);
+        offset.clamp(-limit, limit)
+    };
+    (axis(point.0, fitted.w, bounds.w), axis(point.1, fitted.h, bounds.h))
 }
 
 /// Keep the image point under `cursor` (relative to the viewport center) when the scale changes.
@@ -109,13 +110,11 @@ mod tests {
     }
 
     #[test]
-    fn panning_stops_at_the_edges() {
+    fn panning_is_free_but_the_image_cannot_be_lost() {
         let bounds = Size { w: 1000., h: 600. };
-        assert_eq!(clamp_pan((5000., -5000.), 2., Size { w: 1000., h: 500. }, bounds), (500., -200.));
-        assert_eq!(clamp_pan((5000., -5000.), 0.05, Size { w: 100., h: 100. }, bounds), (0., 0.));
-        assert_eq!(clamp_pan((100., 100.), 1., bounds, bounds), (0., 0.));
-        assert_eq!(clamp_pan((100., 100.), 1., Size { w: 400., h: 1000. }, bounds), (0., 100.));
-        assert_eq!(clamp_pan((100., 100.), 1., Size { w: 1400., h: 300. }, bounds), (100., 0.));
+        assert_eq!(clamp_pan((100., 100.), 1., bounds, bounds), (100., 100.));
+        assert_eq!(clamp_pan((5000., -5000.), 2., Size { w: 1000., h: 500. }, bounds), (1452., -752.));
+        assert_eq!(clamp_pan((5000., -5000.), 0.05, Size { w: 100., h: 100. }, bounds), (500., -300.));
     }
 
     #[test]

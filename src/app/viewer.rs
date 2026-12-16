@@ -5,8 +5,8 @@ use std::{
 };
 
 use gpui::{
-    Context, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, RenderImage, ScrollDelta,
-    ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
+    Context, CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
+    RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
 };
 use second_media_brain::{
     catalog::Tile,
@@ -32,6 +32,22 @@ const TRACK: f32 = 10.0;
 /// How long after a seek a paused video is watched for the frame at its new place.
 const SETTLE: Duration = Duration::from_millis(800);
 
+#[derive(Clone, Copy)]
+pub(super) enum Zoom {
+    In,
+    Out,
+    Fit,
+    Actual,
+    Factor(f32),
+}
+
+struct Pan {
+    button: MouseButton,
+    start: Point<Pixels>,
+    original: Transform,
+    moved: bool,
+}
+
 /// One item, fitted to the window, then zoomed and panned. The thumbnail shows at once; the original, decoded to
 /// the window's size (every frame of a GIF), replaces it when it is ready. A video, or a clip standing in for a GIF,
 /// plays instead, looping, as in the web app.
@@ -40,9 +56,8 @@ pub struct Viewer {
     thumbs: Entity<Thumbs>,
     id: String,
     transform: Transform,
-    drag: Option<(f32, f32)>,
-    /// Where the button went down on the stage: let go there, it was a click.
-    pressed: Option<(f32, f32)>,
+    geometry: Option<(Size, Size)>,
+    drag: Option<Pan>,
     image: Option<Arc<RenderImage>>,
     edge: u32,
     requested: u32,
@@ -78,7 +93,7 @@ impl Viewer {
             id,
             transform: FIT,
             drag: None,
-            pressed: None,
+            geometry: None,
             image: None,
             edge: 0,
             requested: 0,
@@ -105,7 +120,7 @@ impl Viewer {
         self.id = id;
         self.transform = FIT;
         self.drag = None;
-        self.pressed = None;
+        self.geometry = None;
         self.edge = 0;
         self.requested = 0;
         self.failed = None;
@@ -222,10 +237,15 @@ impl Viewer {
         let Some(tile) = self.tile(cx) else { return };
         let Some(path) = tile.file.clone() else { return };
         let viewport = window.viewport_size();
-        let longest = viewport.width.as_f32().max(viewport.height.as_f32()) * window.scale_factor();
-        let natural = tile.width.unwrap_or(LARGEST).max(tile.height.unwrap_or(LARGEST));
-        let edge = (longest.ceil() as u32).min(natural).clamp(64, LARGEST);
-        if self.edge.max(self.requested) >= edge {
+        // Upgrade stills in steps, not on every wheel tick. Never start overlapping decodes for one item.
+        if self.requested > self.edge {
+            return;
+        }
+        let base = viewport.width.as_f32().max(viewport.height.as_f32()) * window.scale_factor();
+        let wanted = if tile.kind == "image" { base * self.transform.scale.max(1.) } else { base };
+        let natural = tile.width.unwrap_or(LARGEST).max(tile.height.unwrap_or(LARGEST)).clamp(64, LARGEST);
+        let edge = (wanted.ceil() as u32).max(self.edge + self.edge / 2).min(natural);
+        if self.edge == natural || (self.edge > 0 && wanted <= self.edge as f32 * 1.15) {
             return;
         }
         self.requested = edge;
@@ -254,55 +274,126 @@ impl Viewer {
         .detach();
     }
 
-    fn wheel(&mut self, event: &ScrollEvent, bounds: Size, natural: Size, cx: &mut Context<Self>) {
-        let delta = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-            ScrollDelta::Lines(delta) => delta.y * 40.,
-        };
+    fn constrain(&mut self) {
+        if let Some((bounds, natural)) = self.geometry
+            && let Some(fitted) = fitted_box(bounds, natural)
+        {
+            let t = &mut self.transform;
+            (t.x, t.y) = clamp_pan((t.x, t.y), t.scale, fitted, bounds);
+        }
+    }
+
+    pub(super) fn zoom(&mut self, action: Zoom, pointer: Option<Point<Pixels>>, cx: &mut Context<Self>) {
+        let Some((bounds, natural)) = self.geometry else { return };
         let Some(fitted) = fitted_box(bounds, natural) else { return };
-        if delta == 0. {
+        let actual = natural.w / fitted.w;
+        let factor = match action {
+            Zoom::Fit => {
+                self.transform = FIT;
+                self.drag = None;
+                cx.notify();
+                return;
+            }
+            Zoom::Actual => actual / self.transform.scale,
+            Zoom::In => 1.25,
+            Zoom::Out => 0.8,
+            Zoom::Factor(factor) => factor,
+        };
+        let anchor =
+            pointer.map_or((0., 0.), |p| (p.x.as_f32() - bounds.w / 2., p.y.as_f32() - HEADER - bounds.h / 2.));
+        let scale = clamp_scale(self.transform.scale * factor, actual);
+        self.transform = zoom_at_point(self.transform, anchor, scale);
+        self.constrain();
+        self.drag = None;
+        cx.notify();
+    }
+
+    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
+        let steps = match event.delta {
+            ScrollDelta::Pixels(delta) => delta.y.as_f32() / 40.,
+            ScrollDelta::Lines(delta) => delta.y.clamp(-1., 1.),
+        };
+        if steps != 0. {
+            self.zoom(Zoom::Factor(1.15_f32.powf(steps.clamp(-8., 8.))), Some(event.position), cx);
+        }
+    }
+
+    fn press(&mut self, event: &MouseDownEvent, cx: &mut Context<Self>) {
+        if !matches!(event.button, MouseButton::Left | MouseButton::Middle | MouseButton::Right) {
             return;
         }
-        let cursor = (event.position.x.as_f32() - bounds.w / 2., event.position.y.as_f32() - HEADER - bounds.h / 2.);
-        let actual = natural.w / fitted.w;
-        let factor = if delta > 0. { 1.12 } else { 1. / 1.12 };
-        let scale = clamp_scale(self.transform.scale * factor, actual);
-        self.transform = zoom_at_point(self.transform, cursor, scale);
-        (self.transform.x, self.transform.y) = clamp_pan((self.transform.x, self.transform.y), scale, fitted, bounds);
-        cx.notify();
-    }
-
-    fn toggle_zoom(&mut self, bounds: Size, natural: Size, cx: &mut Context<Self>) {
-        let Some(fitted) = fitted_box(bounds, natural) else { return };
-        self.transform = if is_at_fit(self.transform) {
-            let actual = natural.w / fitted.w;
-            Transform { scale: clamp_scale(actual, actual), x: 0., y: 0. }
-        } else {
-            FIT
-        };
-        cx.notify();
-    }
-
-    fn pan(&mut self, position: (f32, f32), bounds: Size, natural: Size, cx: &mut Context<Self>) {
-        let Some(start) = self.drag else { return };
-        self.drag = Some(position);
-        self.transform.x += position.0 - start.0;
-        self.transform.y += position.1 - start.1;
-        if let Some(fitted) = fitted_box(bounds, natural) {
-            (self.transform.x, self.transform.y) =
-                clamp_pan((self.transform.x, self.transform.y), self.transform.scale, fitted, bounds);
+        if event.button == MouseButton::Left && event.click_count == 2 && self.player.is_none() {
+            if is_at_fit(self.transform) {
+                // A small original is already at 100% when fitted. Double-click must still zoom.
+                let Some((bounds, natural)) = self.geometry else { return };
+                let Some(fitted) = fitted_box(bounds, natural) else { return };
+                let factor = (natural.w / fitted.w).max(2.);
+                self.zoom(Zoom::Factor(factor), Some(event.position), cx);
+            } else {
+                self.zoom(Zoom::Fit, None, cx);
+            }
+            return;
         }
+        self.drag = Some(Pan { button: event.button, start: event.position, original: self.transform, moved: false });
         cx.notify();
     }
 
-    /// A click that didn't move plays or pauses the clip. Pictures keep the double-click for actual pixels.
+    fn pan(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        let delta = position - drag.start;
+        let (dx, dy) = (delta.x.as_f32(), delta.y.as_f32());
+        if !drag.moved && dx.hypot(dy) < 3. {
+            return;
+        }
+        drag.moved = true;
+        self.transform.x = drag.original.x + dx;
+        self.transform.y = drag.original.y + dy;
+        self.constrain();
+        cx.notify();
+    }
+
     fn let_go(&mut self, event: &MouseUpEvent, cx: &mut Context<Self>) {
-        self.drag = None;
-        let Some((x, y)) = self.pressed.take() else { return };
-        let moved = (event.position.x.as_f32() - x).hypot(event.position.y.as_f32() - y);
-        if moved < 4. && self.player.is_some() {
+        if self.drag.as_ref().is_none_or(|drag| drag.button != event.button) {
+            return;
+        }
+        self.pan(event.position, cx);
+        let Some(drag) = self.drag.take() else { return };
+        if !drag.moved && event.button == MouseButton::Left && self.player.is_some() {
             self.toggle_play(cx);
         }
+        cx.notify();
+    }
+
+    fn zoom_controls(&self, label: String, cx: &Context<Self>) -> gpui::Div {
+        let control = |id: &'static str, icon, help: &'static str, action| {
+            tool(id, icon, help, false, cx.listener(move |viewer, _, _, cx| viewer.zoom(action, None, cx)))
+                .debug_selector(move || id.into())
+        };
+        div()
+            .flex()
+            .flex_shrink_0()
+            .items_center()
+            .gap(px(2.))
+            .child(control("viewer-out", Icon::Minus, "Zoom out   −", Zoom::Out))
+            .child(
+                div()
+                    .id("viewer-scale")
+                    .w(px(52.))
+                    .h(px(30.))
+                    .corner(7.)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .text_color(paint(ROW))
+                    .text_xs()
+                    .cursor_pointer()
+                    .hover(|s| s.bg(paint(HOVER)))
+                    .child(label)
+                    .tooltip(hint("Actual size   Ctrl+0"))
+                    .on_click(cx.listener(|viewer, _, _, cx| viewer.zoom(Zoom::Actual, None, cx))),
+            )
+            .child(control("viewer-in", Icon::Plus, "Zoom in   +", Zoom::In))
+            .child(control("viewer-fit", Icon::Frame, "Fit and center   F", Zoom::Fit))
     }
 
     /// Play, the time, sound, and a track to click anywhere along, for a video; a GIF's clip has none, as in the web
@@ -323,7 +414,8 @@ impl Viewer {
             .flex()
             .flex_col()
             .bg(rgba(0x00000099))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
+            .occlude()
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
                     .h(px(CONTROLS))
@@ -333,17 +425,19 @@ impl Viewer {
                     .items_center()
                     .gap(px(10.))
                     .text_sm()
-                    .child(button(
+                    .child(tool(
                         "video-play",
-                        if player.paused() { "Play  (K)" } else { "Pause  (K)" },
+                        if player.paused() { Icon::Play } else { Icon::Pause },
+                        if player.paused() { "Play   K" } else { "Pause   K" },
                         false,
                         cx.listener(|viewer, _, _, cx| viewer.toggle_play(cx)),
                     ))
                     .child(div().text_color(paint(DIM)).child(time))
                     .child(div().flex_1())
-                    .child(button(
+                    .child(tool(
                         "video-mute",
-                        if player.muted() { "Sound on  (M)" } else { "Mute  (M)" },
+                        if player.muted() { Icon::Muted } else { Icon::Sound },
+                        if player.muted() { "Unmute   M" } else { "Mute   M" },
                         false,
                         cx.listener(|viewer, _, _, cx| viewer.toggle_mute(cx)),
                     )),
@@ -384,36 +478,54 @@ impl Render for Viewer {
             .and_then(Player::size)
             .map(|(w, h)| Size { w: w as f32, h: h as f32 })
             .unwrap_or_else(|| natural_size(tile, image.as_deref()));
+        self.geometry = Some((bounds, natural));
+        self.constrain();
         let placed = place(bounds, natural, self.transform);
-        let hint = if tile.file.is_none() {
-            "No file".to_string()
-        } else if let Some(reason) = &self.unplayable {
-            format!("Can't play it here; Enter opens it ({reason})")
-        } else if self.player.is_some() {
-            "A click plays and pauses".to_string()
-        } else if let Some(failed) = &self.failed {
-            format!("Can't show it here; Enter opens it ({failed})")
-        } else if self.image.is_none() {
-            "Loading\u{2026}".to_string()
-        } else if matches!(tile.kind.as_str(), "video" | "file") {
-            "A still of it; Enter opens it".to_string()
+        let zoom_label = fitted_box(bounds, natural)
+            .map(|fitted| format_zoom(pixel_ratio(self.transform.scale, fitted, natural)))
+            .unwrap_or_default();
+        let status = if let Some(reason) = self.unplayable.as_ref().or(self.failed.as_ref()) {
+            Some(format!("Preview unavailable · {reason}"))
+        } else if image.is_none() {
+            Some(if tile.file.is_none() { "No file".to_string() } else { "Loading…".to_string() })
         } else {
-            fitted_box(bounds, natural)
-                .map(|fitted| format_zoom(pixel_ratio(self.transform.scale, fitted, natural)))
-                .unwrap_or_default()
+            None
         };
-        let counter =
-            gallery.place(&tile.id).map(|place| format!("{} / {}", place + 1, gallery.shown.len())).unwrap_or_default();
+        let position = gallery.place(&tile.id);
+        let count = gallery.shown.len();
+        let counter = position.map(|at| format!("{} / {count}", at + 1)).unwrap_or_default();
+        let step = |id: &'static str, symbol, label: &'static str, delta| {
+            let enabled = position.and_then(|at| at.checked_add_signed(delta)).is_some_and(|at| at < count);
+            let gallery = self.gallery.clone();
+            tool(id, symbol, label, false, move |_, window, cx| {
+                if enabled {
+                    let _ = gallery.update(cx, |gallery, cx| gallery.step_viewer(delta, window, cx));
+                }
+            })
+            .when(!enabled, |b| b.opacity(0.35).cursor_default())
+            .debug_selector(move || id.into())
+        };
+        let close = self.gallery.clone();
         let generation = self.generation;
         let controls = self
             .player
             .as_ref()
             .filter(|_| tile.kind == "video")
             .map(|player| self.controls(player, viewport.width.as_f32(), cx));
-        let is_clip = self.player.is_some();
 
         div()
             .id("viewer")
+            .on_mouse_move(cx.listener(|viewer, event: &MouseMoveEvent, _, cx| {
+                if let Some(drag) = &viewer.drag {
+                    if event.pressed_button == Some(drag.button) {
+                        viewer.pan(event.position, cx);
+                    } else if event.pressed_button.is_none() {
+                        viewer.drag = None;
+                        cx.notify();
+                    }
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|viewer, event, _, cx| viewer.let_go(event, cx)))
             .size_full()
             .bg(paint(STAGE))
             .occlude()
@@ -422,82 +534,82 @@ impl Render for Viewer {
             .child(
                 div()
                     .h(px(HEADER))
-                    .px(px(14.))
+                    .px(px(12.))
+                    .bg(paint(BG))
                     .flex()
-                    .flex_row()
                     .items_center()
-                    .justify_between()
                     .gap(px(12.))
                     .flex_shrink_0()
                     .text_sm()
                     .child(
-                        div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(tile.name.clone()),
-                    )
-                    .child(
                         div()
-                            .flex()
-                            .flex_row()
-                            .items_center()
-                            .gap(px(14.))
-                            .flex_shrink_0()
-                            .child(div().text_color(paint(DIM)).child(counter))
-                            .child(div().text_color(paint(DIM)).child(hint))
-                            .child(
-                                button(
-                                    "viewer-close",
-                                    "Close  (Esc)",
-                                    false,
-                                    cx.listener(|viewer, _, _, cx| {
-                                        // Closing updates this viewer, which can't happen inside its own listener.
-                                        let gallery = viewer.gallery.clone();
-                                        cx.defer(move |cx| {
-                                            let _ = gallery.update(cx, |gallery, cx| gallery.close_viewer(cx));
-                                        });
-                                    }),
-                                )
-                                .debug_selector(|| "viewer-close".into()),
-                            ),
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .text_ellipsis()
+                            .whitespace_nowrap()
+                            .child(tile.name.clone()),
+                    )
+                    .when_some(status, |bar, message| {
+                        bar.child(
+                            div()
+                                .min_w_0()
+                                .overflow_hidden()
+                                .text_ellipsis()
+                                .whitespace_nowrap()
+                                .text_xs()
+                                .text_color(paint(DIM))
+                                .child(message),
+                        )
+                    })
+                    .when(tile.is_visual(), |bar| bar.child(self.zoom_controls(zoom_label, cx)))
+                    .when(position.is_some() && count > 1, |bar| {
+                        bar.child(
+                            div()
+                                .flex()
+                                .flex_shrink_0()
+                                .items_center()
+                                .gap(px(4.))
+                                .corner(10.)
+                                .bg(paint(RAISED))
+                                .child(step("viewer-prev", Icon::Left, "Previous   ←", -1))
+                                .child(div().text_size(px(13.)).text_color(paint(ROW)).child(counter))
+                                .child(step("viewer-next", Icon::Right, "Next   →", 1)),
+                        )
+                    })
+                    .child(
+                        tool("viewer-close", Icon::Close, "Close preview   Esc", false, move |_, _, cx| {
+                            let _ = close.update(cx, |gallery, cx| gallery.close_viewer(cx));
+                        })
+                        .debug_selector(|| "viewer-close".into()),
                     ),
             )
             .child(
                 div()
                     .id("viewer-stage")
+                    .debug_selector(|| "viewer-stage".into())
                     .flex_1()
+                    .min_h_0()
+                    .w_full()
                     .relative()
                     .overflow_hidden()
-                    .on_scroll(
-                        cx.listener(move |viewer, event: &ScrollEvent, _, cx| viewer.wheel(event, bounds, natural, cx)),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |viewer, event: &MouseDownEvent, _, cx| {
-                            if event.click_count >= 2 && !is_clip {
-                                viewer.toggle_zoom(bounds, natural, cx);
-                            } else {
-                                let at = (event.position.x.as_f32(), event.position.y.as_f32());
-                                viewer.drag = Some(at);
-                                viewer.pressed = Some(at);
-                            }
-                        }),
-                    )
-                    .on_mouse_move(cx.listener(move |viewer, event: &MouseMoveEvent, _, cx| {
-                        if event.pressed_button == Some(MouseButton::Left) {
-                            viewer.pan((event.position.x.as_f32(), event.position.y.as_f32()), bounds, natural, cx);
-                        } else {
-                            viewer.drag = None;
-                        }
-                    }))
-                    .on_mouse_up(
-                        MouseButton::Left,
-                        cx.listener(|viewer, event: &MouseUpEvent, _, cx| viewer.let_go(event, cx)),
-                    )
+                    .cursor(if self.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
+                    .on_scroll(cx.listener(|viewer, event, _, cx| viewer.wheel(event, cx)))
+                    .on_any_mouse_down(cx.listener(|viewer, event, _, cx| viewer.press(event, cx)))
                     .children(placed.zip(image).map(|((x, y, w, h), image)| {
-                        div().absolute().left(px(x)).top(px(y)).w(px(w.max(1.))).h(px(h.max(1.))).child(
-                            img(image)
-                                .object_fit(ObjectFit::Fill)
-                                .size_full()
-                                .id(("viewer-image", generation as usize)),
-                        )
+                        div()
+                            .absolute()
+                            .debug_selector(|| "viewer-picture".into())
+                            .left(px(x))
+                            .top(px(y))
+                            .w(px(w.max(1.)))
+                            .h(px(h.max(1.)))
+                            .child(
+                                img(image)
+                                    .object_fit(ObjectFit::Fill)
+                                    .size_full()
+                                    .id(("viewer-image", generation as usize)),
+                            )
                     }))
                     .children(controls),
             )
@@ -510,6 +622,55 @@ mod tests {
     use second_media_brain::catalog;
 
     use super::super::{Gallery, colors::tests::pictures};
+
+    #[gpui::test]
+    #[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+    fn fitted_pictures_can_move_and_zoom_around_the_pointer(cx: &mut TestAppContext) {
+        use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
+        use second_media_brain::zoom::FIT;
+        cx.executor().allow_parking();
+        let dir = pictures(&[("Small", [20, 40, 60]), ("Another", [22, 33, 44])]);
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
+        cx.run_until_parked();
+        let transform = |cx: &mut gpui::VisualTestContext| {
+            gallery.read_with(cx, |g, cx| g.viewer.as_ref().unwrap().read(cx).transform)
+        };
+        let at = cx.debug_bounds("viewer-stage").unwrap().center();
+        let to = at + point(px(86.), px(-47.));
+        for button in [MouseButton::Left, MouseButton::Right, MouseButton::Middle] {
+            cx.simulate_mouse_down(at, button, Modifiers::none());
+            cx.simulate_mouse_move(to, button, Modifiers::none());
+            cx.simulate_mouse_up(to, button, Modifiers::none());
+            let moved = transform(cx);
+            assert_eq!((moved.x, moved.y), (86., -47.));
+            cx.simulate_event(ScrollEvent {
+                position: to,
+                delta: ScrollDelta::Lines(point(0., 1.)),
+                ..Default::default()
+            });
+            let zoomed = transform(cx);
+            assert!(zoomed.scale > 1.);
+            assert!((zoomed.x - moved.x).abs() < 0.1 && (zoomed.y - moved.y).abs() < 0.1);
+            cx.simulate_keystrokes("f");
+            assert_eq!(transform(cx), FIT);
+        }
+        let plus = cx.debug_bounds("viewer-in").unwrap().center();
+        cx.simulate_click(plus, Modifiers::none());
+        assert!(transform(cx).scale > 1.);
+        cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(transform(cx), FIT);
+        cx.simulate_event(gpui::MouseDownEvent {
+            position: at,
+            button: MouseButton::Left,
+            click_count: 2,
+            ..Default::default()
+        });
+        assert!(transform(cx).scale > 1.);
+        cx.simulate_keystrokes("right");
+        assert_eq!(transform(cx), FIT, "stepping to another image resets the camera");
+    }
 
     #[gpui::test]
     fn the_viewer_opens_and_steps_to_the_next_item(cx: &mut TestAppContext) {

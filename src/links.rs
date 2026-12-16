@@ -1,6 +1,6 @@
-//! Importing from the web, as the web server does: X posts through X's public embed API, or fxtwitter when that
-//! fails; pictures and videos by their address; any other page as a link card with its title, description and
-//! picture. Nothing here needs an account or a key.
+//! Importing pictures, GIFs and videos from the web: those of X posts, through X's public embed API or fxtwitter
+//! when that fails, and any other by its own address. A page is not media, so it is refused. Nothing here needs an
+//! account or a key.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -25,8 +25,8 @@ use crate::{
 
 const USER_AGENT: &str =
     "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36";
-/// Of a page, only the start is read: the title and the metadata are in its head.
-const PAGE_BYTES: u64 = 2_000_000;
+/// The most of an API's answer that is read.
+const JSON_BYTES: u64 = 2_000_000;
 const PICTURE_BYTES: u64 = 100 << 20;
 const VIDEO_BYTES: u64 = 1 << 30;
 /// Links fetched at once, as the server's IMPORT_CONCURRENCY.
@@ -39,17 +39,13 @@ static POST: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a valid pattern")
 });
 static LINK: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"(?i)https?://[^\s<>"'`]+"#).expect("a valid pattern"));
-static META: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?i)<meta\s[^>]*>").expect("a valid pattern"));
-static ATTRIBUTE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r#"([a-zA-Z:-]+)\s*=\s*(?:"([^"]*)"|'([^']*)')"#).expect("a valid pattern"));
-static TITLE: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)<title[^>]*>([^<]*)</title>").expect("a valid pattern"));
 
-/// Something in pasted text that can be imported.
+/// Something in pasted text that may hold media.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
-    /// An X post, by its id.
+    /// An X post, by its id: its photos, GIFs and videos.
     Post(String),
+    /// The address of a picture or a video.
     Link(String),
 }
 
@@ -107,7 +103,6 @@ pub struct Import {
     /// The media addresses already in the library, which are skipped.
     pub known: HashSet<String>,
     pub tags: Vec<String>,
-    pub notes: Option<String>,
     /// A name for what a lone link brings, instead of the one read from it.
     pub name: Option<String>,
     /// The page the links were found on. It goes as the Referer, since some sites refuse their pictures to anyone
@@ -176,7 +171,7 @@ impl Importer {
     }
 
     fn add(&self, item: NewItem, done: &mut Done) -> anyhow::Result<()> {
-        let item = NewItem { tags: self.import.tags.clone(), notes: self.import.notes.clone(), ..item };
+        let item = NewItem { tags: self.import.tags.clone(), ..item };
         done.added.push(self.store.add(item, self.import.folder.as_deref())?);
         Ok(())
     }
@@ -186,9 +181,12 @@ impl Importer {
         self.import.name.clone().unwrap_or(found)
     }
 
-    /// A post's photos, GIFs and videos, one item each; a post without media becomes a card of its text.
+    /// A post's photos, GIFs and videos, one item each.
     fn post(&self, id: &str, done: &mut Done) -> anyhow::Result<()> {
         let post = self.fetch_post(id)?;
+        if post.media.is_empty() {
+            bail!("the post has no pictures or videos");
+        }
         let title = self.named(post.title());
         let item = |name: String| NewItem {
             name,
@@ -201,14 +199,6 @@ impl Importer {
             posted: post.posted,
             ..NewItem::default()
         };
-        if post.media.is_empty() {
-            if !self.claim(&post.url) {
-                done.skipped += 1;
-                return Ok(());
-            }
-            return self
-                .add(NewItem { kind: Some("bookmark"), media_url: Some(post.url.clone()), ..item(title) }, done);
-        }
         let several = post.media.len() > 1;
         for (at, media) in post.media.iter().enumerate() {
             if !self.claim(&media.url) {
@@ -259,7 +249,7 @@ impl Importer {
         let first = match self.json(&embed) {
             Ok(json) if json["id_str"].is_string() && json["__typename"] != "TweetTombstone" => {
                 match Post::from_embed(&json) {
-                    Some(post) if !post.media.is_empty() || !post.text.is_empty() => return Ok(post),
+                    Some(post) if !post.media.is_empty() => return Ok(post),
                     _ => "unavailable".to_string(),
                 }
             }
@@ -276,7 +266,7 @@ impl Importer {
         bail!("couldn't read the post (embed: {first}; fxtwitter: {second})")
     }
 
-    /// A picture or a video by its address, or else a page, as a link card with the page's picture when it has one.
+    /// A picture or a video by its address. Anything else, a page above all, is refused.
     fn link(&self, url: &str, done: &mut Done) -> anyhow::Result<()> {
         if Url::parse(url).is_err() {
             bail!("not a web address");
@@ -286,7 +276,7 @@ impl Importer {
             return Ok(());
         }
         let referer = self.import.page.as_deref();
-        let mut response = self.request(url, "text/html,image/*,video/*,*/*", referer)?;
+        let mut response = self.request(url, "image/*,video/*", referer)?;
         let mime = content_type(&response);
         let ext = ext_from_mime(&mime).map(str::to_string).unwrap_or_else(|| ext_from_url(url));
         let base = NewItem {
@@ -310,27 +300,7 @@ impl Importer {
                 done,
             );
         }
-        let mut html = Vec::new();
-        response.body_mut().as_reader().take(PAGE_BYTES).read_to_end(&mut html).context("reading the page")?;
-        let page = Page::read(&String::from_utf8_lossy(&html), url);
-        let card = NewItem {
-            kind: Some("bookmark"),
-            name: self.named(page.title),
-            url: Some(url.to_string()),
-            description: Some(page.description).filter(|text| !text.is_empty()),
-            author: Some(page.site),
-            ..base
-        };
-        let picture = page.image.and_then(|image| {
-            let (bytes, mime) = self.download(&image, PICTURE_BYTES).ok()?;
-            let ext = ext_from_mime(&mime).map(str::to_string).unwrap_or_else(|| ext_from_url(&image));
-            image::guess_format(&bytes).is_ok().then_some((bytes, mime, ext))
-        });
-        let card = match picture {
-            Some((bytes, mime, ext)) => NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..card },
-            None => card,
-        };
-        self.add(card, done)
+        bail!("not a picture or a video ({})", if mime.is_empty() { "unknown type" } else { &mime })
     }
 
     fn get(&self, url: &str, accept: &str) -> anyhow::Result<ureq::http::Response<ureq::Body>> {
@@ -356,7 +326,7 @@ impl Importer {
 
     fn json(&self, url: &str) -> anyhow::Result<Value> {
         let mut response = self.get(url, "application/json")?;
-        let bytes = read_limited(&mut response, PAGE_BYTES)?;
+        let bytes = read_limited(&mut response, JSON_BYTES)?;
         serde_json::from_slice(&bytes).with_context(|| format!("reading the answer from {url}"))
     }
 
@@ -668,56 +638,6 @@ fn base36(value: f64) -> String {
     out
 }
 
-/// What a page says about itself, as the web app reads it.
-#[derive(Debug, PartialEq)]
-struct Page {
-    title: String,
-    description: String,
-    site: String,
-    image: Option<String>,
-}
-
-impl Page {
-    fn read(html: &str, url: &str) -> Page {
-        let mut meta: Vec<(String, String)> = Vec::new();
-        for tag in META.find_iter(html) {
-            let mut key = None;
-            let mut content = None;
-            for attribute in ATTRIBUTE.captures_iter(tag.as_str()) {
-                let value = attribute.get(2).or(attribute.get(3)).map_or("", |value| value.as_str());
-                match attribute[1].to_ascii_lowercase().as_str() {
-                    "property" | "name" | "itemprop" if key.is_none() => key = Some(value.to_ascii_lowercase()),
-                    "content" => content = Some(decode_entities(value)),
-                    _ => {}
-                }
-            }
-            if let (Some(key), Some(content)) = (key, content)
-                && !key.is_empty()
-                && !content.is_empty()
-                && !meta.iter().any(|(have, _)| *have == key)
-            {
-                meta.push((key, content));
-            }
-        }
-        let get = |keys: &[&str]| {
-            keys.iter().find_map(|key| meta.iter().find(|(have, _)| have == key)).map(|(_, v)| v.clone())
-        };
-        let title =
-            TITLE.captures(html).map(|found| decode_entities(&found[1]).trim().to_string()).filter(|t| !t.is_empty());
-        let base = Url::parse(url).ok();
-        Page {
-            title: get(&["og:title", "twitter:title"]).or(title).unwrap_or_else(|| name_from_url(url)),
-            description: get(&["og:description", "twitter:description", "description"]).unwrap_or_default(),
-            site: get(&["og:site_name"]).unwrap_or_else(|| {
-                base.as_ref().and_then(Url::host_str).unwrap_or("").trim_start_matches("www.").to_string()
-            }),
-            image: get(&["og:image:secure_url", "og:image", "twitter:image", "twitter:image:src"])
-                .and_then(|image| base.as_ref()?.join(&image).ok())
-                .map(String::from),
-        }
-    }
-}
-
 fn decode_entities(text: &str) -> String {
     static ENTITY: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"(?i)&(amp|lt|gt|quot|#39|apos|#\d+|#x[0-9a-f]+);").expect("a valid pattern"));
@@ -862,24 +782,8 @@ mod tests {
     }
 
     #[test]
-    fn a_page_is_read_for_its_title_description_site_and_picture() {
-        let html = r#"<html><head><title>Plain &amp; title</title>
-            <meta property="og:title" content="The &quot;real&quot; title">
-            <meta name='description' content='What it is about'>
-            <meta property="og:image" content="/pictures/cover.jpg">
-            <meta property="og:title" content="A second title, ignored"></head></html>"#;
-        let page = Page::read(html, "https://www.example.com/articles/one");
-        assert_eq!(
-            page,
-            Page {
-                title: "The \"real\" title".into(),
-                description: "What it is about".into(),
-                site: "example.com".into(),
-                image: Some("https://www.example.com/pictures/cover.jpg".into()),
-            }
-        );
-        let bare = Page::read("", "https://example.com/files/My%20Photo.JPG");
-        assert_eq!(bare.title, "My Photo");
+    fn names_and_extensions_come_from_the_address() {
+        assert_eq!(name_from_url("https://example.com/files/My%20Photo.JPG"), "My Photo");
         assert_eq!(ext_from_url("https://example.com/files/My%20Photo.JPG?x=1"), "jpg");
         assert_eq!(name_from_url("https://example.com/"), "example.com");
     }

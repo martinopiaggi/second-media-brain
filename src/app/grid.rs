@@ -3,7 +3,7 @@ use std::{collections::HashSet, time::Instant};
 use gpui::{
     AnyElement, Context, DispatchPhase, Entity, FocusHandle, FontWeight, MouseButton, MouseDownEvent, MouseMoveEvent,
     MouseUpEvent, ObjectFit, Pixels, Point, ScrollDelta, ScrollEvent, SharedString, Subscription, WeakEntity, Window,
-    canvas, div, img, prelude::*, px, rgb, rgba,
+    canvas, div, img, prelude::*, px, rgba,
 };
 use second_media_brain::{
     catalog::Tile,
@@ -13,12 +13,12 @@ use second_media_brain::{
 };
 
 use super::{
-    DragChip, DraggedFolder, DraggedItems, Gallery, GalleryEvent, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command,
-    files_payload, menu::MenuKind, read, theme::*, thumbs::Thumbs,
+    DragChip, DraggedFolder, DraggedItems, Gallery, GalleryEvent, command, files_payload, menu::MenuKind, read,
+    theme::*, thumbs::Thumbs,
 };
 
 const PAD: f32 = 16.0;
-const CAPTION: f32 = 40.0;
+const CAPTION: f32 = 26.0;
 /// Room on the right for the scrollbar.
 const GUTTER: f32 = 14.0;
 /// Pixels a wheel line scrolls: three lines a notch makes about a row of tiles.
@@ -29,7 +29,7 @@ const EASE: f32 = 0.05;
 const AHEAD: f32 = 3.0;
 const BEHIND: f32 = 1.0;
 const CARD_MIN: f32 = 150.0;
-const CARD_COVER: f32 = 84.0;
+const CARD_COVER: f32 = 94.0;
 const CARD_INFO: f32 = 34.0;
 const CARD_GAP: f32 = 12.0;
 const STRIP_MARGIN: f32 = 22.0;
@@ -42,6 +42,7 @@ pub struct Grid {
     focus: FocusHandle,
     arrangement: Arrangement,
     shape: Option<Shape>,
+    origin: Point<Pixels>,
     viewport: (f32, f32),
     scale: f32,
     strip: f32,
@@ -109,6 +110,7 @@ impl Grid {
             focus,
             arrangement: Arrangement::default(),
             shape: None,
+            origin: Point::default(),
             viewport: (800., 600.),
             scale: 1.,
             strip: 0.,
@@ -220,7 +222,8 @@ impl Grid {
     }
 
     fn local(&self, position: Point<Pixels>) -> (f32, f32) {
-        (position.x.as_f32() - SIDEBAR, position.y.as_f32() - TOOLBAR)
+        let local = position - self.origin;
+        (local.x.as_f32(), local.y.as_f32())
     }
 
     /// Whether a content point falls among the subfolder cards, which handle their own clicks.
@@ -265,11 +268,10 @@ impl Grid {
         match self.arrangement.at(point) {
             Some(place) => {
                 let id = gallery.read(cx).shown_tile(place).id.clone();
-                if event.click_count >= 2 {
-                    gallery.update(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
-                    return;
-                }
-                gallery.update(cx, |gallery, cx| gallery.click_tile(&id, event.modifiers, cx));
+                gallery.update(cx, |gallery, cx| {
+                    gallery.last_tile_click = Some(id.clone());
+                    gallery.click_tile(&id, event.modifiers, cx);
+                });
                 self.press = Some(Press { id, modifiers: event.modifiers, at: event.position, moved: false });
             }
             None => {
@@ -385,10 +387,9 @@ impl Grid {
 
     /// Lays out the items, scrolls, and decides which thumbnails matter: everything but drawing.
     fn prepare(&mut self, gallery: &Gallery, generation: u64, window: &mut Window) -> Frame {
-        let size = window.viewport_size();
-        let inspector = if gallery.inspector_open() { INSPECTOR } else { 0. };
-        self.viewport =
-            ((size.width.as_f32() - SIDEBAR - inspector).max(120.), (size.height.as_f32() - TOOLBAR - STATUS).max(60.));
+        let bounds = gallery.stage_bounds(window);
+        self.origin = bounds.origin;
+        self.viewport = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
         self.scale = window.scale_factor();
         let width = (self.viewport.0 - PAD * 2. - GUTTER).max(60.);
         let prefs = &gallery.prefs;
@@ -399,14 +400,35 @@ impl Grid {
             tile: prefs.tile as u32,
             captions: prefs.captions,
         };
+        let cards = subfolders(gallery);
+        let strip = strip_height(cards.len(), width);
         if self.shape != Some(shape) {
+            // Resizing tiles or opening a pane can move a scrolled grid by many screens. Keep a visible
+            // selection (otherwise the first visible tile) in place, but never carry it across a query change.
+            let anchor = self.shape.filter(|old| old.revision == shape.revision).and_then(|_| {
+                let top = self.scroll - PAD - self.strip;
+                let mut visible = self.arrangement.within(top, top + self.viewport.1);
+                let first = visible.next()?;
+                let at = gallery
+                    .anchor
+                    .as_deref()
+                    .and_then(|id| gallery.place(id))
+                    .and_then(|selected| visible.find(|&at| at == selected))
+                    .unwrap_or(first);
+                Some((at, self.arrangement.boxes[at].y - top))
+            });
             let aspects: Vec<f32> = gallery.shown.iter().map(|&at| layout::aspect(&gallery.tiles[at])).collect();
             let caption = if prefs.captions { CAPTION } else { 0. };
             self.arrangement = layout::arrange(&aspects, width, prefs.layout, prefs.tile, caption);
+            self.strip = strip;
+            if let Some((at, offset)) = anchor {
+                let y = self.arrangement.boxes[at].y + PAD + strip;
+                if self.scroll > 0. || y >= self.viewport.1 {
+                    self.jump_to(y - offset);
+                }
+            }
             self.shape = Some(shape);
         }
-        let cards = subfolders(gallery);
-        self.strip = strip_height(cards.len(), width);
         self.animate(window);
         self.scroll = self.scroll.clamp(0., self.max_scroll());
 
@@ -470,13 +492,14 @@ impl Grid {
                 .size_full()
                 .aspect_ratio(rect.w / face_height)
                 .object_fit(fit)
-                .corner(8.)
+                .corner(10.)
                 .into_any_element(),
             None => placeholder(tile, thumbs.has_failed(&tile.id)).into_any_element(),
         };
 
         div()
             .id(("tile", at))
+            .debug_selector(move || format!("tile-{place}").into())
             .absolute()
             .left(px(PAD + rect.x))
             .top(px(PAD + self.strip + rect.y - self.scroll))
@@ -495,7 +518,7 @@ impl Grid {
                     .relative()
                     .w_full()
                     .h(px(face_height))
-                    .corner(8.)
+                    .corner(10.)
                     .bg(paint(RAISED))
                     .child(picture)
                     .children(badges(tile))
@@ -505,11 +528,11 @@ impl Grid {
                             .top_0()
                             .left_0()
                             .size_full()
-                            .corner(8.)
+                            .corner(10.)
                             .when(selected, |ring| ring.border_2().border_color(paint(ACCENT)))
                             .when(!selected, |ring| {
                                 ring.border_1()
-                                    .border_color(gpui::transparent_black())
+                                    .border_color(fade(TEXT, 0.055))
                                     .group_hover("tile", |style| style.border_color(fade(TEXT, 0.33)))
                             }),
                     )
@@ -532,6 +555,8 @@ impl Grid {
                 let cover =
                     gallery.covers.get(&folder.id).and_then(|&at| thumbs.picture(&gallery.tiles[at].id)).cloned();
                 let count = gallery.folder_counts.get(&folder.id).copied().unwrap_or(0);
+                let tint = swatch(folder.color.as_deref(), DIM);
+                let back = paint(PANEL).blend(tint.opacity(0.18));
                 let (open, menu, drop, nest) =
                     (folder.id.clone(), folder.id.clone(), folder.id.clone(), folder.id.clone());
                 div()
@@ -541,13 +566,11 @@ impl Grid {
                     .top(px(PAD + row as f32 * (CARD_COVER + CARD_INFO + CARD_GAP) - self.scroll))
                     .w(px(card_width))
                     .h(px(CARD_COVER + CARD_INFO))
-                    .corner(10.)
-                    .overflow_hidden()
-                    .bg(paint(PANEL))
-                    .border_1()
-                    .border_color(paint(BORDER))
+                    .corner(11.)
                     .cursor_pointer()
-                    .hover(|style| style.border_color(paint(FAINT)))
+                    .group("folder-card")
+                    .border_1()
+                    .border_color(gpui::transparent_black())
                     .drag_over::<DraggedItems>(|style, _, _, _| style.border_color(paint(ACCENT)).bg(paint(ACTIVE)))
                     .drag_over::<DraggedFolder>(|style, _, _, _| style.border_color(paint(ACCENT)).bg(paint(ACTIVE)))
                     .on_click(cx.listener(move |this, _, _, cx| {
@@ -583,40 +606,49 @@ impl Grid {
                         DraggedFolder { id: folder.id.clone(), name: folder.name.clone().into() },
                         |dragged, _, _, cx| cx.new(|_| DragChip(dragged.name.clone())),
                     )
+                    // A tinted tab and a recessed print behind the folder's translucent front.
+                    .child(div().absolute().top_0().left_0().w(px(card_width * 0.41)).h(px(24.)).corner(9.).bg(back))
+                    .child(div().absolute().top(px(9.)).left_0().right_0().bottom_0().corner(10.).bg(back))
                     .child(
                         div()
+                            .absolute()
+                            .top(px(18.))
+                            .left(px(10.))
+                            .right(px(10.))
                             .h(px(CARD_COVER))
-                            .w_full()
-                            .bg(paint(RAISED))
+                            .corner(8.)
                             .flex()
                             .items_center()
                             .justify_center()
-                            .text_color(paint(FAINT))
                             .child(match cover {
                                 Some(image) => img(image)
                                     .size_full()
-                                    .aspect_ratio(card_width / CARD_COVER)
+                                    .aspect_ratio((card_width - 22.) / CARD_COVER)
                                     .object_fit(ObjectFit::Cover)
+                                    .corner(8.)
                                     .into_any_element(),
-                                None => div().text_xl().child("\u{1f4c1}").into_any_element(),
+                                None => icon(Icon::Folder, 28., DIM).text_color(tint).into_any_element(),
                             }),
                     )
                     .child(
                         div()
-                            .h(px(CARD_INFO))
+                            .absolute()
+                            .bottom_0()
+                            .left_0()
+                            .right_0()
+                            .h(px(CARD_INFO + 12.))
                             .px(px(10.))
+                            .pt(px(6.))
+                            .corner(10.)
+                            .border_1()
+                            .border_color(paint(EDGE))
+                            .bg(gradient(fade(RAISED, 0.86), paint(RAISED)))
+                            .group_hover("folder-card", |style| style.border_color(fade(ACCENT, 0.6)))
                             .flex()
-                            .flex_row()
                             .items_center()
-                            .gap(px(6.))
-                            .text_xs()
-                            .children(
-                                folder
-                                    .color
-                                    .as_deref()
-                                    .and_then(hex)
-                                    .map(|color| div().flex_shrink_0().size(px(8.)).circular().bg(rgb(color))),
-                            )
+                            .gap(px(7.))
+                            .text_size(px(13.))
+                            .child(icon(Icon::Folder, 15., DIM).text_color(tint))
                             .child(
                                 div()
                                     .flex_1()
@@ -722,7 +754,7 @@ impl Render for Grid {
                 .border_color(paint(ACCENT))
                 .bg(paint(ACTIVE))
         });
-        let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery));
+        let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery, cx));
         let tracking = self.band.is_some() || self.grab.is_some() || self.press.is_some();
         if let Some(bench) = &mut self.bench {
             bench.renders.push(rendering.elapsed().as_secs_f32() * 1000.);
@@ -730,6 +762,7 @@ impl Render for Grid {
 
         div()
             .id("grid")
+            .debug_selector(|| "gallery-grid".into())
             .size_full()
             .relative()
             .overflow_hidden()
@@ -748,6 +781,10 @@ impl Render for Grid {
 
 /// The folders inside the folder on screen, shown as cards above its items.
 fn subfolders(gallery: &Gallery) -> Vec<usize> {
+    // Folder covers aren't search results. They shouldn't displace matches or hide the empty-state action.
+    if gallery.query.is_filtered() {
+        return Vec::new();
+    }
     match &gallery.query.view {
         View::Folder(id) => gallery.tree.find(id).map(|at| gallery.tree.children(at).to_vec()).unwrap_or_default(),
         _ => Vec::new(),
@@ -773,7 +810,15 @@ fn band_rect(band: &Band) -> Rect {
 
 fn badges(tile: &Tile) -> Vec<AnyElement> {
     let badge = |text: String| {
-        div().px(px(5.)).py(px(1.)).corner(4.).bg(rgba(0x000000b0)).text_xs().text_color(gpui::white()).child(text)
+        div()
+            .px(px(6.))
+            .py(px(2.))
+            .corner(6.)
+            .bg(rgba(0x09090dcc))
+            .text_size(px(11.))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(gpui::white())
+            .child(text)
     };
     let mut corners = Vec::new();
     let kind = match tile.kind.as_str() {
@@ -805,36 +850,21 @@ fn check() -> impl IntoElement {
         .flex()
         .items_center()
         .justify_center()
-        .text_xs()
-        .text_color(paint(INK))
-        .child("\u{2713}")
+        .child(icon(Icon::Check, 13., INK))
 }
 
 fn caption(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
-    let mut meta = tile.ext.to_uppercase();
-    if let (Some(w), Some(h)) = (tile.width, tile.height) {
-        meta.push_str(&format!("  \u{00b7}  {w}\u{00d7}{h}"));
-    }
     div()
         .h(px(CAPTION))
-        .pt(px(6.))
-        .px(px(2.))
-        .flex()
-        .flex_col()
-        .gap(px(1.))
+        .pt(px(5.))
+        .px(px(3.))
+        .text_xs()
+        .whitespace_nowrap()
         .overflow_hidden()
-        .child(
-            div()
-                .text_xs()
-                .whitespace_nowrap()
-                .overflow_hidden()
-                .text_ellipsis()
-                .text_color(paint(if selected { TEXT } else { ROW }))
-                .child(tile.name.clone()),
-        )
-        .child(
-            div().text_xs().whitespace_nowrap().overflow_hidden().text_ellipsis().text_color(paint(FAINT)).child(meta),
-        )
+        .text_ellipsis()
+        .font_weight(FontWeight::MEDIUM)
+        .text_color(paint(if selected { ACCENT_TEXT } else { ROW }))
+        .child(tile.name.clone())
 }
 
 /// A tile without a picture yet, or without one at all: a link shows its words, anything else its kind.
@@ -855,22 +885,30 @@ fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
     face.items_center().justify_center().text_xs().child(label).when(failed, |face| face.child("No preview"))
 }
 
-fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
+fn empty_message(gallery: &Gallery, cx: &Context<Grid>) -> impl IntoElement + use<> {
     let query = &gallery.query;
+    let invalid = gallery.search_error.is_some();
+    let indexing = !invalid && gallery.indexing_colors && query.color.is_some();
     let filtered = query.is_filtered();
-    let (title, hint) = if gallery.indexing_colors && query.color.is_some() {
-        ("Reading the pictures' colours\u{2026}", "Once for each picture, from its thumbnail.")
+    let (symbol, title, hint) = if let Some(reason) = gallery.search_error.as_deref() {
+        (Icon::Regex, "Invalid regular expression", reason)
+    } else if indexing {
+        (Icon::Search, "Reading colours…", "Matching your colour against the library.")
     } else if filtered {
-        ("No matches", "Try other words, or clear the filters.")
+        (Icon::Search, "No matches", "Try another search or clear the current filters.")
     } else {
         match &query.view {
-            View::Trash => ("The trash is empty", "Deleted items wait here until the trash is emptied."),
-            View::Folder(_) => {
-                ("This folder is empty", "Drag items onto it, or drop files here to import them into it.")
+            View::Trash => (Icon::Trash, "Trash is empty", "Items you delete will appear here."),
+            View::Folder(_) => (Icon::Folder, "This folder is empty", "Drag items onto the folder or drop files here."),
+            View::Untagged => (Icon::Tag, "No untagged items", "Items without tags appear here."),
+            View::Uncategorized => (Icon::Inbox, "No uncategorized items", "Items without a folder appear here."),
+            View::Tag(_) => (Icon::Hash, "No items with this tag", "Drag items onto the tag to add them."),
+            View::All => {
+                (Icon::Images, "Your library is empty", "Drop files here or paste an image or link with Ctrl+V.")
             }
-            _ => ("Nothing here yet", "Drop files on the window, paste links with Ctrl+V, or press Ctrl+O to import."),
         }
     };
+    let import = matches!(query.view, View::All | View::Folder(_));
     div()
         .absolute()
         .top_0()
@@ -880,9 +918,52 @@ fn empty_message(gallery: &Gallery) -> impl IntoElement + use<> {
         .flex_col()
         .items_center()
         .justify_center()
-        .gap(px(6.))
-        .child(div().text_base().text_color(paint(TEXT)).child(title))
-        .child(div().text_sm().text_color(paint(DIM)).child(hint))
+        .gap(px(8.))
+        .child(
+            div()
+                .size(px(56.))
+                .mb(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .corner(17.)
+                .bg(gradient(paint(ACTIVE), fade(ACCENT, 0.05)))
+                .child(icon(symbol, 26., ACCENT_TEXT)),
+        )
+        .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child(title))
+        .child(div().max_w(px(360.)).text_size(px(13.)).text_color(paint(DIM)).child(hint.to_owned()))
+        .when(!indexing && (filtered || import), |empty| {
+            empty.child(
+                button(
+                    "empty-action",
+                    if invalid {
+                        "Use plain search"
+                    } else if filtered {
+                        "Clear search and filters"
+                    } else {
+                        "Import files…"
+                    },
+                    true,
+                    cx.listener(move |this, _, window, cx| {
+                        window.focus(&this.focus, cx);
+                        if let Some(gallery) = this.gallery.upgrade() {
+                            gallery.update(cx, |gallery, cx| {
+                                if invalid {
+                                    gallery.set_query(|q| q.regex = false, cx);
+                                } else if filtered {
+                                    gallery.clear_filters(true, cx);
+                                } else {
+                                    gallery.import_dialog(cx);
+                                }
+                            });
+                        }
+                    }),
+                )
+                .mt(px(10.))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .debug_selector(|| "empty-action".into()),
+            )
+        })
 }
 
 /// `SECOND_MEDIA_BRAIN_BENCH=scroll` makes the grid scroll itself, a long glide then jumps like a dragged scrollbar, and print

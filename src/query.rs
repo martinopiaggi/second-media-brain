@@ -51,18 +51,15 @@ impl SortKey {
     }
 }
 
-pub const KINDS: [&str; 5] = ["image", "gif", "video", "bookmark", "file"];
-
-/// Where items came from, with the names the web app shows for them.
-pub const SOURCES: [(&str, &str); 6] =
-    [("x", "X"), ("social", "Social"), ("web", "Web"), ("arena", "Are.na"), ("upload", "Upload"), ("api", "API")];
+pub const KINDS: [&str; 3] = ["image", "gif", "video"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Query {
     pub view: View,
     pub text: String,
     pub kinds: Vec<String>,
-    pub source: Option<String>,
+    /// Treat the entire search string as a pattern instead of splitting it into words.
+    pub regex: bool,
     pub min_rating: u8,
     /// `#rrggbb`: only pictures that really hold the colour. The gallery applies it, from its colour index.
     pub color: Option<String>,
@@ -77,7 +74,7 @@ impl Default for Query {
             view: View::All,
             text: String::new(),
             kinds: Vec::new(),
-            source: None,
+            regex: false,
             min_rating: 0,
             color: None,
             sort: SortKey::Created,
@@ -90,15 +87,16 @@ impl Default for Query {
 impl Query {
     /// How many filters narrow the view, each type counting as one, as the web app counts them.
     pub fn filters(&self) -> usize {
-        self.kinds.len()
-            + usize::from(self.source.is_some())
-            + usize::from(self.min_rating > 0)
-            + usize::from(self.color.is_some())
+        self.kinds.len() + usize::from(self.min_rating > 0) + usize::from(self.color.is_some())
     }
 
     /// Whether words or filters hide part of the view, so an empty grid means "no matches", not "nothing here".
     pub fn is_filtered(&self) -> bool {
-        !self.text.trim().is_empty() || self.filters() > 0
+        self.has_search() || self.filters() > 0
+    }
+
+    pub fn has_search(&self) -> bool {
+        if self.regex { !self.text.is_empty() } else { !self.text.trim().is_empty() }
     }
 }
 
@@ -113,19 +111,28 @@ pub struct Stats {
 
 /// Indexes into `tiles` of what the query shows, in order. A folder id that isn't in `folders` doesn't count.
 pub fn matching(tiles: &[Tile], folders: &HashSet<String>, query: &Query) -> Vec<usize> {
-    let words = words(&query.text);
+    try_matching(tiles, folders, query).unwrap_or_default()
+}
+
+/// Compile once per search, never per item. An unfinished pattern must not silently match the whole library.
+pub fn try_matching(tiles: &[Tile], folders: &HashSet<String>, query: &Query) -> Result<Vec<usize>, regex::Error> {
+    let words = if query.regex && query.has_search() {
+        let pattern = regex::RegexBuilder::new(&query.text).case_insensitive(true).size_limit(2 << 20).build()?;
+        vec![Word::Pattern(pattern)]
+    } else {
+        words(&query.text)
+    };
     let mut shown: Vec<usize> = tiles
         .iter()
         .enumerate()
         .filter(|(_, tile)| in_view(tile, folders, &query.view))
         .filter(|(_, tile)| query.kinds.is_empty() || query.kinds.iter().any(|kind| kind == &tile.kind))
-        .filter(|(_, tile)| query.source.as_ref().is_none_or(|source| &tile.source == source))
         .filter(|(_, tile)| tile.rating >= query.min_rating)
         .filter(|(_, tile)| words.iter().all(|word| word.matches(tile)))
         .map(|(index, _)| index)
         .collect();
     sort(&mut shown, tiles, query);
-    shown
+    Ok(shown)
 }
 
 pub fn stats(tiles: &[Tile], folders: &HashSet<String>) -> Stats {
@@ -275,6 +282,7 @@ fn in_some_folder(tile: &Tile, folders: &HashSet<String>) -> bool {
 }
 
 enum Word {
+    Pattern(regex::Regex),
     TagPrefix(String),
     Text(String),
 }
@@ -282,6 +290,17 @@ enum Word {
 impl Word {
     fn matches(&self, tile: &Tile) -> bool {
         match self {
+            // Match fields separately so anchors refer to one name, tag, etc., not an assembled search blob.
+            Word::Pattern(pattern) => {
+                let fields = [tile.name.as_str(), &tile.notes, &tile.ext, &tile.text, &tile.author];
+                fields.into_iter().chain(tile.tags.iter().map(String::as_str))
+                    .chain(tile.url.as_deref())
+                    .filter(|s| !s.is_empty())
+                    .any(|s| pattern.is_match(s))
+                    // File imports store the display stem and extension separately.
+                    || (!tile.ext.is_empty() && tile.name.rsplit_once('.').is_none_or(|(_, ext)| !ext.eq_ignore_ascii_case(&tile.ext))
+                        && pattern.is_match(&format!("{}.{}", tile.name, tile.ext)))
+            }
             Word::TagPrefix(prefix) => tile.tags.iter().any(|tag| tag.to_lowercase().starts_with(prefix)),
             Word::Text(text) => {
                 tile.name.to_lowercase().contains(text)
@@ -407,6 +426,26 @@ mod tests {
     }
 
     #[test]
+    fn regex_is_opt_in_matches_fields_and_respects_filters() {
+        let mut tiles = vec![tile("Photo 09", 1), tile("other", 2), tile("remix", 3)];
+        tiles[1].tags = vec!["Studio blue".into()];
+        tiles[2].notes = "[draft]".into();
+        tiles[1].rating = 5;
+        let folders = HashSet::new();
+        let run = |text: &str, regex: bool, min_rating: u8| {
+            let query = Query { text: text.into(), regex, min_rating, ..Query::default() };
+            try_matching(&tiles, &folders, &query).map(|indices| ids(&tiles, &indices))
+        };
+        assert_eq!(run(r"^photo \d{2}\.jpg$", true, 0).unwrap(), ["Photo 09"]);
+        assert_eq!(run("^studio blue$|^remix$", true, 1).unwrap(), ["other"]);
+        assert_eq!(run(r"^\[draft\]$", true, 0).unwrap(), ["remix"]);
+        assert!(run("(?-i)^photo", true, 0).unwrap().is_empty());
+        assert_eq!(run("[", false, 0).unwrap(), ["remix"]);
+        assert!(run("[", true, 0).is_err());
+        assert_eq!(run("", true, 0).unwrap().len(), 3);
+    }
+
+    #[test]
     fn filters_and_sorts() {
         let mut tiles = vec![tile("b", 1), tile("a", 2), tile("c", 3)];
         tiles[0].rating = 4;
@@ -415,10 +454,8 @@ mod tests {
         let run = |query: Query| ids(&tiles, &matching(&tiles, &HashSet::new(), &query));
         assert_eq!(run(Query { min_rating: 2, ..Query::default() }), ["a", "b"]);
         assert_eq!(run(Query { kinds: vec!["video".into()], ..Query::default() }), ["c"]);
-        let mut sourced = tiles.clone();
-        sourced[1].source = "x".into();
-        let query = Query { source: Some("x".into()), min_rating: 1, ..Query::default() };
-        assert_eq!(ids(&sourced, &matching(&sourced, &HashSet::new(), &query)), ["a"]);
+        let query = Query { kinds: vec!["image".into()], min_rating: 1, ..Query::default() };
+        assert_eq!(run(query.clone()), ["a", "b"]);
         assert_eq!(query.filters(), 2);
         assert!(query.is_filtered() && !Query::default().is_filtered());
         assert_eq!(run(Query { sort: SortKey::Name, descending: false, ..Query::default() }), ["a", "b", "c"]);

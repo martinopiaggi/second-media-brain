@@ -9,7 +9,7 @@ use gpui::{
 };
 use unicode_segmentation::UnicodeSegmentation;
 
-use super::theme::{ACCENT, BORDER, Corners, FAINT, RAISED, fade, paint};
+use super::theme::*;
 
 actions!(
     text_input,
@@ -84,6 +84,7 @@ pub struct TextInput {
     focus: FocusHandle,
     text: SharedString,
     placeholder: SharedString,
+    search: bool,
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
@@ -115,6 +116,7 @@ impl TextInput {
             focus,
             text: SharedString::default(),
             placeholder: placeholder.into(),
+            search: false,
             selected: 0..0,
             reversed: false,
             marked: None,
@@ -124,6 +126,10 @@ impl TextInput {
             selecting: false,
             _blur: blur,
         }
+    }
+
+    pub fn search(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { search: true, ..Self::new("Search", window, cx) }
     }
 
     pub fn text(&self) -> &str {
@@ -517,15 +523,45 @@ impl Render for TextInput {
             .on_mouse_move(cx.listener(Self::on_mouse_move))
             .w_full()
             .min_w_0()
-            .px(px(8.))
+            .px(px(9.))
             .py(px(4.))
-            .corner(6.)
-            .bg(paint(RAISED))
-            .border_1()
-            .border_color(paint(if focused { ACCENT } else { BORDER }))
-            .text_sm()
+            .when(!self.search, |field| {
+                field
+                    .corner(8.)
+                    .bg(paint(RAISED))
+                    .border_1()
+                    .border_color(if focused { fade(ACCENT, 0.85) } else { paint(BORDER) })
+                    .when(!focused, |field| field.hover(|s| s.border_color(paint(EDGE))))
+            })
+            .text_size(px(13.))
             .overflow_hidden()
-            .child(TextField { input: cx.entity() })
+            .flex()
+            .items_center()
+            .gap(px(7.))
+            .when(self.search, |field| {
+                field.h(px(32.)).pr(px(3.)).child(icon(Icon::Search, 16., if focused { ACCENT_TEXT } else { DIM }))
+            })
+            .child(div().min_w_0().flex_1().overflow_hidden().child(TextField { input: cx.entity() }))
+            .when(self.search && !self.text.is_empty(), |field| {
+                field.child(
+                    tool(
+                        "clear-search",
+                        Icon::Close,
+                        "Clear search",
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.set_text("", cx);
+                            this.focus(window, cx);
+                            cx.emit(InputEvent::Edited);
+                        }),
+                    )
+                    .h(px(22.))
+                    .min_w(px(22.))
+                    .corner(6.)
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .debug_selector(|| "clear-search".into()),
+                )
+            })
     }
 }
 

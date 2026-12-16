@@ -1,3 +1,10 @@
+mod controls;
+mod interaction;
+mod wobble;
+
+pub use interaction::Action;
+use interaction::{Gesture, History, Tool};
+
 use std::{
     collections::{BTreeMap, HashMap},
     path::PathBuf,
@@ -6,7 +13,7 @@ use std::{
 
 use gpui::{
     Bounds, Context, CursorStyle, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img, point,
+    ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img,
     prelude::*, px, size,
 };
 use second_media_brain::{
@@ -18,7 +25,7 @@ use second_media_brain::{
 use second_media_brain_core::{BoardSpot, BoardView};
 
 use super::{
-    Gallery, INSPECTOR, SIDEBAR, STATUS, TOOLBAR, command,
+    Gallery, command,
     menu::MenuKind,
     read,
     theme::*,
@@ -52,6 +59,8 @@ pub enum Place {
 pub enum BoardEvent {
     /// The board asked to float in a window of its own.
     Float,
+    /// A gesture or undo changed the layout without going through the gallery toolbar.
+    Layout,
     /// A right-click on a floating board, after selecting the image under it if any.
     Menu(Point<Pixels>),
 }
@@ -137,14 +146,17 @@ pub struct Board {
     view: Option<(f64, f64, f64)>,
     /// Where the board is drawn in its window at the last frame: the layout is as wide as the room it has.
     stage: Bounds<Pixels>,
+    show_selection: bool,
     extra: serde_json::Map<String, serde_json::Value>,
     details: HashMap<String, Detail>,
     detail_bytes: usize,
     decoding: usize,
     frame: u64,
-    dragging: Option<String>,
-    resizing: Option<String>,
-    last: Option<(f32, f32)>,
+    tool: Tool,
+    snap: bool,
+    gesture: Option<Gesture>,
+    history: History,
+    wobble: Option<wobble::Wobble>,
     changed: bool,
     planned: bool,
     _subscriptions: Vec<Subscription>,
@@ -200,16 +212,24 @@ impl Board {
             mode: Mode::parse(&saved.mode),
             spots,
             z_order: saved.z_order,
-            view: saved.view.map(|view| (view.x, view.y, view.s)).filter(|_| place == Place::Gallery),
+            view: saved
+                .view
+                .filter(|v| {
+                    place == Place::Gallery && v.s > 0. && v.s.is_finite() && v.x.is_finite() && v.y.is_finite()
+                })
+                .map(|v| (v.x, v.y, v.s.clamp(MIN_ZOOM, MAX_ZOOM))),
             stage: Bounds::new(Point::default(), size(px(1200.), px(800.))),
+            show_selection: true,
             extra: saved.extra,
             details: HashMap::new(),
             detail_bytes: 0,
             decoding: 0,
             frame: 0,
-            dragging: None,
-            resizing: None,
-            last: None,
+            tool: Tool::Select,
+            snap: false,
+            gesture: None,
+            history: History::default(),
+            wobble: None,
             changed: false,
             planned: false,
             _subscriptions: subscriptions,
@@ -238,6 +258,10 @@ impl Board {
         if members.len() == self.ids.len() && members.iter().zip(&self.ids).all(|(tile, id)| &tile.id == id) {
             return;
         }
+        // Don't commit a gesture against a changed membership or resurrect old members via undo.
+        self.gesture = None;
+        self.wobble = None;
+        self.history = History::default();
         self.ids = members.iter().map(|tile| tile.id.clone()).collect();
         self.aspects = members.iter().map(|tile| layout::aspect(tile)).collect();
         self.originals = members.iter().copied().filter_map(original).collect();
@@ -249,6 +273,15 @@ impl Board {
 
     pub fn ids(&self) -> &[String] {
         &self.ids
+    }
+
+    #[cfg(test)]
+    pub(super) fn is_wobbling(&self) -> bool {
+        self.wobble.is_some()
+    }
+
+    pub fn is_dragging(&self) -> bool {
+        self.gesture.is_some()
     }
 
     pub fn mode(&self) -> Mode {
@@ -309,6 +342,8 @@ impl Board {
         if mode == self.mode {
             return;
         }
+        self.wobble = None;
+        self.checkpoint();
         self.mode = mode;
         self.view = None;
         self.changed = true;
@@ -317,6 +352,7 @@ impl Board {
     }
 
     pub fn refit(&mut self, cx: &mut Context<Self>) {
+        self.wobble = None;
         self.view = None;
         self.changed = true;
         cx.notify();
@@ -335,54 +371,10 @@ impl Board {
         (self.stage.size.width.as_f32() as f64, self.stage.size.height.as_f32() as f64)
     }
 
-    /// Where the board is drawn: what the gallery's panels leave of its window, or all of a window of its own.
-    fn measure(&self, window: &Window, gallery: &Gallery) -> Bounds<Pixels> {
-        let viewport = window.viewport_size();
-        match self.place {
-            Place::Window => Bounds::new(Point::default(), viewport),
-            Place::Gallery => {
-                let inspector = if gallery.inspector_open() { INSPECTOR } else { 0. };
-                let width = (viewport.width.as_f32() - SIDEBAR - inspector).max(200.);
-                let height = (viewport.height.as_f32() - TOOLBAR - STATUS).max(200.);
-                Bounds::new(point(px(SIDEBAR), px(TOOLBAR)), size(px(width), px(height)))
-            }
-        }
-    }
-
-    /// Pins every image where it is before one moves: an image without a spot is laid out around those with one, and
-    /// would jump as they move.
-    fn pin_all(&mut self) {
-        for (id, spot) in self.ids.iter().zip(self.boxes()) {
-            self.spots.entry(id.clone()).or_insert(spot);
-        }
-    }
-
-    fn mouse_down(&mut self, item: Option<String>, event: &MouseDownEvent, cx: &mut Context<Self>) {
-        self.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
-        let additive = command(&event.modifiers) || event.modifiers.shift;
-        match item {
-            Some(id) => {
-                if self.mode == Mode::Free {
-                    self.pin_all();
-                    self.dragging = Some(id.clone());
-                    self.z_order.retain(|have| have != &id);
-                    self.z_order.push(id.clone());
-                }
-                let _ = self.gallery.update(cx, |gallery, cx| {
-                    if additive {
-                        gallery.click_tile(&id, event.modifiers, cx);
-                    } else if !gallery.selection.contains(&id) {
-                        gallery.select_only(&id, cx);
-                    }
-                });
-            }
-            None if event.click_count >= 2 && self.place == Place::Window => self.refit(cx),
-            None if !additive => {
-                let _ = self.gallery.update(cx, |gallery, cx| gallery.clear_selection(cx));
-            }
-            None => {}
-        }
-        cx.notify();
+    /// The floating window owns the canvas. On a Wayland layer its origin needn't be (0, 0).
+    pub(super) fn set_window_stage(&mut self, bounds: Bounds<Pixels>, editing: bool) {
+        self.stage = bounds;
+        self.show_selection = editing;
     }
 
     fn double_click(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -408,68 +400,10 @@ impl Board {
             (Place::Gallery, Some(_)) => {
                 let _ = self.gallery.update(cx, |gallery, cx| gallery.open_menu(MenuKind::Items, position, cx));
             }
-            (Place::Gallery, None) => {}
-        }
-    }
-
-    fn mouse_move(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        let Some(last) = self.last else { return };
-        if event.pressed_button != Some(MouseButton::Left) {
-            self.last = None;
-            self.dragging = None;
-            self.resizing = None;
-            return;
-        }
-        let Some((x, y, scale)) = self.view else { return };
-        let position = (event.position.x.as_f32(), event.position.y.as_f32());
-        let (dx, dy) = ((position.0 - last.0) as f64, (position.1 - last.1) as f64);
-        self.last = Some(position);
-        if let Some(id) = &self.resizing {
-            if let Some(spot) = self.spots.get_mut(id) {
-                spot.w = (spot.w + dx / scale).max(MIN_SPOT);
-                spot.h = (spot.h + dy / scale).max(MIN_SPOT);
+            (Place::Gallery, None) => {
+                let _ = self.gallery.update(cx, |gallery, cx| gallery.open_menu(MenuKind::Board, position, cx));
             }
-        } else if self.dragging.is_some() {
-            let selection = read(&self.gallery, cx).map(|gallery| gallery.selection.clone()).unwrap_or_default();
-            for id in &selection {
-                if let Some(spot) = self.spots.get_mut(id) {
-                    spot.x += dx / scale;
-                    spot.y += dy / scale;
-                }
-            }
-        } else {
-            self.view = Some((x + dx, y + dy, scale));
         }
-        self.changed = true;
-        cx.notify();
-    }
-
-    fn mouse_up(&mut self, cx: &mut Context<Self>) {
-        self.last = None;
-        self.dragging = None;
-        self.resizing = None;
-        self.save(cx);
-        cx.notify();
-    }
-
-    fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let delta = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32(),
-            ScrollDelta::Lines(delta) => delta.y * 40.,
-        };
-        let Some((x, y, scale)) = self.view else { return };
-        if delta == 0. {
-            return;
-        }
-        let cursor = (
-            (event.position.x - self.stage.origin.x).as_f32() as f64,
-            (event.position.y - self.stage.origin.y).as_f32() as f64,
-        );
-        let next = (scale * if delta > 0. { 1.1 } else { 1. / 1.1 }).clamp(MIN_ZOOM, MAX_ZOOM);
-        let world = ((cursor.0 - x) / scale, (cursor.1 - y) / scale);
-        self.view = Some((cursor.0 - world.0 * next, cursor.1 - world.1 * next, next));
-        self.changed = true;
-        cx.notify();
     }
 
     /// Asks for the originals of images shown bigger than their thumbnails hold, at the next size up, and lets go of
@@ -561,42 +495,20 @@ impl Board {
         }
         self.thumbs.update(cx, |thumbs, _| freed.into_iter().for_each(|image| thumbs.discard(image)));
     }
-
-    /// The arrangement's buttons, over the board's top left corner.
-    fn tools(&self, cx: &Context<Self>) -> impl IntoElement + use<> {
-        let modes: Vec<(&'static str, bool, Click)> = Mode::ALL
-            .into_iter()
-            .map(|mode| {
-                let pick: Click = Box::new(cx.listener(move |board, _, _, cx| board.set_mode(mode, cx)));
-                (mode.label(), mode == self.mode, pick)
-            })
-            .collect();
-        div()
-            .absolute()
-            .top(px(10.))
-            .left(px(12.))
-            .flex()
-            .flex_row()
-            .gap(px(6.))
-            .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
-            .child(segmented("board-mode", modes))
-            .child(button("board-fit", "Fit", false, cx.listener(|board, _, _, cx| board.refit(cx))))
-            .child(button(
-                "board-float",
-                "Float over other apps",
-                false,
-                cx.listener(|_, _, _, cx: &mut Context<Board>| cx.emit(BoardEvent::Float)),
-            ))
-    }
 }
 
 impl Render for Board {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(entity) = self.gallery.upgrade() else { return div().id("board") };
-        self.stage = self.measure(window, entity.read(cx));
-        let boxes = self.boxes();
+        let in_gallery = self.place == Place::Gallery;
+        if in_gallery {
+            self.stage = entity.read(cx).stage_bounds(window);
+        }
+        self.advance_wobble(entity.read(cx).prefs.wobbly_windows, window);
+        let boxes = self.display_boxes();
         let stage = self.stage_size();
-        let (x, y, scale) = *self.view.get_or_insert_with(|| fit_view(&boxes, stage, MAX_FIT));
+        let view = *self.view.get_or_insert_with(|| fit_view(&boxes, stage, MAX_FIT));
+        let (x, y, scale) = self.gesture.as_ref().and_then(Gesture::pan).unwrap_or(view);
         let (width, height) = (self.stage.size.width.as_f32(), self.stage.size.height.as_f32());
         let on_screen = |spot: &Spot| {
             let (left, top) = ((x + spot.x * scale) as f32, (y + spot.y * scale) as f32);
@@ -624,117 +536,110 @@ impl Render for Board {
 
         let gallery = entity.read(cx);
         let thumbs = self.thumbs.read(cx);
-        let free = self.mode == Mode::Free;
+        let selected_ids = self.preview_selection().unwrap_or(&gallery.selection);
+        let lifting = self.lifting();
         let rank: HashMap<&String, usize> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
         let mut order: Vec<(&String, Spot)> = self.ids.iter().zip(boxes).filter(|(_, spot)| on_screen(spot)).collect();
-        if free {
-            order.sort_by_key(|(id, _)| rank.get(id).copied().unwrap_or(0));
+        if self.mode == Mode::Free || lifting {
+            order.sort_by_key(|(id, _)| (lifting && selected_ids.contains(*id), rank.get(id).copied().unwrap_or(0)));
         }
+        let moving = if self.wobble.as_ref().is_some_and(|spring| spring.whole_window()) {
+            order.len()
+        } else {
+            order.len().min(selected_ids.len())
+        };
         let items: Vec<_> = order
             .into_iter()
             .enumerate()
             .map(|(n, (id, spot))| {
-                let selected = gallery.selection.contains(id);
+                let selected = self.show_selection && selected_ids.contains(id);
                 let picture = self
                     .details
                     .get(id)
                     .and_then(|detail| detail.image.clone())
                     .or_else(|| thumbs.picture(id).cloned());
-                let (down, menu, resize) = (id.clone(), id.clone(), id.clone());
+                let bend = self.wobble.as_ref().and_then(|spring| spring.bend(selected_ids.contains(id), moving));
+                let (down, resize) = (id.clone(), id.clone());
                 div()
                     .id(("board-item", n))
+                    .debug_selector(move || format!("board-item-{n}").into())
                     .absolute()
                     .left(px((x + spot.x * scale) as f32))
                     .top(px((y + spot.y * scale) as f32))
                     .w(px((spot.w * scale) as f32))
                     .h(px((spot.h * scale) as f32))
-                    .overflow_hidden()
-                    .bg(paint(RAISED))
-                    .cursor_pointer()
-                    .when_some(picture, |item, image| {
-                        item.child(
-                            img(image).size_full().aspect_ratio((spot.w / spot.h) as f32).object_fit(ObjectFit::Cover),
-                        )
+                    .cursor(self.cursor(true))
+                    .map(|item| {
+                        if let Some(bend) = bend {
+                            return item.child(bend.picture(picture, selected));
+                        }
+                        item.overflow_hidden()
+                            .bg(paint(RAISED))
+                            .when_some(picture, |item, image| {
+                                item.child(
+                                    img(image)
+                                        .size_full()
+                                        .aspect_ratio((spot.w / spot.h) as f32)
+                                        .object_fit(ObjectFit::Cover),
+                                )
+                            })
+                            .when(selected, |item| {
+                                item.child(
+                                    div()
+                                        .absolute()
+                                        .top_0()
+                                        .left_0()
+                                        .size_full()
+                                        .border_2()
+                                        .border_color(paint(ACCENT)),
+                                )
+                            })
                     })
-                    .when(selected, |item| item.border_2().border_color(paint(ACCENT)))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(move |board, event: &MouseDownEvent, window, cx| {
-                            cx.stop_propagation();
-                            if event.click_count >= 2 {
-                                board.double_click(&down, window, cx);
-                                return;
-                            }
-                            board.mouse_down(Some(down.clone()), event, cx);
-                        }),
-                    )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(move |board, event: &MouseDownEvent, _, cx| {
-                            cx.stop_propagation();
-                            board.right_click(Some(menu.clone()), event.position, cx);
-                        }),
-                    )
-                    .when(selected && free, |item| {
+                    .on_any_mouse_down(cx.listener(move |board, event, window, cx| {
+                        cx.stop_propagation();
+                        board.press(Some(down.clone()), false, event, window, cx);
+                    }))
+                    .when(selected && self.tool == Tool::Select, |item| {
                         item.child(
                             div()
                                 .id(("board-resize", n))
+                                .debug_selector(move || format!("board-resize-{n}").into())
                                 .absolute()
                                 .right_0()
                                 .bottom_0()
-                                .size(px(14.))
+                                .size(px(13.))
+                                .when(bend.is_some(), |handle| handle.opacity(0.))
+                                .corner(3.)
                                 .bg(paint(ACCENT))
+                                .border_1()
+                                .border_color(paint(INK))
                                 .cursor(CursorStyle::ResizeUpLeftDownRight)
                                 .on_mouse_down(
                                     MouseButton::Left,
-                                    cx.listener(move |board, event: &MouseDownEvent, _, cx| {
+                                    cx.listener(move |board, event: &MouseDownEvent, window, cx| {
                                         cx.stop_propagation();
-                                        board.pin_all();
-                                        board.resizing = Some(resize.clone());
-                                        board.last = Some((event.position.x.as_f32(), event.position.y.as_f32()));
+                                        board.press(Some(resize.clone()), true, event, window, cx);
                                     }),
                                 ),
                         )
                     })
             })
             .collect();
-        let in_gallery = self.place == Place::Gallery;
-        let how = if free {
-            "drag to arrange, the corner to resize, the background to pan, wheel to zoom"
-        } else {
-            "drag to pan, wheel to zoom; Free arranges them by hand"
-        };
-        let saved = if self.folder.is_some() { "saved with the folder" } else { "not saved: a board of picked items" };
-
         div()
             .id("board")
+            .debug_selector(|| "board-stage".into())
             .size_full()
             .relative()
             .overflow_hidden()
-            .bg(paint(STAGE))
+            .when(in_gallery, |board| board.bg(paint(STAGE)))
+            .cursor(self.cursor(false))
             .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| board.wheel(event, cx)))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|board, event: &MouseDownEvent, _, cx| board.mouse_down(None, event, cx)),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|board, event: &MouseDownEvent, _, cx| board.right_click(None, event.position, cx)),
-            )
-            .on_mouse_move(cx.listener(|board, event: &MouseMoveEvent, _, cx| board.mouse_move(event, cx)))
-            .on_mouse_up(MouseButton::Left, cx.listener(|board, _: &MouseUpEvent, _, cx| board.mouse_up(cx)))
+            .on_any_mouse_down(cx.listener(|board, event, window, cx| board.press(None, false, event, window, cx)))
+            .when(in_gallery || (self.show_selection && self.snap), |board| board.child(self.grid(x, y, scale)))
             .children(items)
-            .when(in_gallery, |board| {
-                board.child(self.tools(cx)).child(
-                    div()
-                        .absolute()
-                        .bottom(px(10.))
-                        .right(px(12.))
-                        .text_xs()
-                        .text_color(paint(FAINT))
-                        .child(format!("{}%  \u{00b7}  {how}  \u{00b7}  {saved}", (scale * 100.).round())),
-                )
-            })
+            .children(self.marquee())
+            .child(self.tracker(cx))
+            .when(self.show_selection, |board| board.child(self.palette(width, scale, cx)))
     }
 }
 
@@ -807,10 +712,14 @@ fn fit_view(spots: &[Spot], (width, height): (f64, f64), largest: f64) -> (f64, 
     if left > right {
         return (0., 0., 1.);
     }
-    let margin = if width < 620. { 20. } else { 56. };
+    let margin: f64 = if width < 620. { 20. } else { 56. };
     let (w, h) = ((right - left).max(1.), (bottom - top).max(1.));
-    let scale = ((width - margin * 2.) / w).min((height - margin * 2.) / h).clamp(MIN_ZOOM, largest);
-    ((width - w * scale) / 2. - left * scale, (height - h * scale) / 2. - top * scale, scale)
+    // Leave room for the tool strip and floating title bar without moving the view on hover.
+    let above = margin.max(40.);
+    let below = 64.;
+    let usable = (height - above - below).max(1.);
+    let scale = ((width - margin * 2.) / w).min(usable / h).clamp(MIN_ZOOM, largest);
+    ((width - w * scale) / 2. - left * scale, above + (usable - h * scale) / 2. - top * scale, scale)
 }
 
 fn round(value: f64, precision: f64) -> f64 {

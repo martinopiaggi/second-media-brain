@@ -1,5 +1,5 @@
 //! Plays a video as the web app's viewer does in a browser: from the start, looping, its sound through the default
-//! output. Windows' Media Engine decodes and keeps time; the viewer asks for the frame due now and draws it.
+//! output. Windows Media Engine or Linux libmpv decodes and keeps time; the viewer draws the frame due now.
 
 pub use imp::Player;
 
@@ -218,18 +218,22 @@ mod imp {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(has_mpv)]
+#[path = "video/linux.rs"]
+mod imp;
+
+#[cfg(not(any(windows, has_mpv)))]
 mod imp {
     use std::path::Path;
 
     use crate::decode::Bgra;
 
-    /// Playing needs Windows' Media Engine; elsewhere a video only shows its still.
+    /// No video backend was available at build time.
     pub struct Player;
 
     impl Player {
         pub fn open(path: &Path, _muted: bool) -> anyhow::Result<Player> {
-            anyhow::bail!("playing {} needs Windows", path.display())
+            anyhow::bail!("no video backend for {} in this build", path.display())
         }
         pub fn paused(&self) -> bool {
             true

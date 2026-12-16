@@ -58,6 +58,7 @@ pub fn is_web(url: &str) -> bool {
 }
 
 /// A message box, for what must be said when there is no window to say it in.
+#[cfg_attr(not(windows), allow(dead_code))]
 pub fn alert(message: &str) {
     #[cfg(windows)]
     // SAFETY: MessageBoxW only reads the two strings, which outlive the call.
@@ -109,7 +110,10 @@ pub fn title_bar(window: &gpui::Window, dark: bool) {
     let _ = (window, dark);
 }
 
-/// Keeps a window above every other program's, or lets it go back among them.
+#[cfg(any(target_os = "linux", target_os = "freebsd"))]
+mod x11;
+
+/// Stacking for ordinary desktop windows. Wayland uses a layer surface instead.
 pub fn keep_on_top(window: &gpui::Window, on_top: bool) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
@@ -123,55 +127,52 @@ pub fn keep_on_top(window: &gpui::Window, on_top: bool) -> anyhow::Result<()> {
         unsafe { SetWindowPos(hwnd, Some(place), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE) }
             .context("Windows wouldn't change the window's place among the others")
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
+    {
+        x11::keep_on_top(window, on_top)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, on_top);
-        anyhow::bail!("keeping a window on top is only done on Windows")
+        anyhow::bail!("Use the desktop's window menu to pin this board")
     }
 }
 
-/// Makes the whole window see-through, composited as one picture, and when `through`, lets clicks on it fall to
-/// the window below.
-pub fn set_layering(window: &gpui::Window, opacity: f32, through: bool) -> anyhow::Result<()> {
+/// Changes hit testing, not the opacity of the surface GPUI composites.
+pub fn click_through(window: &gpui::Window, through: bool) -> anyhow::Result<()> {
     #[cfg(windows)]
     {
         use anyhow::Context as _;
-        use windows::Win32::{
-            Foundation::COLORREF,
-            UI::WindowsAndMessaging::{
-                GWL_EXSTYLE, GetWindowLongPtrW, LWA_ALPHA, SetLayeredWindowAttributes, SetWindowLongPtrW,
-                WS_EX_LAYERED, WS_EX_TRANSPARENT,
-            },
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GWL_EXSTYLE, GetWindowLongW, SetWindowLongW, WS_EX_LAYERED, WS_EX_TRANSPARENT,
         };
         let hwnd = hwnd(window).context("the window has no handle")?;
-        let layered = opacity < 1. || through;
-        let (layer, transparent) = (WS_EX_LAYERED.0 as isize, WS_EX_TRANSPARENT.0 as isize);
-        // SAFETY: the handle is this window's, open while `window` is borrowed; only its extended style and its
-        // alpha change.
+        // A layered window with WS_EX_TRANSPARENT passes clicks across process boundaries.
+        // Leave the per-pixel alpha to GPUI's DirectComposition surface.
+        // GWL_EXSTYLE is a 32-bit field on both Win32 and Win64, not a pointer.
+        let flags = (WS_EX_LAYERED | WS_EX_TRANSPARENT).0 as i32;
+        // SAFETY: the handle belongs to the borrowed window. Only its extended styles change.
         unsafe {
-            let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-            let mut wanted = style & !(layer | transparent);
-            if layered {
-                wanted |= layer;
-            }
-            if through {
-                wanted |= transparent;
-            }
+            let style = GetWindowLongW(hwnd, GWL_EXSTYLE);
+            let wanted = if through { style | flags } else { style & !flags };
             if wanted != style {
-                SetWindowLongPtrW(hwnd, GWL_EXSTYLE, wanted);
-            }
-            if layered {
-                let alpha = (opacity.clamp(0., 1.) * 255.).round() as u8;
-                SetLayeredWindowAttributes(hwnd, COLORREF(0), alpha, LWA_ALPHA)
-                    .context("Windows wouldn't make the window see-through")?;
+                SetWindowLongW(hwnd, GWL_EXSTYLE, wanted);
+                anyhow::ensure!(
+                    GetWindowLongW(hwnd, GWL_EXSTYLE) & flags == wanted & flags,
+                    "Windows wouldn't change click-through"
+                );
             }
         }
         Ok(())
     }
-    #[cfg(not(windows))]
+    #[cfg(any(target_os = "linux", target_os = "freebsd"))]
     {
-        let _ = (window, opacity, through);
-        anyhow::bail!("see-through windows are only made on Windows")
+        x11::click_through(window, through)
+    }
+    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    {
+        let _ = (window, through);
+        anyhow::bail!("This desktop doesn't support click-through")
     }
 }
 

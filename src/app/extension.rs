@@ -6,7 +6,7 @@ use gpui::{
     Window, WindowHandle, div, prelude::*, px,
 };
 use second_media_brain::{
-    api::{self, Ask, Destination, Ready, Server, Snapshot},
+    api::{self, Ask, Ready, Server, Snapshot, resolve_folder},
     catalog::Tile,
 };
 
@@ -24,7 +24,7 @@ pub fn connect(window: WindowHandle<Root>, cx: &mut App) {
     cx.set_global(Bridge(server));
     cx.spawn(async move |cx| {
         while let Some(ask) = questions.next().await {
-            if window.update(cx, |root, window, cx| root.answer(ask, window, cx)).is_err() {
+            if window.update(cx, |root, _, cx| root.answer(ask, cx)).is_err() {
                 break;
             }
         }
@@ -33,12 +33,10 @@ pub fn connect(window: WindowHandle<Root>, cx: &mut App) {
 }
 
 impl Root {
-    pub(super) fn answer(&mut self, ask: Ask, window: &mut Window, cx: &mut Context<Self>) {
-        match (ask, &self.gallery) {
-            (Ask::Show, _) => window.activate_window(),
-            (ask, Some(gallery)) => gallery.update(cx, |gallery, cx| gallery.answer(ask, cx)),
-            // Dropping the question tells the server there is nothing to answer it with.
-            (_, None) => {}
+    pub(super) fn answer(&mut self, ask: Ask, cx: &mut Context<Self>) {
+        // Without a library, dropping the question tells the server there is nothing to answer it with.
+        if let Some(gallery) = &self.gallery {
+            gallery.update(cx, |gallery, cx| gallery.answer(ask, cx));
         }
     }
 }
@@ -50,24 +48,23 @@ impl Gallery {
             Ask::Library(answer) => {
                 let _ = answer.send(Some(self.snapshot()));
             }
-            Ask::Prepare(destination, answer) => {
-                let _ = answer.send(self.prepare(destination, cx));
+            Ask::Prepare(path, answer) => {
+                let _ = answer.send(self.prepare(&path, cx));
             }
             Ask::Added { root, tiles } => self.show_saved(root, tiles, cx),
-            Ask::Show => {}
         }
     }
 
     fn snapshot(&self) -> Snapshot {
         let mut tags: Vec<String> = self.tags.iter().map(|(tag, _)| tag.clone()).collect();
         tags.sort_by_key(|tag| tag.to_lowercase());
-        Snapshot { folders: self.folders.clone(), tags, appearance: self.appearance }
+        Snapshot { folders: self.folders.clone(), tags }
     }
 
-    fn prepare(&mut self, destination: Destination, cx: &mut Context<Self>) -> Result<Ready, String> {
+    fn prepare(&mut self, path: &str, cx: &mut Context<Self>) -> Result<Ready, String> {
         let mut made = Vec::new();
         let store = &self.store;
-        let resolved = destination.resolve(&self.folders, |name, parent| {
+        let resolved = resolve_folder(path, &self.folders, |name, parent| {
             let folder = store.create_folder(name, parent)?;
             made.push(folder.clone());
             Ok(folder)
@@ -77,13 +74,8 @@ impl Gallery {
             self.refresh();
             cx.notify();
         }
-        let resolved = resolved.map_err(|err| format!("Couldn't make the folder: {err:#}"))?;
-        Ok(Ready {
-            root: self.library_path(),
-            folder: resolved.folder,
-            known: self.known_media(),
-            warnings: resolved.warnings,
-        })
+        let folder = resolved.map_err(|err| format!("Couldn't make the folder: {err:#}"))?;
+        Ok(Ready { root: self.library_path(), folder, known: self.known_media() })
     }
 
     fn show_saved(&mut self, root: PathBuf, tiles: Vec<Tile>, cx: &mut Context<Self>) {
@@ -221,8 +213,8 @@ impl Render for Connect {
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Browser extension"))
             .child(div().text_xs().text_color(paint(DIM)).child(
-                "The Chrome extension saves pages, links, pictures and screenshots into the library open \
-                 here, while Second Media Brain runs. In the extension's options, set:",
+                "The Chrome extension saves pictures, GIFs and videos into the library open here, while \
+                 Second Media Brain runs. In the extension's options, set:",
             ))
             .child(field(
                 "SERVER URL",

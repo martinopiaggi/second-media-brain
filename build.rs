@@ -7,6 +7,18 @@ const ICON: &str = "assets/icons/second-media-brain.ico";
 
 fn main() {
     println!("cargo::rerun-if-changed={ICON}");
+    println!("cargo::rustc-check-cfg=cfg(has_mpv)");
+    #[cfg(target_os = "linux")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
+        println!("cargo::rerun-if-changed=src/video/mpv.c");
+        if std::process::Command::new("pkg-config").args(["--exists", "mpv"]).status().is_ok_and(|s| s.success()) {
+            cc::Build::new().file("src/video/mpv.c").compile("smb_mpv");
+            println!("cargo::rustc-link-lib=mpv");
+            println!("cargo::rustc-cfg=has_mpv");
+        } else {
+            println!("cargo::warning=Install libmpv development files and pkg-config to enable video playback");
+        }
+    }
     // Cargo runs build scripts on the host, so the target has to come from the environment.
     if std::env::var("CARGO_CFG_TARGET_OS").is_ok_and(|os| os == "windows") {
         embed_windows_resources();

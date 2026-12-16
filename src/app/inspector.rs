@@ -17,7 +17,7 @@ use super::{
 };
 
 /// The preview's size: the panel's width inside its border and padding, and a fixed height.
-const PREVIEW: (f32, f32) = (INSPECTOR - 29., 180.);
+const PREVIEW: (f32, f32) = (INSPECTOR - 38., 184.);
 
 pub struct Inspector {
     gallery: WeakEntity<Gallery>,
@@ -30,6 +30,7 @@ pub struct Inspector {
     editing_folder: Option<String>,
     /// Whether the previewed item had a sharp thumbnail at the last look, to redraw only when it gets one.
     previewed: bool,
+    details_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -77,6 +78,7 @@ impl Inspector {
             editing: None,
             editing_folder: None,
             previewed: false,
+            details_open: false,
             _subscriptions: subscriptions,
         }
     }
@@ -187,28 +189,23 @@ impl Inspector {
     fn item_panel(&self, gallery: &Gallery, tile: &Tile, cx: &Context<Self>) -> Div {
         let picture = gallery.thumbs.read(cx).picture(&tile.id).cloned();
         let preview_id = tile.id.clone();
-        let mut details = vec![label_value("Type", format!("{} \u{00b7} {}", tile.kind, tile.ext.to_uppercase()))];
+        let mut summary = vec![if tile.ext.is_empty() { tile.kind.clone() } else { tile.ext.to_uppercase() }];
         if let (Some(w), Some(h)) = (tile.width, tile.height) {
-            details.push(label_value("Dimensions", format!("{w} \u{00d7} {h}")));
+            summary.push(format!("{w} × {h}"));
         }
+        if tile.size > 0 {
+            summary.push(human_size(tile.size));
+        }
+        let mut details = vec![label_value("Added", day(tile.created))];
         if let Some(seconds) = tile.duration {
             details.push(label_value("Duration", clock(seconds)));
         }
-        if tile.size > 0 {
-            details.push(label_value("Size", human_size(tile.size)));
-        }
-        details.push(label_value("Added", day(tile.created)));
         if let Some(posted) = tile.posted {
             details.push(label_value("Posted", day(posted)));
         }
-        details.push(label_value(
-            "Source",
-            if tile.author.is_empty() {
-                tile.source.clone()
-            } else {
-                format!("{} \u{00b7} {}", tile.source, tile.author)
-            },
-        ));
+        if !tile.author.is_empty() {
+            details.push(label_value("Author", tile.author.clone()));
+        }
         let link = tile.url.clone().filter(|url| is_web(url));
         let text = (!tile.text.is_empty()).then(|| tile.text.chars().take(600).collect::<String>());
         let trashed = tile.trashed.is_some();
@@ -217,21 +214,22 @@ impl Inspector {
         div()
             .flex()
             .flex_col()
-            .gap(px(10.))
+            .gap(px(8.))
             .child(
                 div()
                     .id("preview")
                     .h(px(PREVIEW.1))
                     .w_full()
-                    .corner(8.)
-                    .bg(paint(RAISED))
+                    .corner(10.)
+                    .bg(paint(STAGE))
                     .cursor_pointer()
+                    .tooltip(hint("Preview   Space"))
                     .children(picture.map(|image| {
                         img(image)
                             .size_full()
                             .aspect_ratio(PREVIEW.0 / PREVIEW.1)
                             .object_fit(ObjectFit::Contain)
-                            .corner(8.)
+                            .corner(10.)
                     }))
                     .on_click(cx.listener(move |this, _, window, cx| {
                         let id = preview_id.clone();
@@ -241,32 +239,56 @@ impl Inspector {
             .children(self.palette_row(gallery, &tile.id, cx))
             .child(self.name.clone())
             .child(stars("rate", tile.rating, self.rate()))
-            .child(div().flex().flex_col().gap(px(4.)).children(details))
-            .children(text.map(|text| div().text_xs().text_color(paint(DIM)).child(text)))
-            .children(link.map(|url| {
-                let shown = url.clone();
+            .child(
                 div()
-                    .id("source-link")
-                    .text_xs()
-                    .text_color(paint(ACCENT_TEXT))
+                    .id("file-details")
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .p(px(9.))
+                    .corner(9.)
+                    .bg(fade(TEXT, 0.036))
                     .cursor_pointer()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .hover(|style| style.underline())
-                    .child(shown)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let url = url.clone();
-                        this.with_gallery(cx, |gallery, cx| gallery.open_link(&url, cx));
-                    }))
-            }))
-            .child(heading("TAGS").px_0())
-            .child(self.tag_chips(&tile.tags, cx))
+                    .hover(|s| s.bg(paint(HOVER)))
+                    .tooltip(hint(if self.details_open { "Hide file details" } else { "Show file details" }))
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(5.))
+                            .text_xs()
+                            .text_color(paint(ROW))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .whitespace_nowrap()
+                                    .child(summary.join("  ·  ")),
+                            )
+                            .child(icon(if self.details_open { Icon::Down } else { Icon::Right }, 14., DIM)),
+                    )
+                    .when(self.details_open, |details_box| {
+                        details_box
+                            .children(details)
+                            .children(text.map(|text| div().text_xs().text_color(paint(DIM)).child(text)))
+                    })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.details_open = !this.details_open;
+                        cx.notify();
+                    })),
+            )
+            .when(!tile.tags.is_empty(), |panel| panel.child(self.tag_chips(&tile.tags, cx)))
             .child(self.tag.clone())
-            .child(heading("NOTES").px_0())
             .child(self.notes.clone())
-            .child(heading("FOLDERS").px_0())
-            .child(self.folder_toggles(gallery, |folder| tile.folders.iter().any(|have| have == folder), cx))
+            .when(!gallery.folders.is_empty(), |panel| {
+                panel.child(heading("Folders").px_0()).child(self.folder_toggles(
+                    gallery,
+                    |folder| tile.folders.iter().any(|have| have == folder),
+                    cx,
+                ))
+            })
             .child(
                 div()
                     .pt(px(8.))
@@ -275,27 +297,43 @@ impl Inspector {
                     .flex_wrap()
                     .gap(px(6.))
                     .when(has_file, |row| {
-                        row.child(button(
+                        row.child(tool(
                             "open",
-                            "Open",
+                            Icon::External,
+                            "Open in default app   Enter",
                             false,
                             cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.open_current(cx))),
                         ))
-                        .child(button(
+                        .child(tool(
                             "reveal",
-                            "Show in Explorer",
+                            Icon::Folder,
+                            "Show in folder",
                             false,
                             cx.listener(|this, _, _, cx| {
                                 this.with_gallery(cx, |gallery, cx| gallery.reveal_current(cx))
                             }),
                         ))
-                        .child(button(
+                        .child(tool(
                             "copy",
-                            "Copy path",
+                            Icon::Copy,
+                            "Copy path   Ctrl+C",
                             false,
                             cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.copy_paths(cx))),
                         ))
                     })
+                    .when_some(link, |row, url| {
+                        row.child(tool(
+                            "open-link",
+                            Icon::Link,
+                            "Open link",
+                            false,
+                            cx.listener(move |this, _, _, cx| {
+                                let url = url.clone();
+                                this.with_gallery(cx, |gallery, cx| gallery.open_link(&url, cx));
+                            }),
+                        ))
+                    })
+                    .child(div().flex_1())
                     .children(self.trash_buttons(trashed, cx)),
             )
     }
@@ -349,11 +387,15 @@ impl Inspector {
             .gap(px(10.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", tiles.len())))
             .child(stars("rate-many", 0, self.rate()))
-            .child(heading("TAGS ON THESE").px_0())
-            .child(self.tag_chips(&shared, cx))
+            .when(!shared.is_empty(), |panel| panel.child(self.tag_chips(&shared, cx)))
             .child(self.tag.clone())
-            .child(heading("FOLDERS").px_0())
-            .child(self.folder_toggles(gallery, |folder| members.iter().all(|folders| folders.contains(folder)), cx))
+            .when(!gallery.folders.is_empty(), |panel| {
+                panel.child(heading("Folders").px_0()).child(self.folder_toggles(
+                    gallery,
+                    |folder| members.iter().all(|folders| folders.contains(folder)),
+                    cx,
+                ))
+            })
             .child(
                 div()
                     .pt(px(8.))
@@ -361,20 +403,41 @@ impl Inspector {
                     .flex_row()
                     .flex_wrap()
                     .gap(px(6.))
-                    .child(button(
-                        "board-many",
-                        "Board",
-                        false,
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_board(cx))),
-                    ))
-                    .child(button(
+                    .child(tool(
                         "copy-many",
-                        "Copy paths",
+                        Icon::Copy,
+                        "Copy paths   Ctrl+C",
                         false,
                         cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.copy_paths(cx))),
                     ))
+                    .child(div().flex_1())
                     .children(self.trash_buttons(all_trashed, cx)),
             )
+    }
+
+    fn board_panel(&self) -> Div {
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .child(
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .items_center()
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(icon(Icon::Board, 17., ACCENT_TEXT))
+                    .child("Temporary board"),
+            )
+            .child(
+                div()
+                    .text_sm()
+                    .text_color(paint(DIM))
+                    .child("Select an image to see its details. Use a folder board to keep your arrangement."),
+            )
+            .child(label_value("Pan", "Right-drag"))
+            .child(label_value("Zoom", "Scroll"))
+            .child(label_value("All shortcuts", "?"))
     }
 
     fn folder_panel(&self, gallery: &Gallery, id: &str, cx: &Context<Self>) -> Div {
@@ -409,29 +472,31 @@ impl Inspector {
             .flex()
             .flex_col()
             .gap(px(10.))
-            .child(self.folder_name.clone())
-            .child(div().text_sm().text_color(paint(DIM)).child(summary))
-            .child(div().flex().flex_row().gap(px(6.)).children(colors))
-            .child(div().text_xs().text_color(paint(FAINT)).child("Files dropped on the window go into this folder."))
             .child(
                 div()
-                    .pt(px(8.))
                     .flex()
-                    .flex_row()
-                    .flex_wrap()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(icon(Icon::Folder, 18., DIM).text_color(swatch(current.as_deref(), DIM)))
+                    .child(div().flex_1().min_w_0().child(self.folder_name.clone())),
+            )
+            .child(div().text_sm().text_color(paint(DIM)).child(summary))
+            .child(div().flex().flex_row().gap(px(6.)).children(colors))
+            .child(
+                div()
+                    .pt(px(6.))
+                    .flex()
+                    .items_center()
                     .gap(px(6.))
-                    .child(button(
-                        "folder-board",
-                        "Board",
-                        gallery.board_open(),
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_board(cx))),
-                    ))
-                    .child(button(
-                        "folder-float",
-                        "Float board",
-                        false,
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.float_board(cx))),
-                    ))
+                    .when(!gallery.board_open(), |row| {
+                        row.child(tool(
+                            "folder-float",
+                            Icon::Float,
+                            "Float board   Shift+B",
+                            false,
+                            cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.float_board(cx))),
+                        ))
+                    })
                     .child(button(
                         "folder-child",
                         "New subfolder",
@@ -441,9 +506,12 @@ impl Inspector {
                             this.with_gallery(cx, |gallery, cx| gallery.new_folder(Some(parent), cx));
                         }),
                     ))
-                    .child(danger_button(
+                    .child(div().flex_1())
+                    .child(tool(
                         "folder-delete",
+                        Icon::Trash,
                         "Delete folder",
+                        false,
                         cx.listener(move |this, _, _, cx| {
                             let folder = delete.clone();
                             this.with_gallery(cx, |gallery, cx| gallery.ask(Confirm::DeleteFolder(folder), cx));
@@ -498,6 +566,7 @@ impl Inspector {
                 .text_xs()
                 .cursor_pointer()
                 .hover(|style| style.bg(paint(DANGER_SOFT)))
+                .tooltip(hint(format!("Remove #{tag}")))
                 .child(format!("{tag}  \u{00d7}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     let tag = remove.clone();
@@ -540,7 +609,7 @@ impl Inspector {
                             .justify_center()
                             .text_xs()
                             .text_color(paint(INK))
-                            .child(if on { "\u{2713}" } else { "" }),
+                            .when(on, |check| check.child(icon(Icon::Check, 12., INK))),
                     )
                     .child(
                         div()
@@ -588,9 +657,11 @@ impl Inspector {
             ]
         } else {
             vec![
-                danger_button(
+                tool(
                     "trash",
-                    "Move to trash",
+                    Icon::Trash,
+                    "Move to trash   Delete",
+                    false,
                     cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.trash_selection(cx))),
                 )
                 .into_any_element(),
@@ -606,19 +677,24 @@ impl Render for Inspector {
             self.item_panel(gallery, tile, cx)
         } else if !gallery.selection.is_empty() {
             self.selection_panel(gallery, cx)
+        } else if gallery.board.as_ref().is_some_and(|board| board.read(cx).folder().is_none()) {
+            self.board_panel()
         } else if let View::Folder(id) = &gallery.query.view {
             self.folder_panel(gallery, id, cx)
         } else {
             self.trash_panel(gallery, cx)
         };
-        div()
-            .id("inspector")
-            .size_full()
-            .overflow_y_scroll()
-            .border_l_1()
-            .border_color(paint(BORDER))
-            .bg(paint(PANEL))
-            .p(px(14.))
-            .child(body)
+        div().id("inspector").size_full().pr(px(10.)).pt(px(6.)).child(
+            div()
+                .id("details-scroll")
+                .size_full()
+                .overflow_y_scroll()
+                .corner(12.)
+                .border_1()
+                .border_color(paint(BORDER))
+                .bg(paint(PANEL))
+                .p(px(13.))
+                .child(body),
+        )
     }
 }

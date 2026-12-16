@@ -69,10 +69,11 @@ impl Cache {
     }
 
     pub fn default_root() -> PathBuf {
+        // Windows: %LOCALAPPDATA%. Elsewhere: $XDG_CACHE_HOME, else ~/.cache, never a hidden folder straight in home.
         let base = std::env::var_os("LOCALAPPDATA")
-            .or_else(|| std::env::var_os("XDG_CACHE_HOME"))
-            .or_else(|| std::env::var_os("HOME"))
             .map(PathBuf::from)
+            .or_else(|| std::env::var_os("XDG_CACHE_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+            .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".cache")))
             .unwrap_or_else(std::env::temp_dir);
         crate::app_dir(&base).join("thumbs")
     }

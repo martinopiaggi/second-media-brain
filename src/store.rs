@@ -32,7 +32,8 @@ pub enum Field {
     Trashed,
 }
 
-/// A new item, as an import found it. What isn't known stays empty: the kind follows from the media.
+/// A new item, as an import found it: a picture, a GIF or a video. What isn't known stays empty: the kind follows
+/// from the media.
 #[derive(Debug, Default)]
 pub struct NewItem {
     pub name: String,
@@ -51,7 +52,6 @@ pub struct NewItem {
     pub author_handle: Option<String>,
     pub author_avatar: Option<String>,
     pub text: Option<String>,
-    pub description: Option<String>,
     pub posted: Option<i64>,
     pub width: Option<u32>,
     pub height: Option<u32>,
@@ -385,38 +385,32 @@ impl Store {
         self.add(NewItem { name, ext, source: "upload", media, ..NewItem::default() }, folder)
     }
 
-    /// Adds an item: the media first, the record last, so an item never exists without its media. The old format also
-    /// gets a thumbnail, which its web app needs and nothing else makes for it.
+    /// Adds a picture, GIF or video: the media first, the record last, so an item never exists without its media.
+    /// Anything else is refused. The old format also gets a thumbnail, which its web app needs and nothing else makes.
     pub fn add(&self, new: NewItem, folder: Option<&str>) -> anyhow::Result<Tile> {
+        let ext = new.ext.trim_start_matches('.').to_ascii_lowercase();
+        let video = new.mime.as_deref().is_some_and(|mime| mime.starts_with("video/"));
+        let kind = match (new.kind, kind_of(&ext)) {
+            (Some(kind), _) => kind,
+            (None, _) if video => "video",
+            (None, "file") => bail!("only pictures, GIFs and videos can be added (not .{ext})"),
+            (None, kind) => kind,
+        };
+        let Some(media) = &new.media else { bail!("nothing to add: no picture or video") };
         let id = new_id();
         let name = clean_name(&new.name, 120);
-        let ext = new.ext.trim_start_matches('.').to_ascii_lowercase();
         let file_name = match ext.as_str() {
             "" => clean_name(&name, 80),
             ext => format!("{}.{ext}", clean_name(&name, 80)),
         };
-        let dest = match &new.media {
-            Some(media) => Some(self.place_media(&id, &file_name, media)?),
-            None => None,
-        };
-        let size = match &dest {
-            Some(dest) => fs::metadata(dest)?.len(),
-            None => 0,
-        };
-        let measured = dest.as_deref().and_then(|dest| image::image_dimensions(dest).ok());
-        let video = new.mime.as_deref().is_some_and(|mime| mime.starts_with("video/"));
-        let kind = match (new.kind, &dest) {
-            (Some(kind), _) => kind,
-            (None, None) => "bookmark",
-            (None, Some(_)) if video => "video",
-            (None, Some(_)) if measured.is_some() && kind_of(&ext) == "file" => "image",
-            (None, Some(_)) => kind_of(&ext),
-        };
+        let dest = self.place_media(&id, &file_name, media)?;
+        let size = fs::metadata(&dest)?.len();
+        let measured = image::image_dimensions(&dest).ok();
         let now = Millis::now();
         let item = Item {
             name,
             kind: kind.to_string(),
-            file: dest.as_ref().map(|_| file_name.clone()),
+            file: Some(file_name),
             mime: new.mime,
             width: new.width.or(measured.map(|(width, _)| width)),
             height: new.height.or(measured.map(|(_, height)| height)),
@@ -429,7 +423,7 @@ impl Store {
             author_handle: new.author_handle,
             author_avatar: new.author_avatar,
             text: new.text,
-            description: new.description,
+            description: None,
             notes: new.notes.filter(|notes| !notes.trim().is_empty()),
             rating: 0,
             tags: normalize_tags(&new.tags),
@@ -446,12 +440,12 @@ impl Store {
                 None
             }
             Format::Legacy => {
-                let thumb = self.legacy_thumbnail(&id, new.poster.as_deref(), dest.as_deref());
+                let thumb = self.legacy_thumbnail(&id, new.poster.as_deref(), &dest);
                 self.insert_legacy(&id, &item, &ext, thumb.as_deref())?;
                 thumb
             }
         };
-        Ok(Tile::from_item(id, item, dest, thumb))
+        Ok(Tile::from_item(id, item, Some(dest), thumb))
     }
 
     fn place_media(&self, id: &str, file_name: &str, media: &Media) -> anyhow::Result<PathBuf> {
@@ -518,11 +512,10 @@ impl Store {
 
     /// The thumbnail the old format's web app shows: from a video's poster when there is one, else from the media,
     /// pictures as they are and videos as Windows sees them. None when neither can be read.
-    fn legacy_thumbnail(&self, id: &str, poster: Option<&[u8]>, media: Option<&Path>) -> Option<PathBuf> {
-        let mut picture = match (poster, media) {
-            (Some(poster), _) => decode::decode_bytes(poster, Fit::Edge(720)).ok()?,
-            (None, Some(media)) => decode::decode_file(media, Fit::Edge(720)).ok()?,
-            (None, None) => return None,
+    fn legacy_thumbnail(&self, id: &str, poster: Option<&[u8]>, media: &Path) -> Option<PathBuf> {
+        let mut picture = match poster {
+            Some(poster) => decode::decode_bytes(poster, Fit::Edge(720)).ok()?,
+            None => decode::decode_file(media, Fit::Edge(720)).ok()?,
         };
         decode::flatten(&mut picture, BACKDROP);
         let path = self.root.join("thumbs").join(format!("{id}.jpg"));
@@ -717,6 +710,8 @@ mod tests {
 
         let tagged = NewItem {
             name: "Saved".into(),
+            ext: "png".into(),
+            media: Some(Media::Copy(png(root))),
             tags: vec!["web".into(), "Web".into()],
             notes: Some("for later".into()),
             ..NewItem::default()
@@ -724,8 +719,12 @@ mod tests {
         let tagged = store.add(tagged, None).unwrap();
         let reloaded = catalog::load(root, None).unwrap();
         let tagged = reloaded.tiles.iter().find(|tile| tile.id == tagged.id).unwrap();
-        assert_eq!((tagged.kind.as_str(), tagged.notes.as_str()), ("bookmark", "for later"));
+        assert_eq!((tagged.kind.as_str(), tagged.notes.as_str()), ("image", "for later"));
         assert_eq!(tagged.tags, ["web"]);
+        let note = NewItem { name: "A note".into(), ..NewItem::default() };
+        assert!(store.add(note, None).is_err(), "only pictures, GIFs and videos get in");
+        let document = NewItem { ext: "pdf".into(), media: Some(Media::Bytes(b"%PDF".to_vec())), ..NewItem::default() };
+        assert!(store.add(document, None).is_err());
 
         let imported = store.import(&png(root), Some(&folder.id)).unwrap();
         assert!(imported.file.as_ref().unwrap().is_file());

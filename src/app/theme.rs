@@ -1,7 +1,15 @@
-use std::{cell::RefCell, rc::Rc};
+mod icons;
+pub use icons::{Icon, icon};
+
+use std::{
+    cell::RefCell,
+    rc::Rc,
+    sync::{Arc, LazyLock},
+};
 
 use gpui::{
-    App, ClickEvent, Div, ElementId, FontWeight, Hsla, Rgba, SharedString, Stateful, Window, div, prelude::*, px, rgb,
+    AnyView, App, Background, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Rgba, SharedString, Stateful,
+    Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb,
 };
 use second_media_brain::appearance::{self, Accent, Appearance, Color};
 
@@ -13,6 +21,8 @@ pub enum Tone {
     Raised,
     Hover,
     Border,
+    Edge,
+    Float,
     Text,
     Row,
     Dim,
@@ -36,6 +46,8 @@ pub const PANEL: Tone = Tone::Panel;
 pub const RAISED: Tone = Tone::Raised;
 pub const HOVER: Tone = Tone::Hover;
 pub const BORDER: Tone = Tone::Border;
+pub const EDGE: Tone = Tone::Edge;
+pub const FLOAT: Tone = Tone::Float;
 pub const TEXT: Tone = Tone::Text;
 /// Rows that aren't selected: a little softer than TEXT.
 pub const ROW: Tone = Tone::Row;
@@ -82,12 +94,14 @@ impl Worn {
             (Tone::Raised, color(palette.panel2)),
             (Tone::Hover, color(palette.panel3)),
             (Tone::Border, color(palette.border)),
+            (Tone::Edge, color(palette.border_strong)),
+            (Tone::Float, color(palette.float)),
             (Tone::Text, text),
             (Tone::Row, mix(text, color(palette.text_dim), 0.38)),
             (Tone::Dim, color(palette.text_dim)),
-            (Tone::Faint, color(palette.text_faint)),
+            (Tone::Faint, mix(color(palette.text_faint), text, 0.21)),
             (Tone::Accent, opaque(accent.color)),
-            (Tone::AccentText, opaque(if dark { accent.text_dark } else { accent.text_light })),
+            (Tone::AccentText, mix(opaque(if dark { accent.text_dark } else { accent.text_light }), text, 0.32)),
             (Tone::Ink, opaque(accent.ink)),
             (Tone::Active, color(accent.soft())),
             (Tone::Danger, danger),
@@ -166,6 +180,87 @@ pub trait Corners: Styled + Sized {
 
 impl<E: Styled> Corners for E {}
 
+pub fn gradient(top: Hsla, bottom: Hsla) -> Background {
+    linear_gradient(180., linear_color_stop(top, 0.), linear_color_stop(bottom, 1.))
+}
+
+/// Only the shell lets the compositor through. The media canvas and fields keep their own colours.
+pub fn shell(frosted: bool, translucent: bool) -> Background {
+    let base = paint(PANEL);
+    if !frosted {
+        return base.into();
+    }
+    let top = mix(base, paint(ACCENT), if is_dark() { 0.095 } else { 0.14 });
+    let bottom = mix(base, paint(BG), 0.5);
+    let alpha = if translucent { 0.83 } else { 1. };
+    linear_gradient(165., linear_color_stop(top.opacity(alpha), 0.), linear_color_stop(bottom.opacity(alpha), 0.92))
+}
+
+/// Embed the small version so a standalone executable doesn't need the icon theme or the checkout.
+pub fn mark(size: f32) -> impl IntoElement {
+    static MARK: LazyLock<Arc<gpui::Image>> = LazyLock::new(|| {
+        let bytes = include_bytes!("../../assets/icons/brain-128.png");
+        Arc::new(gpui::Image::from_bytes(gpui::ImageFormat::Png, bytes.to_vec()))
+    });
+    gpui::img(MARK.clone()).size(px(size)).flex_shrink_0()
+}
+
+struct Hint(SharedString);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .max_w(px(420.))
+            .whitespace_nowrap()
+            .overflow_hidden()
+            .text_ellipsis()
+            .corner(7.)
+            .bg(paint(FLOAT))
+            .border_1()
+            .border_color(paint(EDGE))
+            .shadow_md()
+            .text_xs()
+            .text_color(paint(TEXT))
+            .child(self.0.clone())
+    }
+}
+
+pub fn hint(text: impl Into<SharedString>) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    let text = text.into();
+    move |_, cx| cx.new(|_| Hint(text.clone())).into()
+}
+
+/// A quiet toolbar action with a full-size hit area, including when its label is folded away.
+pub fn tool(
+    id: impl Into<ElementId>,
+    symbol: Icon,
+    help: impl Into<SharedString>,
+    on: bool,
+    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> Stateful<Div> {
+    div()
+        .id(id)
+        .flex()
+        .items_center()
+        .justify_center()
+        .flex_shrink_0()
+        .h(px(32.))
+        .min_w(px(32.))
+        .gap(px(6.))
+        .corner(8.)
+        .cursor_pointer()
+        .text_size(px(13.))
+        .whitespace_nowrap()
+        .text_color(paint(if on { ACCENT_TEXT } else { ROW }))
+        .when(on, |el| el.bg(paint(ACTIVE)))
+        .hover(move |style| style.bg(if on { fade(ACCENT, 0.24) } else { paint(HOVER) }))
+        .child(icon(symbol, 17., if on { ACCENT_TEXT } else { ROW }))
+        .tooltip(hint(help.into()))
+        .on_click(click)
+}
+
 pub type Click = Box<dyn Fn(&ClickEvent, &mut Window, &mut App)>;
 
 pub fn button(
@@ -176,8 +271,9 @@ pub fn button(
 ) -> Stateful<Div> {
     bare_button(id, label, click)
         .bg(paint(if on { ACTIVE } else { RAISED }))
-        .border_color(paint(if on { ACCENT } else { BORDER }))
-        .hover(|style| style.bg(paint(HOVER)))
+        .border_color(if on { fade(ACCENT, 0.38) } else { paint(BORDER) })
+        .text_color(paint(if on { ACCENT_TEXT } else { TEXT }))
+        .hover(move |style| style.bg(if on { fade(ACCENT, 0.24) } else { paint(HOVER) }))
 }
 
 pub fn danger_button(
@@ -201,53 +297,36 @@ fn bare_button(
     div()
         .id(id)
         .flex_shrink_0()
-        .px(px(9.))
-        .py(px(4.))
-        .corner(6.)
+        .px(px(10.))
+        .py(px(5.))
+        .corner(8.)
         .cursor_pointer()
-        .text_sm()
+        .text_size(px(13.))
         .whitespace_nowrap()
         .border_1()
         .child(label.into())
         .on_click(click)
 }
 
-/// A button that opens a list of choices; the caret says so.
-pub fn dropdown(
-    id: impl Into<ElementId>,
-    label: impl Into<SharedString>,
-    lit: bool,
-    click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-) -> Stateful<Div> {
-    let label: SharedString = label.into();
-    button(id, format!("{label}  \u{25be}"), false, click).when(lit, |button| button.border_color(paint(ACCENT)))
-}
-
 /// Every option side by side, the current one lit.
 pub fn segmented(id: &'static str, options: Vec<(&'static str, bool, Click)>) -> Div {
-    let last = options.len().saturating_sub(1);
-    div()
-        .flex()
-        .flex_row()
-        .flex_shrink_0()
-        .corner(6.)
-        .border_1()
-        .border_color(paint(BORDER))
-        .overflow_hidden()
-        .children(options.into_iter().enumerate().map(move |(index, (label, on, click))| {
+    div().flex().flex_shrink_0().corner(9.).p(px(3.)).gap(px(2.)).bg(paint(RAISED)).children(
+        options.into_iter().enumerate().map(move |(index, (label, on, click))| {
             div()
                 .id((id, index))
                 .px(px(10.))
                 .py(px(4.))
-                .text_sm()
+                .corner(6.)
+                .text_size(px(13.))
+                .whitespace_nowrap()
                 .cursor_pointer()
-                .when(index < last, |segment| segment.border_r_1().border_color(paint(BORDER)))
-                .bg(paint(if on { ACTIVE } else { RAISED }))
                 .text_color(paint(if on { TEXT } else { DIM }))
+                .when(on, |segment| segment.bg(paint(ACTIVE)).font_weight(FontWeight::MEDIUM))
                 .when(!on, |segment| segment.hover(|style| style.bg(paint(HOVER)).text_color(paint(TEXT))))
                 .child(label)
                 .on_click(click)
-        }))
+        }),
+    )
 }
 
 pub fn checkbox(
@@ -281,7 +360,7 @@ pub fn checkbox(
                 .justify_center()
                 .text_xs()
                 .text_color(paint(INK))
-                .child(if on { "\u{2713}" } else { "" }),
+                .when(on, |check| check.child(icon(Icon::Check, 12., INK))),
         )
         .child(label)
         .on_click(click)
@@ -289,8 +368,8 @@ pub fn checkbox(
 
 pub fn heading(text: impl Into<SharedString>) -> Div {
     div()
-        .pt(px(12.))
-        .pb(px(4.))
+        .pt(px(8.))
+        .pb(px(2.))
         .px(px(8.))
         .text_xs()
         .font_weight(FontWeight::SEMIBOLD)
@@ -345,11 +424,11 @@ pub fn dialog(width: f32) -> Div {
     div()
         .w(px(width))
         .p(px(20.))
-        .corner(12.)
-        .bg(paint(PANEL))
+        .corner(16.)
+        .bg(gradient(paint(FLOAT), fade(PANEL, 0.99)))
         .border_1()
-        .border_color(paint(BORDER))
-        .shadow_lg()
+        .border_color(paint(EDGE))
+        .shadow_xl()
         .flex()
         .flex_col()
         .gap(px(12.))

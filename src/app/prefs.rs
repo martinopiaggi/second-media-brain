@@ -22,14 +22,19 @@ pub struct Prefs {
     /// Folders open in the sidebar.
     pub expanded: BTreeSet<String>,
     pub tags_open: bool,
+    /// Native blur belongs to this desktop, not the library shared with other devices.
+    pub frosted: bool,
+    /// Elastic board motion is a display preference, never a change to the saved layout.
+    pub wobbly_windows: bool,
     /// How the last floating board was left.
     pub float: Float,
 }
 
-/// A floating board's look: how see-through it is, whether it stays above other programs, and where it was.
+/// A floating board's background, whether it stays above other programs, and where it was.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Float {
+    /// Only the empty canvas, never the pictures or controls. Keep the existing desktop.json key.
     pub opacity: f32,
     pub on_top: bool,
     /// Left, top, width and height on the screen.
@@ -38,7 +43,7 @@ pub struct Float {
 
 impl Default for Float {
     fn default() -> Self {
-        Float { opacity: 1., on_top: true, bounds: None }
+        Float { opacity: 0., on_top: true, bounds: None }
     }
 }
 
@@ -53,6 +58,8 @@ impl Default for Prefs {
             library: None,
             expanded: BTreeSet::new(),
             tags_open: true,
+            frosted: true,
+            wobbly_windows: true,
             float: Float::default(),
         }
     }
@@ -64,7 +71,12 @@ pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("second-media-brain-test-{}", std::process::id()));
     }
-    let base = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).unwrap_or_else(std::env::temp_dir);
+    // Windows: %LOCALAPPDATA%. Elsewhere: $XDG_DATA_HOME, else ~/.local/share, so nothing lands in the temp folder.
+    let base = std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .unwrap_or_else(std::env::temp_dir);
     second_media_brain::app_dir(&base)
 }
 
@@ -78,6 +90,7 @@ impl Prefs {
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return Prefs::default() };
         let mut prefs: Prefs = serde_json::from_str(&text).unwrap_or_default();
         prefs.tile = prefs.tile.clamp(MIN_TILE, MAX_TILE);
+        prefs.float.opacity = prefs.float.opacity.clamp(0., 1.);
         prefs
     }
 
@@ -109,7 +122,9 @@ mod tests {
         assert_eq!(prefs.layout, Layout::Masonry);
         assert!(!prefs.captions);
         assert!(prefs.tags_open);
+        assert!(prefs.frosted);
+        assert!(prefs.wobbly_windows);
         assert_eq!(prefs.library, Some(PathBuf::from("C:\\lib")));
-        assert_eq!(prefs.float, Float::default(), "a floating board starts opaque and on top");
+        assert_eq!(prefs.float, Float::default(), "a floating board starts with a clear background and on top");
     }
 }

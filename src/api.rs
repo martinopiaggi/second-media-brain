@@ -1,9 +1,9 @@
-//! The browser extension's way into the library. The Second Media Brain extension for Chrome saves through the web server's API;
-//! while the app is open, it answers the part of that API the extension uses, on this computer only. In the
-//! extension's options, the Server URL is `http://127.0.0.1:8095` and the API token is the one the app shows.
+//! The browser extension's way into the library: while the app is open it answers, on this computer only, the few
+//! calls the extension makes to save pictures, GIFs and videos. In the extension's options, the server is
+//! `http://127.0.0.1:8095` and the token is the one the app shows.
 //!
-//! The app owns the library, so whatever needs it is asked of the app (see [`Ask`]). Links are fetched on threads of
-//! their own and followed as jobs, as the server does.
+//! The app owns the library, so whatever needs it is asked of the app (see [`Ask`]). Media are downloaded on threads
+//! of their own and followed as jobs.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -17,27 +17,23 @@ use std::{
 
 use anyhow::{Context, anyhow};
 use futures::channel::mpsc::UnboundedSender;
-use second_media_brain_core::Millis;
 use serde_json::{Value, json};
 use tiny_http::{Header, Method, Request, Response};
 use url::Url;
 
 use crate::{
-    appearance::Appearance,
     catalog::{Folder, Tile},
     links::{self, Done, Target},
     multipart,
-    store::{Media, NewItem, Store, clean_name, kind_of, new_id, normalize_tags},
+    store::{Media, NewItem, Store, clean_name, new_id, normalize_tags},
 };
 
-/// Where the extension finds the app, unless `SECOND_MEDIA_BRAIN_PORT` says otherwise. Not the web server's 8080, so both can run.
+/// Where the extension finds the app, unless `SECOND_MEDIA_BRAIN_PORT` says otherwise.
 pub const PORT: u16 = 8095;
-const JSON_LIMIT: u64 = 10 << 20;
+const JSON_LIMIT: u64 = 1 << 20;
 const UPLOAD_LIMIT: u64 = 256 << 20;
 const JOBS_KEPT: usize = 50;
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
-/// The sources a client may name, as the server allows them.
-const SOURCES: [&str; 6] = ["api", "web", "upload", "x", "social", "arena"];
 
 pub fn port() -> u16 {
     std::env::var("SECOND_MEDIA_BRAIN_PORT")
@@ -49,14 +45,12 @@ pub fn port() -> u16 {
 
 /// What the server needs of the app, which owns the library. A question carries the channel for its answer.
 pub enum Ask {
-    /// Folders, tags and the look, for the extension's suggestions and theme; None while no library is open.
+    /// Folders and tags, for the extension's suggestions; None while no library is open.
     Library(Answer<Option<Snapshot>>),
-    /// An add made ready: its folder found, or made when missing.
-    Prepare(Destination, Answer<Result<Ready, String>>),
+    /// The folder at a path such as "Design / Logos", made when missing.
+    Prepare(String, Answer<Result<Ready, String>>),
     /// Items the extension added to the library in `root`, to show.
     Added { root: PathBuf, tiles: Vec<Tile> },
-    /// The window, brought forward: the extension's "Open Second Media Brain".
-    Show,
 }
 
 pub type Answer<T> = mpsc::SyncSender<T>;
@@ -64,62 +58,6 @@ pub type Answer<T> = mpsc::SyncSender<T>;
 pub struct Snapshot {
     pub folders: Vec<Folder>,
     pub tags: Vec<String>,
-    pub appearance: Appearance,
-}
-
-/// The folder an add names: by id, or by a path from the top level such as "Design / Logos".
-#[derive(Debug, Default, Clone, PartialEq)]
-pub struct Destination {
-    pub id: Option<String>,
-    pub path: String,
-}
-
-#[derive(Debug, Default)]
-pub struct Resolved {
-    pub folder: Option<String>,
-    pub warnings: Vec<String>,
-}
-
-impl Destination {
-    /// Finds the folder as the server does, making those missing along the path with `make`. An id that no longer
-    /// exists, from before its folder was deleted, saves without a folder rather than failing.
-    pub fn resolve(
-        &self,
-        folders: &[Folder],
-        mut make: impl FnMut(&str, Option<&str>) -> anyhow::Result<Folder>,
-    ) -> anyhow::Result<Resolved> {
-        let mut resolved = Resolved::default();
-        let mut made: Vec<Folder> = Vec::new();
-        let segments: Vec<&str> = self.path.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
-        if let Some(id) = &self.id {
-            if folders.iter().any(|folder| &folder.id == id) {
-                resolved.folder = Some(id.clone());
-                return Ok(resolved);
-            }
-            if segments.is_empty() {
-                resolved.warnings.push("The folder no longer exists, so this was saved without one".into());
-                return Ok(resolved);
-            }
-        }
-        for segment in segments {
-            let name = clean_name(segment, 80);
-            let parent = resolved.folder.take();
-            let found = folders
-                .iter()
-                .chain(&made)
-                .find(|folder| folder.parent == parent && folder.name.to_lowercase() == name.to_lowercase());
-            resolved.folder = Some(match found {
-                Some(folder) => folder.id.clone(),
-                None => {
-                    let folder = make(&name, parent.as_deref())?;
-                    let id = folder.id.clone();
-                    made.push(folder);
-                    id
-                }
-            });
-        }
-        Ok(resolved)
-    }
 }
 
 /// Where an add goes, from the app: the library, the folder, and the media the library already holds.
@@ -127,7 +65,34 @@ pub struct Ready {
     pub root: PathBuf,
     pub folder: Option<String>,
     pub known: HashSet<String>,
-    pub warnings: Vec<String>,
+}
+
+/// The folder at `path`, a path from the top level such as "Design / Logos", found case-insensitively; those missing
+/// along the path are made with `make`. An empty path is no folder.
+pub fn resolve_folder(
+    path: &str,
+    folders: &[Folder],
+    mut make: impl FnMut(&str, Option<&str>) -> anyhow::Result<Folder>,
+) -> anyhow::Result<Option<String>> {
+    let mut made: Vec<Folder> = Vec::new();
+    let mut folder = None;
+    for segment in path.split('/').map(str::trim).filter(|part| !part.is_empty()) {
+        let name = clean_name(segment, 80);
+        let parent = folder.take();
+        let found = folders
+            .iter()
+            .chain(&made)
+            .find(|folder| folder.parent == parent && folder.name.to_lowercase() == name.to_lowercase());
+        folder = Some(match found {
+            Some(found) => found.id.clone(),
+            None => {
+                let new = make(&name, parent.as_deref())?;
+                made.push(new);
+                made[made.len() - 1].id.clone()
+            }
+        });
+    }
+    Ok(folder)
 }
 
 /// The server the extension talks to, for as long as the app runs.
@@ -155,7 +120,7 @@ impl Server {
                     let Ok(server) = handed.recv() else { return };
                     for request in http.incoming_requests() {
                         let server = server.clone();
-                        // Each on its own thread: an add that waits for its links mustn't hold up the next call.
+                        // Each on its own thread: an upload being read mustn't hold up the next call.
                         let _ =
                             thread::Builder::new().name("extension-call".into()).spawn(move || server.respond(request));
                     }
@@ -207,27 +172,23 @@ impl Server {
         if !local_host(header(request, "host").unwrap_or_default(), self.port) {
             return Err(fail(403, "Second Media Brain answers only on this computer"));
         }
-        let url = request.url().to_string();
-        let (path, query) = url.split_once('?').unwrap_or((&url, ""));
+        let path = request.url().split('?').next().unwrap_or_default().to_string();
         let method = request.method().clone();
-        match (&method, path) {
-            (Method::Options, _) => return Ok(Reply { status: 204, body: Body::Nothing }),
-            (Method::Get, "/api/health") => return Ok(Reply::json(200, json!({ "ok": true }))),
-            (Method::Get, "/") => return Ok(self.welcome(request)),
-            _ if !path.starts_with("/api/") => return Err(fail(404, "Not found")),
-            _ => {}
+        if method == Method::Options {
+            return Ok(Reply { status: 204, body: None });
         }
         self.authorize(request)?;
-        match (&method, path) {
-            (Method::Get, "/api/bootstrap") => {
-                Ok(Reply::json(200, json!({ "folders": folders_json(&self.snapshot()?) })))
-            }
+        match (&method, path.as_str()) {
             (Method::Get, "/api/autocomplete") => {
                 let snapshot = self.snapshot()?;
-                Ok(Reply::json(200, json!({ "folders": folders_json(&snapshot), "tags": snapshot.tags })))
+                let folders: Vec<Value> = snapshot
+                    .folders
+                    .iter()
+                    .map(|folder| json!({ "id": folder.id, "name": folder.name, "parentId": folder.parent }))
+                    .collect();
+                Ok(Reply::json(200, json!({ "folders": folders, "tags": snapshot.tags })))
             }
-            (Method::Get, "/api/settings/appearance") => Ok(Reply::json(200, self.snapshot()?.appearance.resolved())),
-            (Method::Post, "/api/add" | "/api/v1/add") => self.add(request, query),
+            (Method::Post, "/api/add") => self.add(request),
             (Method::Get, _) if path.starts_with("/api/jobs/") => {
                 let id = &path["/api/jobs/".len()..];
                 self.jobs.find(id, Job::json).map(|job| Reply::json(200, job)).ok_or_else(|| fail(404, "Not found"))
@@ -236,28 +197,15 @@ impl Server {
         }
     }
 
-    /// The token comes as the extension sends it, `Authorization: Bearer …`, or as `X-API-Key`. Requiring it also
-    /// keeps websites out: a page can't send either header to another origin without the leave this server only
-    /// gives extensions.
+    /// The token comes as `Authorization: Bearer …`. Requiring it also keeps websites out: a page can't send that
+    /// header to another origin without the leave this server only gives extensions.
     fn authorize(&self, request: &Request) -> Result<(), Failure> {
-        let given = header(request, "authorization")
-            .and_then(|value| value.strip_prefix("Bearer "))
-            .or_else(|| header(request, "x-api-key"))
-            .map(str::trim);
+        let given = header(request, "authorization").and_then(|value| value.strip_prefix("Bearer ")).map(str::trim);
         let token = self.token.read().unwrap_or_else(PoisonError::into_inner);
         match given {
             Some(given) if !token.is_empty() && same(given, &token) => Ok(()),
             _ => Err(fail(401, "Authentication required")),
         }
-    }
-
-    /// The page the extension's "Open Second Media Brain" opens, which also brings the window forward. Only a page opened by
-    /// hand or by the extension does: one a website embeds or links to says where it came from.
-    fn welcome(&self, request: &Request) -> Reply {
-        if header(request, "sec-fetch-site") == Some("none") {
-            let _ = self.asks.unbounded_send(Ask::Show);
-        }
-        Reply { status: 200, body: Body::Html(WELCOME) }
     }
 
     fn ask<T>(&self, question: impl FnOnce(Answer<T>) -> Ask) -> Result<T, Failure> {
@@ -270,149 +218,89 @@ impl Server {
         self.ask(Ask::Library)?.ok_or_else(|| fail(503, "No library is open in Second Media Brain"))
     }
 
-    fn prepare(&self, destination: &Destination) -> Result<Ready, Failure> {
-        self.ask(|answer| Ask::Prepare(destination.clone(), answer))?.map_err(|err| fail(503, err))
+    fn prepare(&self, folder: &str) -> Result<Ready, Failure> {
+        self.ask(|answer| Ask::Prepare(folder.to_string(), answer))?.map_err(|err| fail(503, err))
     }
 
-    fn show(&self, root: &Path, tiles: Vec<Tile>) {
-        // Only fails while the app closes, when there is nothing left to show them in.
-        let _ = self.asks.unbounded_send(Ask::Added { root: root.to_path_buf(), tiles });
-    }
-
-    /// `POST /api/add`: links, which become a job, a note, or one file sent as a form.
-    fn add(&self, request: &mut Request, query: &str) -> Result<Reply, Failure> {
+    /// `POST /api/add`: the address of a picture or video (or an X post), downloaded as a job; or the file itself,
+    /// sent as a form, for media only the page could read.
+    fn add(&self, request: &mut Request) -> Result<Reply, Failure> {
         let content_type = header(request, "content-type").unwrap_or_default().to_string();
         if content_type.to_ascii_lowercase().starts_with("multipart/form-data") {
             return self.upload(request, &content_type);
         }
         let body = read_body(request, JSON_LIMIT)?;
-        let input: Value = if body.trim_ascii().is_empty() {
-            json!({})
-        } else {
-            serde_json::from_slice(&body).map_err(|err| fail(400, format!("The request isn't JSON: {err}")))?
-        };
-        let add = AddRequest::read(&input, query)?;
-        let text = [add.url.as_str()].into_iter().chain(add.urls.iter().map(String::as_str)).chain([add.text.as_str()]);
-        let targets = links::targets(&text.filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n"));
-        if targets.is_empty() {
-            return self.add_note(add);
-        }
-        let ready = self.prepare(&add.destination)?;
-        let fallbacks = match targets.as_slice() {
-            [Target::Link(only)] => add.fallbacks.into_iter().filter(|url| url != only).collect(),
+        let input: Value =
+            serde_json::from_slice(&body).map_err(|err| fail(400, format!("The request isn't JSON: {err}")))?;
+        let url = text(&input["url"]);
+        let page = text(&input["pageUrl"]);
+        let fallbacks: Vec<String> = match &input["fallbackUrls"] {
+            Value::Array(urls) => urls.iter().map(text).filter(|url| !url.is_empty()).collect(),
             _ => Vec::new(),
         };
-        let id = self.jobs.start(&targets);
+        for address in [&url, &page].into_iter().chain(&fallbacks).filter(|address| !address.is_empty()) {
+            require_web(address)?;
+        }
+        let target = match links::targets(&url).as_slice() {
+            [Target::Post(id)] => Target::Post(id.clone()),
+            _ if !url.is_empty() => Target::Link(url),
+            _ => return Err(fail(400, "Nothing to add: send the url of a picture or a video")),
+        };
+        let ready = self.prepare(&text(&input["folder"]))?;
+        let id = self.jobs.start();
         let import = links::Import {
             root: ready.root.clone(),
             folder: ready.folder,
             known: ready.known,
-            tags: add.tags,
-            notes: some(add.notes),
-            name: some(add.name),
-            page: some(add.page),
+            tags: parse_tags(&input["tags"]),
+            name: some(text(&input["name"])),
+            page: some(page),
             fallbacks,
         };
         let (jobs, asks, job, root) = (self.jobs.clone(), self.asks.clone(), id.clone(), ready.root);
-        let worker = links::start(targets, import, move |done: Done| {
+        links::start(vec![target], import, move |done: Done| {
             jobs.record(&job, &done);
             if !done.added.is_empty() {
                 let _ = asks.unbounded_send(Ask::Added { root: root.clone(), tiles: done.added });
             }
         })
         .map_err(|err| fail(500, format!("Couldn't start importing: {err}")))?;
-        if !add.wait {
-            let body = self.jobs.find(&id, |job| job.response(&ready.warnings)).unwrap_or_default();
-            return Ok(Reply::json(202, body));
-        }
-        // Every link has been delivered once the import's thread is done, panicked or not.
-        let _ = worker.join();
-        let (body, status) = self
-            .jobs
-            .find(&id, |job| {
-                let status = match (job.imported, job.skipped, job.failed) {
-                    (0, 0, failed) if failed > 0 => 502,
-                    (0, _, _) => 200,
-                    _ => 201,
-                };
-                (job.response(&ready.warnings), status)
-            })
-            .ok_or_else(|| fail(500, "The import's record went missing"))?;
-        Ok(Reply::json(status, body))
+        let job = self.jobs.find(&id, Job::json).unwrap_or_default();
+        Ok(Reply::json(202, json!({ "job": job })))
     }
 
-    /// Text without links, or only notes: a card, named after its first line unless a name came with it.
-    fn add_note(&self, add: AddRequest) -> Result<Reply, Failure> {
-        if add.links_only {
-            return Err(fail(400, "No links found"));
-        }
-        let title = [add.name.as_str(), first_line(&add.text), first_line(&add.notes)]
-            .into_iter()
-            .find(|title| !title.is_empty())
-            .ok_or_else(|| fail(400, "Nothing to add: send url, urls, text, name, or notes"))?
-            .to_string();
-        let ready = self.prepare(&add.destination)?;
-        let item = NewItem {
-            kind: Some("bookmark"),
-            name: title,
-            text: some(add.text),
-            notes: some(add.notes),
-            source: source(&add.source, "api"),
-            tags: add.tags,
-            ..NewItem::default()
-        };
-        let tile = Store::open(&ready.root).add(item, ready.folder.as_deref()).map_err(failed)?;
-        let body = added(vec![item_json(&tile)], &ready.warnings);
-        self.show(&ready.root, vec![tile]);
-        Ok(Reply::json(201, body))
-    }
-
-    /// One file and its fields, as a form: what the extension sends for screenshots and pictures only the page
-    /// could read.
+    /// One picture or video and its fields, as a form.
     fn upload(&self, request: &mut Request, content_type: &str) -> Result<Reply, Failure> {
         let boundary = multipart::boundary(content_type).ok_or_else(|| fail(400, "The form has no boundary"))?;
         let body = read_body(request, UPLOAD_LIMIT)?;
         let form =
             multipart::parse(&body, &boundary).map_err(|err| fail(400, format!("Couldn't read the form: {err}")))?;
         let field = |name: &str| form.fields.get(name).map_or("", |value| value.trim()).to_string();
-        let mut files = form.files.iter().filter(|file| file.field != "thumb");
-        let file = files.next().ok_or_else(|| fail(400, "No file"))?;
-        if files.next().is_some() {
-            return Err(fail(400, "One file per request"));
+        let [file] = form.files.as_slice() else { return Err(fail(400, "Send one file")) };
+        let page = field("pageUrl");
+        if !page.is_empty() {
+            require_web(&page)?;
         }
-        let (url, page) = (field("url"), field("pageUrl"));
-        for address in [&url, &page].into_iter().filter(|address| !address.is_empty()) {
-            require_web(address)?;
-        }
-        let ready = self.prepare(&Destination { id: some(field("folderId")), path: field("folder") })?;
+        let ready = self.prepare(&field("folder"))?;
         let (stem, ext) = match file.name.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), ext.to_ascii_lowercase()),
             _ => (file.name.clone(), String::new()),
         };
-        let video = kind_of(&ext) == "video" || file.content_type.starts_with("video/");
-        let number = |name: &str| field(name).parse::<f64>().ok().filter(|value| value.is_finite() && *value > 0.);
         let item = NewItem {
             name: some(field("name")).unwrap_or(if stem.is_empty() { "upload".into() } else { stem }),
-            kind: video.then_some("video"),
             media: Some(Media::Bytes(file.data.to_vec())),
             ext,
             mime: some(file.content_type.clone()),
-            source: source(&field("source"), "upload"),
-            url: some(url.clone()).or(some(page)),
-            // The page a screenshot shows isn't its media: saving that page later must still work.
-            media_url: some(url),
-            width: number("width").map(|width| width as u32),
-            height: number("height").map(|height| height as u32),
-            duration: number("duration"),
-            poster: form.files.iter().find(|file| file.field == "thumb").map(|thumb| thumb.data.to_vec()),
+            source: "web",
+            url: some(page),
             tags: parse_tags(&Value::String(field("tags"))),
-            notes: some(field("notes")),
             ..NewItem::default()
         };
-        let tile = Store::open(&ready.root).add(item, ready.folder.as_deref()).map_err(failed)?;
-        let body = added(vec![item_json(&tile)], &ready.warnings);
-        self.show(&ready.root, vec![tile]);
-        Ok(Reply::json(201, body))
+        let tile =
+            Store::open(&ready.root).add(item, ready.folder.as_deref()).map_err(|err| fail(400, format!("{err:#}")))?;
+        let _ = self.asks.unbounded_send(Ask::Added { root: ready.root, tiles: vec![tile] });
+        let job = json!({ "id": null, "status": "done", "imported": 1, "skipped": 0, "failed": 0, "errors": [] });
+        Ok(Reply::json(201, json!({ "job": job })))
     }
 }
 
@@ -480,55 +368,12 @@ fn read_body(request: &mut Request, limit: u64) -> Result<Vec<u8>, Failure> {
     Ok(body)
 }
 
-/// What `POST /api/add` sends as JSON.
-struct AddRequest {
-    url: String,
-    urls: Vec<String>,
-    text: String,
-    notes: String,
-    name: String,
-    page: String,
-    fallbacks: Vec<String>,
-    tags: Vec<String>,
-    destination: Destination,
-    source: String,
-    /// Answer once the links are imported, rather than with the job that imports them.
-    wait: bool,
-    links_only: bool,
-}
-
-impl AddRequest {
-    fn read(input: &Value, query: &str) -> Result<AddRequest, Failure> {
-        let asked = |value: &str| !matches!(value, "" | "false" | "0");
-        let query_async = query.split('&').filter_map(|pair| pair.strip_prefix("async=")).any(asked);
-        let add = AddRequest {
-            url: text(&input["url"]),
-            urls: texts(&input["urls"]),
-            text: text(&input["text"]),
-            notes: text(&input["notes"]),
-            name: text(&input["name"]),
-            page: text(&input["pageUrl"]),
-            fallbacks: texts(&input["fallbackUrls"]),
-            tags: parse_tags(&input["tags"]),
-            destination: Destination { id: some(text(&input["folderId"])), path: text(&input["folder"]) },
-            source: text(&input["source"]),
-            wait: !(truthy(&input["async"]) || query_async),
-            links_only: truthy(&input["linksOnly"]),
-        };
-        let addresses = [&add.url, &add.page].into_iter().chain(&add.urls).chain(&add.fallbacks);
-        for address in addresses.filter(|address| !address.is_empty()) {
-            require_web(address)?;
-        }
-        Ok(add)
-    }
-}
-
 fn require_web(address: &str) -> Result<(), Failure> {
     match Url::parse(address) {
         Ok(url) if matches!(url.scheme(), "http" | "https") => Ok(()),
         _ => {
             let shown: String = address.chars().take(80).collect();
-            Err(fail(400, format!("Only http:// and https:// links can be added (got \"{shown}\")")))
+            Err(fail(400, format!("Only http:// and https:// addresses can be added (got \"{shown}\")")))
         }
     }
 }
@@ -537,117 +382,31 @@ fn text(value: &Value) -> String {
     value.as_str().map_or("", str::trim).to_string()
 }
 
-/// One string or a list of them.
-fn texts(value: &Value) -> Vec<String> {
-    match value {
-        Value::Array(values) => values.iter().map(text).filter(|value| !value.is_empty()).collect(),
-        value => some(text(value)).into_iter().collect(),
-    }
+fn some(text: String) -> Option<String> {
+    (!text.is_empty()).then_some(text)
 }
 
-/// As JavaScript reads `if (value)`.
-fn truthy(value: &Value) -> bool {
-    match value {
-        Value::Null => false,
-        Value::Bool(value) => *value,
-        Value::Number(number) => number.as_f64().is_some_and(|number| number != 0.),
-        Value::String(text) => !text.is_empty(),
-        Value::Array(_) | Value::Object(_) => true,
-    }
-}
-
-/// Tags as the server takes them: a list, a JSON list in a string, or words between commas.
+/// Tags as a list, or as words between commas.
 fn parse_tags(value: &Value) -> Vec<String> {
     let tags: Vec<String> = match value {
-        Value::String(text) if text.trim_start().starts_with('[') => match serde_json::from_str(text) {
-            Ok(Value::Array(list)) => list.iter().map(text_of).collect(),
-            _ => text.split(',').map(str::to_string).collect(),
-        },
         Value::String(text) => text.split(',').map(str::to_string).collect(),
-        Value::Array(list) => list.iter().map(text_of).collect(),
+        Value::Array(list) => list.iter().filter_map(Value::as_str).map(str::to_string).collect(),
         _ => Vec::new(),
     };
     normalize_tags(&tags)
 }
 
-fn text_of(value: &Value) -> String {
-    match value {
-        Value::String(text) => text.clone(),
-        Value::Number(number) => number.to_string(),
-        _ => String::new(),
-    }
-}
-
-fn first_line(text: &str) -> &str {
-    text.lines().map(str::trim).find(|line| !line.is_empty()).unwrap_or("")
-}
-
-fn some(text: String) -> Option<String> {
-    (!text.is_empty()).then_some(text)
-}
-
-fn source(asked: &str, otherwise: &'static str) -> &'static str {
-    SOURCES.into_iter().find(|known| *known == asked).unwrap_or(otherwise)
-}
-
-fn folders_json(snapshot: &Snapshot) -> Value {
-    snapshot
-        .folders
-        .iter()
-        .map(|folder| json!({ "id": folder.id, "name": folder.name, "parentId": folder.parent }))
-        .collect()
-}
-
-fn item_json(tile: &Tile) -> Value {
-    json!({
-        "id": tile.id,
-        "name": tile.name,
-        "type": tile.kind,
-        "url": tile.url,
-        "folderIds": tile.folders,
-        "tags": tile.tags,
-        "createdAt": tile.created,
-    })
-}
-
-/// The answer to an add that saved items straight away, as the server words it.
-fn added(items: Vec<Value>, warnings: &[String]) -> Value {
-    json!({
-        "ok": true,
-        "pending": false,
-        "created": items.len(),
-        "skipped": 0,
-        "failed": 0,
-        "warnings": warnings,
-        "items": items,
-        "job": null,
-    })
-}
-
-/// Imports the extension started, newest last, as many as the server keeps.
+/// The downloads the extension started, newest last, as many as are kept.
 #[derive(Default)]
 struct Jobs(Mutex<VecDeque<Job>>);
 
+#[derive(Default)]
 struct Job {
     id: String,
-    created: i64,
-    finished: Option<i64>,
-    done: usize,
+    finished: bool,
     imported: usize,
     skipped: usize,
-    failed: usize,
-    entries: Vec<Entry>,
-    /// What it added, for an add that waits to answer.
-    items: Vec<Value>,
-}
-
-/// One link of a job.
-struct Entry {
-    label: String,
-    kind: &'static str,
-    state: &'static str,
-    error: Option<String>,
-    items: Vec<String>,
+    errors: Vec<String>,
 }
 
 impl Jobs {
@@ -655,31 +414,10 @@ impl Jobs {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn start(&self, targets: &[Target]) -> String {
-        let entries = targets
-            .iter()
-            .map(|target| Entry {
-                label: target.label(),
-                kind: if matches!(target, Target::Post(_)) { "x" } else { "url" },
-                state: "pending",
-                error: None,
-                items: Vec::new(),
-            })
-            .collect();
-        let job = Job {
-            id: new_id(),
-            created: Millis::now().0,
-            finished: None,
-            done: 0,
-            imported: 0,
-            skipped: 0,
-            failed: 0,
-            entries,
-            items: Vec::new(),
-        };
-        let id = job.id.clone();
+    fn start(&self) -> String {
+        let id = new_id();
         let mut jobs = self.lock();
-        jobs.push_back(job);
+        jobs.push_back(Job { id: id.clone(), ..Job::default() });
         while jobs.len() > JOBS_KEPT {
             jobs.pop_front();
         }
@@ -689,22 +427,10 @@ impl Jobs {
     fn record(&self, id: &str, done: &Done) {
         let mut jobs = self.lock();
         let Some(job) = jobs.iter_mut().find(|job| job.id == id) else { return };
-        let Some(entry) = job.entries.get_mut(done.at) else { return };
-        entry.items = done.added.iter().map(|tile| tile.id.clone()).collect();
-        entry.error = done.error.clone();
-        entry.state = match &done.error {
-            Some(_) => "error",
-            None if done.added.is_empty() && done.skipped > 0 => "skipped",
-            None => "done",
-        };
-        job.failed += usize::from(done.error.is_some());
         job.imported += done.added.len();
         job.skipped += done.skipped;
-        job.items.extend(done.added.iter().map(item_json));
-        job.done += 1;
-        if job.done == job.entries.len() {
-            job.finished = Some(Millis::now().0);
-        }
+        job.errors.extend(done.error.clone());
+        job.finished = true;
     }
 
     fn find<T>(&self, id: &str, read: impl FnOnce(&Job) -> T) -> Option<T> {
@@ -714,57 +440,14 @@ impl Jobs {
 
 impl Job {
     fn json(&self) -> Value {
-        let entries: Vec<Value> = self
-            .entries
-            .iter()
-            .map(|entry| {
-                json!({
-                    "label": entry.label,
-                    "kind": entry.kind,
-                    "state": entry.state,
-                    "error": entry.error,
-                    "itemIds": entry.items,
-                })
-            })
-            .collect();
-        let mut job = json!({
+        json!({
             "id": self.id,
-            "status": if self.finished.is_some() { "done" } else { "running" },
-            "createdAt": self.created,
-            "total": self.entries.len(),
-            "done": self.done,
+            "status": if self.finished { "done" } else { "running" },
             "imported": self.imported,
             "skipped": self.skipped,
-            "failed": self.failed,
-            "entries": entries,
-        });
-        if let Some(finished) = self.finished {
-            job["finishedAt"] = finished.into();
-        }
-        job
-    }
-
-    /// The answer to the add that started it, as the server words it.
-    fn response(&self, warnings: &[String]) -> Value {
-        let errors: Vec<String> = self
-            .entries
-            .iter()
-            .filter_map(|entry| entry.error.as_ref().map(|error| format!("{}: {error}", entry.label)))
-            .collect();
-        let mut body = json!({
-            "ok": self.failed == 0,
-            "pending": self.finished.is_none(),
-            "created": self.imported,
-            "skipped": self.skipped,
-            "failed": self.failed,
-            "warnings": warnings,
-            "items": if self.finished.is_some() { self.items.clone() } else { Vec::new() },
-            "job": self.json(),
-        });
-        if !errors.is_empty() {
-            body["error"] = errors.join("; ").into();
-        }
-        body
+            "failed": self.errors.len(),
+            "errors": self.errors,
+        })
     }
 }
 
@@ -777,24 +460,14 @@ fn fail(status: u16, message: impl Into<String>) -> Failure {
     Failure { status, message: message.into() }
 }
 
-fn failed(err: anyhow::Error) -> Failure {
-    fail(500, format!("{err:#}"))
-}
-
 struct Reply {
     status: u16,
-    body: Body,
-}
-
-enum Body {
-    Json(Value),
-    Html(&'static str),
-    Nothing,
+    body: Option<Value>,
 }
 
 impl Reply {
     fn json(status: u16, value: Value) -> Reply {
-        Reply { status, body: Body::Json(value) }
+        Reply { status, body: Some(value) }
     }
 
     fn failed(failure: Failure) -> Reply {
@@ -802,21 +475,16 @@ impl Reply {
     }
 
     fn into_response(self, origin: &str) -> Response<Cursor<Vec<u8>>> {
-        let (bytes, kind) = match self.body {
-            Body::Json(value) => (value.to_string().into_bytes(), "application/json; charset=utf-8"),
-            Body::Html(page) => (page.as_bytes().to_vec(), "text/html; charset=utf-8"),
-            Body::Nothing => (Vec::new(), "text/plain"),
-        };
-        let mut headers = vec![("content-type", kind.to_string()), ("cache-control", "no-store".to_string())];
+        let bytes = self.body.map(|value| value.to_string().into_bytes()).unwrap_or_default();
+        let mut headers =
+            vec![("content-type", "application/json; charset=utf-8".to_string()), ("cache-control", "no-store".into())];
         // An extension calls from an origin of its own. Any other origin, a website's, gets no leave to call.
-        let extension = ["chrome-extension://", "moz-extension://", "safari-web-extension://"]
-            .iter()
-            .any(|scheme| origin.starts_with(scheme));
-        if origin.is_empty() || extension {
+        let extension = ["chrome-extension://", "moz-extension://"].iter().any(|scheme| origin.starts_with(scheme));
+        if extension {
             headers.extend([
-                ("access-control-allow-origin", if origin.is_empty() { "*".to_string() } else { origin.to_string() }),
+                ("access-control-allow-origin", origin.to_string()),
                 ("vary", "origin".to_string()),
-                ("access-control-allow-headers", "authorization, content-type, x-api-key".to_string()),
+                ("access-control-allow-headers", "authorization, content-type".to_string()),
                 ("access-control-allow-methods", "GET, POST, OPTIONS".to_string()),
                 ("access-control-max-age", "86400".to_string()),
                 // Chrome asks this before letting a less private origin call this computer.
@@ -833,20 +501,9 @@ impl Reply {
     }
 }
 
-const WELCOME: &str = r#"<!doctype html>
-<html><head><meta charset="utf-8"><title>Second Media Brain</title>
-<style>
-  html, body { margin: 0; height: 100%; background: #121316; color: #ececef; font: 15px/1.5 system-ui, sans-serif; }
-  main { height: 100%; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; }
-  p { margin: 0; color: #a1a3ab; }
-</style></head>
-<body><main><strong>Second Media Brain is open on this computer.</strong>
-<p>What the extension saves goes into the library on screen. You can close this tab.</p></main></body></html>
-"#;
-
 #[cfg(test)]
 mod tests {
-    use std::{collections::HashMap, io::Write};
+    use std::io::Write;
 
     use futures::{StreamExt, channel::mpsc::unbounded};
 
@@ -865,31 +522,21 @@ mod tests {
             made.push(folder(&format!("new{}", made.len() + 1), name, parent));
             anyhow::Ok(made[made.len() - 1].clone())
         };
-        let path = |path: &str| Destination { id: None, path: path.into() };
-        assert_eq!(path(" design /LOGOS ").resolve(&folders, &mut make).unwrap().folder.as_deref(), Some("l"));
-        let deeper = path("Design / Logos / Old / Gone?").resolve(&folders, &mut make).unwrap();
-        assert_eq!(deeper.folder.as_deref(), Some("new2"));
+        assert_eq!(resolve_folder(" design /LOGOS ", &folders, &mut make).unwrap().as_deref(), Some("l"));
+        let deeper = resolve_folder("Design / Logos / Old / Gone?", &folders, &mut make).unwrap();
+        assert_eq!(deeper.as_deref(), Some("new2"));
         assert_eq!(
             made,
             [folder("new1", "Old", Some("l")), folder("new2", "Gone", Some("new1"))],
-            "names are cleaned as the server cleans them"
+            "names are cleaned as the web app cleans them"
         );
         let mut make = |name: &str, parent: Option<&str>| anyhow::Ok(folder("other", name, parent));
-        assert_eq!(path(" / ").resolve(&folders, &mut make).unwrap().folder, None);
-
-        let by_id = Destination { id: Some("x".into()), path: "Design".into() };
-        assert_eq!(by_id.resolve(&folders, &mut make).unwrap().folder.as_deref(), Some("x"));
-        let gone = Destination { id: Some("deleted".into()), path: String::new() };
-        let resolved = gone.resolve(&folders, &mut make).unwrap();
-        assert_eq!((resolved.folder, resolved.warnings.len()), (None, 1));
-        let gone_but_named = Destination { id: Some("deleted".into()), path: "Design".into() };
-        assert_eq!(gone_but_named.resolve(&folders, &mut make).unwrap().folder.as_deref(), Some("d"));
+        assert_eq!(resolve_folder(" / ", &folders, &mut make).unwrap(), None);
     }
 
     #[test]
-    fn tags_come_as_lists_json_or_commas() {
+    fn tags_hosts_and_tokens() {
         assert_eq!(parse_tags(&json!(["a", " b ", "A"])), ["a", "b"]);
-        assert_eq!(parse_tags(&json!("[\"x\", \"y\"]")), ["x", "y"]);
         assert_eq!(parse_tags(&json!("one, two ,,three")), ["one", "two", "three"]);
         assert!(parse_tags(&json!(null)).is_empty());
         assert!(local_host("localhost:8095", 8095) && local_host("127.0.0.1:8095", 8095));
@@ -901,7 +548,7 @@ mod tests {
     struct Running {
         server: Arc<Server>,
         library: tempfile::TempDir,
-        shown: Arc<Mutex<Vec<Tile>>>,
+        shown: mpsc::Receiver<Vec<Tile>>,
     }
 
     impl Running {
@@ -911,38 +558,33 @@ mod tests {
             let (asks, mut questions) = unbounded::<Ask>();
             let server = Server::start(0, &library.path().join("token"), asks);
             assert_eq!(server.problem(), None);
-            let shown = Arc::new(Mutex::new(Vec::new()));
-            let told = shown.clone();
+            // The HTTP response can arrive before the test app handles Ask::Added.
+            let (told, shown) = mpsc::channel();
             thread::spawn(move || {
                 let store = Store::open(&root);
                 let mut folders = Vec::new();
                 while let Some(ask) = futures::executor::block_on(questions.next()) {
                     match ask {
                         Ask::Library(answer) => {
-                            let snapshot = Snapshot {
-                                folders: folders.clone(),
-                                tags: vec!["red".into()],
-                                appearance: Appearance::default(),
-                            };
-                            let _ = answer.send(Some(snapshot));
+                            let _ = answer.send(Some(Snapshot { folders: folders.clone(), tags: vec!["red".into()] }));
                         }
-                        Ask::Prepare(destination, answer) => {
+                        Ask::Prepare(path, answer) => {
                             let mut made = Vec::new();
-                            let resolved = destination.resolve(&folders, |name, parent| {
+                            let resolved = resolve_folder(&path, &folders, |name, parent| {
                                 made.push(store.create_folder(name, parent)?);
                                 Ok(made[made.len() - 1].clone())
                             });
                             folders.extend(made);
-                            let ready = resolved.map_err(|err| err.to_string()).map(|resolved| Ready {
+                            let ready = resolved.map_err(|err| err.to_string()).map(|folder| Ready {
                                 root: root.clone(),
-                                folder: resolved.folder,
+                                folder,
                                 known: HashSet::new(),
-                                warnings: resolved.warnings,
                             });
                             let _ = answer.send(ready);
                         }
-                        Ask::Added { tiles, .. } => told.lock().unwrap().extend(tiles),
-                        Ask::Show => {}
+                        Ask::Added { tiles, .. } => {
+                            let _ = told.send(tiles);
+                        }
                     }
                 }
             });
@@ -953,27 +595,19 @@ mod tests {
             let agent: ureq::Agent = ureq::Agent::config_builder().http_status_as_error(false).build().into();
             let url = format!("{}{path}", self.server.url());
             let authorization = token.map(|token| format!("Bearer {token}"));
-            let mut response = match body {
-                None => {
+            let mut response = match (method, body) {
+                ("OPTIONS", _) => {
+                    let response = agent.options(&url).header("origin", "chrome-extension://abc").call().unwrap();
+                    return (response.status().as_u16(), Value::Null);
+                }
+                (_, None) => {
                     let mut request = agent.get(&url);
-                    if method == "OPTIONS" {
-                        return (
-                            agent
-                                .options(&url)
-                                .header("origin", "chrome-extension://abc")
-                                .call()
-                                .unwrap()
-                                .status()
-                                .as_u16(),
-                            Value::Null,
-                        );
-                    }
                     if let Some(authorization) = &authorization {
                         request = request.header("authorization", authorization);
                     }
                     request.call().unwrap()
                 }
-                Some((content_type, bytes)) => {
+                (_, Some((content_type, bytes))) => {
                     let mut request = agent.post(&url).header("content-type", content_type);
                     if let Some(authorization) = &authorization {
                         request = request.header("authorization", authorization);
@@ -986,13 +620,28 @@ mod tests {
             (status, serde_json::from_str(&text).unwrap_or(Value::Null))
         }
 
+        fn added(&self) -> Tile {
+            let tiles = self.shown.recv_timeout(Duration::from_secs(5)).expect("the app receives the import");
+            tiles.into_iter().next().expect("the app shows the picture")
+        }
+
         fn add(&self, body: Value) -> (u16, Value) {
-            self.call(
-                "POST",
-                "/api/add",
-                Some(&self.server.token()),
-                Some(("application/json", body.to_string().into_bytes())),
-            )
+            let json = Some(("application/json", body.to_string().into_bytes()));
+            self.call("POST", "/api/add", Some(&self.server.token()), json)
+        }
+
+        fn job(&self, id: &str) -> Value {
+            let token = self.server.token();
+            (0..100)
+                .find_map(|_| {
+                    let (_, job) = self.call("GET", &format!("/api/jobs/{id}"), Some(&token), None);
+                    if job["status"] == "done" {
+                        return Some(job);
+                    }
+                    thread::sleep(Duration::from_millis(50));
+                    None
+                })
+                .expect("the job finishes")
         }
     }
 
@@ -1004,76 +653,126 @@ mod tests {
         png
     }
 
+    /// A website on a free port: pictures, a page, and the Referer each request came with.
+    fn site() -> (String, Arc<Mutex<Vec<String>>>) {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let site = format!("http://127.0.0.1:{}", http.server_addr().to_ip().unwrap().port());
+        let referers = Arc::new(Mutex::new(Vec::new()));
+        let seen = referers.clone();
+        thread::spawn(move || {
+            for request in http.incoming_requests() {
+                seen.lock().unwrap().push(header(&request, "referer").unwrap_or_default().to_string());
+                let (body, kind, status) = match request.url() {
+                    "/big.png" => (b"gone".to_vec(), "text/plain", 404),
+                    "/page" => (b"<html><title>A page</title></html>".to_vec(), "text/html", 200),
+                    _ => (png(), "image/png", 200),
+                };
+                let response = Response::from_data(body)
+                    .with_status_code(status)
+                    .with_header(Header::from_bytes("content-type", kind).unwrap());
+                let _ = request.respond(response);
+            }
+        });
+        (site, referers)
+    }
+
     #[test]
     fn the_extension_must_bring_the_token() {
         let running = Running::start();
         let token = running.server.token();
         assert!(token.starts_with("smb_") && token.len() == 68);
-        assert_eq!(running.call("GET", "/api/health", None, None), (200, json!({ "ok": true })));
         assert_eq!(running.call("GET", "/api/autocomplete", None, None).0, 401);
         assert_eq!(running.call("GET", "/api/autocomplete", Some("smb_wrong"), None).0, 401);
         let (status, suggestions) = running.call("GET", "/api/autocomplete", Some(&token), None);
         assert_eq!((status, &suggestions["tags"]), (200, &json!(["red"])));
-        let (_, look) = running.call("GET", "/api/settings/appearance", Some(&token), None);
-        assert_eq!(look["accent"]["hex"], "#5b8cff");
         assert_eq!(running.call("GET", "/api/items", Some(&token), None).0, 404);
         assert_eq!(running.call("GET", "/api/jobs/nothing", Some(&token), None).0, 404);
         assert_eq!(running.call("OPTIONS", "/api/add", None, None).0, 204);
 
         running.server.renew_token().unwrap();
-        assert_eq!(running.call("GET", "/api/bootstrap", Some(&token), None).0, 401, "the old token stops working");
-        assert_eq!(running.call("GET", "/api/bootstrap", Some(&running.server.token()), None).0, 200);
+        assert_eq!(running.call("GET", "/api/autocomplete", Some(&token), None).0, 401, "the old token stops working");
+        assert_eq!(running.call("GET", "/api/autocomplete", Some(&running.server.token()), None).0, 200);
         let kept = fs::read_to_string(running.library.path().join("token")).unwrap();
         assert_eq!(kept, running.server.token(), "the token lasts past a restart");
     }
 
     #[test]
-    fn a_note_and_a_screenshot_become_items_in_the_folder_named() {
+    fn a_picture_from_a_page_is_fetched_with_the_page_as_referer() {
+        let (site, referers) = site();
         let running = Running::start();
-        let (status, answer) =
-            running.add(json!({ "text": "\n  Buy milk  \nand bread", "notes": "soon", "tags": ["home", "Home"], "folder": "Lists / Errands" }));
-        assert_eq!((status, &answer["created"], &answer["pending"]), (201, &json!(1), &json!(false)), "{answer}");
-        assert_eq!(answer["items"][0]["name"], "Buy milk");
+        let (status, answer) = running.add(json!({
+            "url": format!("{site}/big.png"),
+            "fallbackUrls": [format!("{site}/small.png")],
+            "pageUrl": "https://example.com/gallery",
+            "name": "A blue box",
+            "tags": ["blue"],
+            "folder": "Saved / Blue",
+        }));
+        assert_eq!(status, 202, "{answer}");
+        let job = running.job(answer["job"]["id"].as_str().unwrap());
+        assert_eq!((&job["imported"], &job["failed"]), (&json!(1), &json!(0)), "{job}");
+        assert_eq!(*referers.lock().unwrap(), ["https://example.com/gallery", "https://example.com/gallery"]);
+        let tile = running.added();
+        assert_eq!(
+            (tile.name.as_str(), tile.kind.as_str(), tile.tags.clone()),
+            ("A blue box", "image", vec!["blue".into()])
+        );
+        assert_eq!(tile.url.as_deref(), Some("https://example.com/gallery"));
+        assert_eq!(tile.media_url.as_deref(), Some(format!("{site}/small.png").as_str()));
+        let catalog = catalog::load(running.library.path(), None).unwrap();
+        let blue = catalog.folders.iter().find(|folder| folder.name == "Blue").expect("the folder named is made");
+        assert_eq!(tile.folders, std::slice::from_ref(&blue.id));
+    }
 
+    #[test]
+    fn a_page_note_or_other_address_is_refused() {
+        let (site, _) = site();
+        let running = Running::start();
+        let (status, answer) = running.add(json!({ "url": format!("{site}/page") }));
+        assert_eq!(status, 202);
+        let job = running.job(answer["job"]["id"].as_str().unwrap());
+        assert_eq!((&job["imported"], &job["failed"]), (&json!(0), &json!(1)), "{job}");
+        assert!(job["errors"][0].as_str().unwrap().contains("not a picture or a video"), "{job}");
+        assert_eq!(running.add(json!({ "text": "a note" })).0, 400);
+        assert_eq!(running.add(json!({ "url": "ftp://example.com/file.png" })).0, 400);
+        assert!(matches!(running.shown.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn media_only_the_page_could_read_come_as_a_form() {
+        let running = Running::start();
         let boundary = "----second-media-brain";
-        let mut form = Vec::new();
-        for (name, value) in [
-            ("name", "Screenshot - A page"),
-            ("pageUrl", "https://example.com/page"),
-            ("folder", "lists"),
-            ("tags", "shots,web"),
-            ("source", "web"),
-        ] {
-            write!(form, "--{boundary}\r\nContent-Disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n").unwrap();
-        }
-        write!(form, "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"screenshot.png\"\r\nContent-Type: image/png\r\n\r\n").unwrap();
-        form.extend(png());
-        write!(form, "\r\n--{boundary}--\r\n").unwrap();
+        let form = |name: &str, kind: &str, data: &[u8]| {
+            let mut form = Vec::new();
+            for (field, value) in [("pageUrl", "https://example.com/page"), ("folder", "inbox"), ("tags", "a,b")] {
+                write!(form, "--{boundary}\r\nContent-Disposition: form-data; name=\"{field}\"\r\n\r\n{value}\r\n")
+                    .unwrap();
+            }
+            write!(
+                form,
+                "--{boundary}\r\nContent-Disposition: form-data; name=\"file\"; filename=\"{name}\"\r\nContent-Type: \
+                 {kind}\r\n\r\n"
+            )
+            .unwrap();
+            form.extend(data);
+            write!(form, "\r\n--{boundary}--\r\n").unwrap();
+            form
+        };
         let token = running.server.token();
         let content_type = format!("multipart/form-data; boundary={boundary}");
-        let (status, answer) = running.call("POST", "/api/add", Some(&token), Some((&content_type, form)));
-        assert_eq!(status, 201, "{answer}");
-
-        let catalog = catalog::load(running.library.path(), None).unwrap();
-        let lists = catalog.folders.iter().find(|folder| folder.name == "Lists").unwrap();
-        let errands = catalog.folders.iter().find(|folder| folder.name == "Errands").unwrap();
-        assert_eq!(errands.parent.as_ref(), Some(&lists.id));
-        let by_name: HashMap<&str, &Tile> = catalog.tiles.iter().map(|tile| (tile.name.as_str(), tile)).collect();
-        let note = by_name["Buy milk"];
-        assert_eq!((note.kind.as_str(), note.source.as_str(), note.notes.as_str()), ("bookmark", "api", "soon"));
-        assert_eq!((note.tags.clone(), note.folders.clone()), (vec!["home".to_string()], vec![errands.id.clone()]));
-        let shot = by_name["Screenshot - A page"];
-        assert_eq!((shot.kind.as_str(), shot.width, shot.source.as_str()), ("image", Some(6), "web"));
-        assert_eq!((shot.url.as_deref(), shot.media_url.as_deref()), (Some("https://example.com/page"), None));
-        assert_eq!(
-            (shot.tags.clone(), shot.folders.clone()),
-            (vec!["shots".to_string(), "web".to_string()], vec![lists.id.clone()])
+        let (status, answer) = running.call(
+            "POST",
+            "/api/add",
+            Some(&token),
+            Some((&content_type, form("image.png", "image/png", &png()))),
         );
-        assert_eq!(running.shown.lock().unwrap().len(), 2, "the app shows what was added");
+        assert_eq!((status, &answer["job"]["status"]), (201, &json!("done")), "{answer}");
+        let tile = running.added();
+        assert_eq!((tile.kind.as_str(), tile.width, tile.tags.len()), ("image", Some(6), 2));
+        assert_eq!(tile.url.as_deref(), Some("https://example.com/page"));
 
-        assert_eq!(running.add(json!({ "url": "ftp://example.com/file" })).0, 400);
-        assert_eq!(running.add(json!({})).0, 400);
-        assert_eq!(running.add(json!({ "text": "no links", "linksOnly": true })).0, 400);
+        let document = form("notes.pdf", "application/pdf", b"%PDF-1.4");
+        assert_eq!(running.call("POST", "/api/add", Some(&token), Some((&content_type, document))).0, 400);
     }
 
     #[test]
@@ -1085,57 +784,5 @@ mod tests {
         let server = Server::start(port, &dir.path().join("token"), asks);
         let problem = server.problem().expect("the port is taken");
         assert!(problem.contains(&format!("Another program uses port {port}")), "{problem}");
-    }
-
-    #[test]
-    fn a_picture_from_a_page_is_fetched_with_the_page_as_referer() {
-        let pictures = tiny_http::Server::http("127.0.0.1:0").unwrap();
-        let site = format!("http://127.0.0.1:{}", pictures.server_addr().to_ip().unwrap().port());
-        let referers = Arc::new(Mutex::new(Vec::new()));
-        let seen = referers.clone();
-        thread::spawn(move || {
-            for request in pictures.incoming_requests() {
-                seen.lock().unwrap().push(header(&request, "referer").unwrap_or_default().to_string());
-                let response = if request.url() == "/big.png" {
-                    Response::from_data(b"gone".to_vec()).with_status_code(404)
-                } else {
-                    Response::from_data(png()).with_header(Header::from_bytes("content-type", "image/png").unwrap())
-                };
-                let _ = request.respond(response);
-            }
-        });
-        let running = Running::start();
-        let body = json!({
-            "url": format!("{site}/big.png"),
-            "fallbackUrls": [format!("{site}/small.png")],
-            "pageUrl": "https://example.com/gallery",
-            "name": "A blue box",
-            "tags": "blue",
-            "async": true,
-        });
-        let (status, answer) = running.add(body);
-        assert_eq!((status, &answer["pending"]), (202, &json!(true)), "{answer}");
-        let id = answer["job"]["id"].as_str().unwrap().to_string();
-        let token = running.server.token();
-        let job = (0..100)
-            .find_map(|_| {
-                let (_, job) = running.call("GET", &format!("/api/jobs/{id}"), Some(&token), None);
-                if job["status"] == "done" {
-                    return Some(job);
-                }
-                thread::sleep(Duration::from_millis(50));
-                None
-            })
-            .expect("the job finishes");
-        assert_eq!((&job["imported"], &job["failed"]), (&json!(1), &json!(0)), "{job}");
-        assert_eq!(*referers.lock().unwrap(), ["https://example.com/gallery", "https://example.com/gallery"]);
-        let shown = running.shown.lock().unwrap();
-        let tile = shown.first().expect("the app shows the picture");
-        assert_eq!(
-            (tile.name.as_str(), tile.kind.as_str(), tile.tags.clone()),
-            ("A blue box", "image", vec!["blue".to_string()])
-        );
-        assert_eq!(tile.url.as_deref(), Some("https://example.com/gallery"));
-        assert_eq!(tile.media_url.as_deref(), Some(format!("{site}/small.png").as_str()));
     }
 }

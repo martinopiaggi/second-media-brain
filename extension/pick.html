@@ -1,0 +1,39 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>Save to Second Media Brain</title>
+    <link rel="stylesheet" href="style.css" />
+  </head>
+  <body>
+    <header class="bar">
+      <div class="heading">
+        <div class="title">
+          <h1>Save to Second Media Brain</h1>
+          <small id="page"></small>
+        </div>
+        <div class="selection">
+          <button id="all" type="button" title="Select all visible items (Ctrl+A or ⌘A)" aria-keyshortcuts="Control+A Meta+A" disabled>Select all</button>
+          <button id="clear" type="button" title="Clear all selections, including hidden items" aria-keyshortcuts="Escape" disabled>Clear all <kbd>Esc</kbd></button>
+          <span id="count" class="dim" aria-live="polite"></span>
+        </div>
+      </div>
+      <div class="filters">
+        <label class="check"><input id="image" type="checkbox" checked /> <span>Pictures</span></label>
+        <label class="check"><input id="gif" type="checkbox" checked /> <span>GIFs</span></label>
+        <label class="check"><input id="video" type="checkbox" checked /> <span>Videos</span></label>
+        <label class="check"><input id="small" type="checkbox" checked /> <span>Hide small</span></label>
+      </div>
+      <label>Folder <input id="folder" type="text" list="folders" placeholder="No folder" /></label>
+      <label>Tags <input id="tags" type="text" placeholder="comma, separated" /></label>
+      <div class="end">
+        <span id="status" class="dim" role="status"></span>
+        <button id="save" type="button" disabled>Save</button>
+      </div>
+    </header>
+    <datalist id="folders"></datalist>
+    <main id="grid" class="grid"></main>
+    <p id="empty" class="empty dim" hidden></p>
+    <script type="module" src="pick.js"></script>
+  </body>
+</html>

@@ -9,6 +9,7 @@ use second_media_brain::{
 
 use super::{
     Gallery,
+    board::{Board, BoardEvent, Mode},
     input::{InputEvent, TextInput},
     menu::{MenuKind, sort_summary},
     prefs::Prefs,
@@ -16,9 +17,16 @@ use super::{
     theme::*,
 };
 
-/// Below this many pixels the view's buttons fold into a menu; below `NARROW` the search shrinks too.
-const COMPACT: f32 = 1010.0;
-const NARROW: f32 = 800.0;
+/// Below this width the layout and caption actions share a single menu.
+const COMPACT: f32 = 880.;
+
+fn layout_icon(layout: Layout) -> Icon {
+    match layout {
+        Layout::Masonry => Icon::Waterfall,
+        Layout::Justified => Icon::Justified,
+        Layout::Grid => Icon::Grid,
+    }
+}
 
 pub struct Toolbar {
     gallery: WeakEntity<Gallery>,
@@ -28,7 +36,7 @@ pub struct Toolbar {
 
 impl Toolbar {
     pub fn new(gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::new("Search    /", window, cx));
+        let search = cx.new(|cx| TextInput::search(window, cx));
         let subscriptions = [
             cx.observe_in(gallery, window, |this, gallery, window, cx| {
                 let text = gallery.read(cx).query.text.clone();
@@ -91,16 +99,69 @@ impl Toolbar {
         cx.listener(move |this, event: &ClickEvent, _, cx| {
             let kind = kind.clone();
             let mut position = event.position();
-            position.y = px(super::TOOLBAR - 6.);
+            position.y = px(super::INSET + super::TOOLBAR - 4.);
             this.with_gallery(cx, |gallery, cx| gallery.open_menu(kind, position, cx));
         })
+    }
+
+    fn toggle_regex(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_gallery(cx, |gallery, cx| gallery.set_query(|q| q.regex = !q.regex, cx));
+        let focus = self.search.read(cx).focus_handle(cx);
+        window.focus(&focus, cx);
+    }
+
+    fn search_box(&self, gallery: &Gallery, width: f32, window: &Window, cx: &Context<Self>) -> Div {
+        let focused = self.search.read(cx).is_focused(window);
+        let invalid = gallery.search_error.is_some();
+        let regex = gallery.query.regex;
+        div()
+            .w(px((width * 0.30).clamp(204., 350.)))
+            .mr(px(6.))
+            .pr(px(5.))
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .corner(10.)
+            .bg(paint(RAISED))
+            .border_1()
+            .border_color(if invalid {
+                paint(DANGER)
+            } else if focused {
+                fade(ACCENT, 0.85)
+            } else {
+                paint(BORDER)
+            })
+            .when(!invalid && !focused, |el| el.hover(|s| s.border_color(paint(EDGE))))
+            .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {
+                if event.keystroke.modifiers.alt && event.keystroke.key == "r" {
+                    cx.stop_propagation();
+                    if !event.is_held {
+                        this.toggle_regex(window, cx);
+                    }
+                }
+            }))
+            .child(div().min_w_0().flex_1().child(self.search.clone()))
+            .child(
+                tool(
+                    "regex",
+                    Icon::Regex,
+                    if regex { "Use plain search   Alt+R" } else { "Use regular expressions   Alt+R" },
+                    regex,
+                    cx.listener(|this, _, window, cx| this.toggle_regex(window, cx)),
+                )
+                .h(px(24.))
+                .min_w(px(25.))
+                .corner(6.)
+                .on_mouse_down(gpui::MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                .debug_selector(|| "regex-toggle".into()),
+            )
     }
 
     /// The view's name; inside nested folders, the path to it, each step a way back up.
     fn title(&self, gallery: &Gallery, cx: &Context<Self>) -> AnyElement {
         let plain = |text: String| div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
         let title = match &gallery.query.view {
-            View::All => plain("All".into()),
+            View::All => plain("All media".into()),
             View::Uncategorized => plain("Uncategorized".into()),
             View::Untagged => plain("Untagged".into()),
             View::Trash => plain("Trash".into()),
@@ -132,7 +193,7 @@ impl Toolbar {
                                     this.with_gallery(cx, |gallery, cx| gallery.set_view(target, cx));
                                 })),
                         )
-                        .child(div().flex_shrink_0().text_color(paint(FAINT)).child("\u{203a}"))
+                        .child(icon(Icon::Right, 14., FAINT))
                 });
                 div()
                     .flex()
@@ -144,112 +205,180 @@ impl Toolbar {
                     .child(plain(gallery.folders[at].name.clone()))
             }
         };
-        title.font_weight(FontWeight::SEMIBOLD).into_any_element()
+        title.text_size(px(16.)).font_weight(FontWeight::SEMIBOLD).into_any_element()
     }
 }
 
 impl Toolbar {
-    /// The layouts side by side, the names box and the size buttons: the view, for a toolbar wide enough.
-    fn view_buttons(&self, prefs: &Prefs, layouts: Vec<(&'static str, bool, Click)>, cx: &Context<Self>) -> Div {
+    /// Keep the camera controls out of the picture, even on a narrow board with the inspector open.
+    fn board_buttons(&self, board: &Entity<Board>, cx: &Context<Self>) -> Div {
+        let current = board.read(cx).mode();
+        let modes = Mode::ALL.into_iter().enumerate().map(|(index, mode)| {
+            let board = board.clone();
+            let symbol = match mode {
+                Mode::Waterfall => Icon::Waterfall,
+                Mode::Grid => Icon::Grid,
+                Mode::Free => Icon::Board,
+            };
+            tool(
+                ("board-mode", index),
+                symbol,
+                mode.label(),
+                current == mode,
+                cx.listener(move |_, _, _, cx| {
+                    board.update(cx, |board, cx| board.set_mode(mode, cx));
+                    cx.notify();
+                }),
+            )
+            .h(px(28.))
+            .corner(7.)
+        });
+        let fit = board.clone();
+        let float = board.clone();
         div()
             .flex()
-            .flex_row()
             .flex_shrink_0()
             .items_center()
             .gap(px(6.))
+            .child(div().flex().corner(10.).bg(paint(RAISED)).p(px(3.)).gap(px(2.)).children(modes))
+            .child(tool("board-fit", Icon::Fit, "Fit all   Home", false, move |_, _, cx| fit.update(cx, Board::refit)))
+            .child(tool("board-float", Icon::Float, "Float over other apps   Shift+B", false, move |_, _, cx| {
+                float.update(cx, |_, cx| cx.emit(BoardEvent::Float));
+            }))
+    }
+
+    fn view_buttons(&self, prefs: &Prefs, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .flex_shrink_0()
             .debug_selector(|| "view-buttons".into())
-            .child(segmented("layout", layouts))
-            .child(checkbox(
+            .child(div().flex().corner(10.).bg(paint(RAISED)).p(px(3.)).gap(px(2.)).children(
+                Layout::ALL.into_iter().enumerate().map(|(index, layout)| {
+                    tool(
+                        ("layout", index),
+                        layout_icon(layout),
+                        layout.label(),
+                        prefs.layout == layout,
+                        cx.listener(move |this, _, _, cx| {
+                            this.with_gallery(cx, |gallery, cx| gallery.set_layout(layout, cx))
+                        }),
+                    )
+                    .h(px(28.))
+                    .min_w(px(32.))
+                    .corner(7.)
+                }),
+            ))
+            .child(tool(
                 "captions",
-                "Names",
+                Icon::Captions,
+                if prefs.captions { "Hide names" } else { "Show names" },
                 prefs.captions,
                 cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_captions(cx))),
             ))
-            .child(
-                div()
-                    .flex()
-                    .flex_row()
-                    .flex_shrink_0()
-                    .gap(px(2.))
-                    .child(button(
-                        "smaller",
-                        "\u{2212}",
-                        false,
-                        cx.listener(|this, _, _, cx| {
-                            this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(-1., cx))
-                        }),
-                    ))
-                    .child(button(
-                        "bigger",
-                        "+",
-                        false,
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.resize_tiles(1., cx))),
-                    )),
-            )
     }
 }
 
 impl Render for Toolbar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let Some(gallery) = read(&self.gallery, cx) else { return div() };
-        // A window too narrow for every button folds the view's buttons into one menu, then shrinks the search.
-        let width = window.viewport_size().width.as_f32() - super::SIDEBAR;
+        let width = window.viewport_size().width.as_f32() - gallery.sidebar_width() - super::INSET;
         let compact = width < COMPACT;
-        let search = if width < NARROW { 150. } else { 200. };
         let query = &gallery.query;
         let prefs = &gallery.prefs;
-        let filters = match query.filters() {
-            0 => "Filter".to_string(),
-            count => format!("Filter \u{00b7} {count}"),
-        };
-        let layouts: Vec<(&'static str, bool, Click)> = Layout::ALL
-            .into_iter()
-            .map(|layout| {
-                let pick: Click = Box::new(cx.listener(move |this, _, _, cx| {
-                    this.with_gallery(cx, |gallery, cx| gallery.set_layout(layout, cx))
-                }));
-                (layout.label(), layout == prefs.layout, pick)
-            })
-            .collect();
+        let filters = query.filters();
         let board_open = gallery.board_open();
         let can_board = board_open || gallery.selection.len() > 1 || matches!(query.view, View::Folder(_));
-        let sort = if query.sort == SortKey::Random {
-            "Sort: Shuffled".to_string()
-        } else {
-            format!("Sort: {}", sort_summary(query.sort, query.descending))
-        };
+        let sort = sort_summary(query.sort, query.descending);
+        let sorted = query.sort != SortKey::Created || !query.descending;
+        let divider = || div().mx(px(5.)).w(px(1.)).h(px(18.)).flex_shrink_0().bg(paint(EDGE));
 
         div()
             .size_full()
             .px(px(12.))
+            .pt(px(4.))
             .flex()
-            .flex_row()
             .items_center()
-            .gap(px(6.))
-            .border_b_1()
-            .border_color(paint(BORDER))
-            .child(div().flex_1().min_w(px(60.)).flex().flex_row().items_center().child(self.title(gallery, cx)))
-            .child(div().w(px(search)).flex_shrink_0().child(self.search.clone()))
-            .child(dropdown(
-                "sort",
-                sort,
-                query.sort != SortKey::Created || !query.descending,
-                self.dropdown_menu(MenuKind::Sort, cx),
-            ))
-            .child(dropdown("filter", filters, query.filters() > 0, self.dropdown_menu(MenuKind::Filter, cx)))
-            .child(div().w(px(6.)).flex_shrink_0())
-            .when(compact, |bar| {
-                let menu = dropdown("view", prefs.layout.label(), false, self.dropdown_menu(MenuKind::View, cx));
-                bar.child(menu.debug_selector(|| "view-menu".into()))
+            .gap(px(5.))
+            .child(
+                tool(
+                    "toggle-sidebar",
+                    Icon::Sidebar,
+                    if gallery.sidebar_hidden { "Show sidebar   Ctrl+B" } else { "Hide sidebar   Ctrl+B" },
+                    false,
+                    cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_sidebar(cx))),
+                )
+                .debug_selector(|| "toggle-sidebar".into()),
+            )
+            .child(
+                div()
+                    .pl(px(4.))
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .flex()
+                    .items_center()
+                    .child(self.title(gallery, cx)),
+            )
+            .when(!board_open, |bar| {
+                bar.child(self.search_box(gallery, width, window, cx))
+                    .child(tool(
+                        "sort",
+                        Icon::Sort,
+                        format!("Sort: {sort}"),
+                        sorted,
+                        self.dropdown_menu(MenuKind::Sort, cx),
+                    ))
+                    .child(
+                        tool(
+                            "filter",
+                            Icon::Filter,
+                            "Filter media",
+                            filters > 0,
+                            self.dropdown_menu(MenuKind::Filter, cx),
+                        )
+                        .when(filters > 0, |b| b.px(px(8.)).child(filters.to_string())),
+                    )
+                    .child(divider())
+                    .when(compact, |bar| {
+                        let menu = tool(
+                            "view",
+                            layout_icon(prefs.layout),
+                            "View options",
+                            false,
+                            self.dropdown_menu(MenuKind::View, cx),
+                        );
+                        bar.child(
+                            menu.px(px(6.)).child(icon(Icon::Down, 13., DIM)).debug_selector(|| "view-menu".into()),
+                        )
+                    })
+                    .when(!compact, |bar| bar.child(self.view_buttons(prefs, cx)))
             })
-            .when(!compact, |bar| bar.child(self.view_buttons(prefs, layouts, cx)))
+            .when_some(gallery.board.as_ref(), |bar, board| bar.child(self.board_buttons(board, cx)))
             .when(can_board, |bar| {
-                bar.child(button(
-                    "board",
-                    if board_open { "Close board" } else { "Board" },
-                    board_open,
-                    cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_board(cx))),
-                ))
+                bar.child(
+                    tool(
+                        "board",
+                        if board_open { Icon::Close } else { Icon::Board },
+                        if board_open { "Close board   B" } else { "Open board   B" },
+                        board_open,
+                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_board(cx))),
+                    )
+                    .debug_selector(|| "board-toggle".into()),
+                )
+            })
+            .when(gallery.has_details(), |bar| {
+                bar.child(divider()).child(
+                    tool(
+                        "toggle-details",
+                        Icon::Details,
+                        if gallery.inspector_open() { "Hide details   I" } else { "Show details   I" },
+                        gallery.inspector_open(),
+                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.toggle_details(cx))),
+                    )
+                    .debug_selector(|| "toggle-details".into()),
+                )
             })
     }
 }

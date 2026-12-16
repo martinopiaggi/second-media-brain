@@ -1,12 +1,8 @@
-use std::{
-    collections::HashSet,
-    path::{Path, PathBuf},
-};
+use std::{collections::HashSet, path::PathBuf};
 
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AppContext, ClipboardEntry, Context, Image};
 use second_media_brain::{
-    arena,
     catalog::Tile,
     links::{self, Done},
     query::View,
@@ -21,8 +17,6 @@ struct Progress {
     total: usize,
     finished: usize,
     added: usize,
-    /// Folders made for the channels of Are.na exports.
-    folders: usize,
     skipped: usize,
     failures: Vec<String>,
 }
@@ -32,11 +26,7 @@ impl Progress {
         if self.finished < self.total {
             return format!("Importing {} of {}\u{2026}", self.finished + 1, links_count(self.total));
         }
-        let mut parts = vec![match self.folders {
-            0 => format!("Imported {}", plural(self.added)),
-            1 => format!("Imported {} into a new folder", plural(self.added)),
-            count => format!("Imported {} into {count} new folders", plural(self.added)),
-        }];
+        let mut parts = vec![format!("Imported {}", plural(self.added))];
         if self.skipped > 0 {
             parts.push(format!("{} already in the library", self.skipped));
         }
@@ -50,8 +40,56 @@ impl Progress {
 }
 
 impl Gallery {
-    /// Ctrl+V: files copied in Explorer are imported, a copied picture becomes an item, and links in copied text are
-    /// fetched, as the web app takes a paste anywhere in its window.
+    /// The importer removes an inbox manifest only after its SQLite transaction commits.
+    /// Watch that directory rather than opening a database every few seconds or reading partial transfers.
+    pub(super) fn watch_inbox(&mut self, cx: &mut Context<Self>) {
+        self.inbox_watch = None;
+        let root = self.library_path();
+        let Some(inbox) = root.parent().map(|dir| dir.join("telegram-inbox")) else { return };
+        if !inbox.is_dir() || !root.join("library.db").is_file() || root.join("metadata").is_dir() {
+            return;
+        }
+        self.inbox_watch = Some(cx.spawn(async move |this, cx| {
+            let mut last = None;
+            loop {
+                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
+                let (dir, library) = (inbox.clone(), root.clone());
+                let changes = cx
+                    .background_executor()
+                    .spawn(async move {
+                        let stamp = dir.metadata().ok()?.modified().ok()?;
+                        if Some(stamp) == last {
+                            return None;
+                        }
+                        Some((stamp, second_media_brain::catalog::telegram_items(&library).ok()?))
+                    })
+                    .await;
+                let Some((stamp, mut tiles)) = changes else { continue };
+                last = Some(stamp);
+                if this
+                    .update(cx, |gallery, cx| {
+                        tiles.retain(|tile| !gallery.index.contains_key(&tile.id));
+                        if tiles.is_empty() || gallery.store.root() != root {
+                            return;
+                        }
+                        gallery.status = format!("Received {} from Telegram", plural(tiles.len())).into();
+                        gallery.tiles.extend(tiles);
+                        gallery.refresh();
+                        if gallery.query.color.is_some() {
+                            gallery.index_colors(cx);
+                        }
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    break;
+                }
+            }
+        }));
+    }
+
+    /// Ctrl+V: copied files are imported, a copied picture becomes an item, and the pictures, GIFs and videos that
+    /// links in copied text lead to are downloaded.
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
         let folder = self.open_folder();
         self.paste_into(folder, cx);
@@ -60,7 +98,7 @@ impl Gallery {
     /// A paste into `folder`, whichever folder is on screen: a floating board takes it into its own.
     pub(super) fn paste_into(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else {
-            self.status = "Nothing to paste: copy files, a picture or links first".into();
+            self.status = "Nothing to paste: copy pictures, videos or links to them first".into();
             cx.notify();
             return;
         };
@@ -74,8 +112,8 @@ impl Gallery {
         self.import_links(&clipboard.text().unwrap_or_default(), folder, cx);
     }
 
-    /// Imports the X posts and other web addresses in the text into `folder`. Items appear as each link is done;
-    /// the status line counts them.
+    /// Downloads the media of the X posts and the pictures and videos at the other addresses in the text into
+    /// `folder`. Items appear as each link is done; the status line counts them.
     fn import_links(&mut self, text: &str, folder: Option<String>, cx: &mut Context<Self>) {
         let targets = links::targets(text);
         if targets.is_empty() {
@@ -146,8 +184,7 @@ impl Gallery {
         .detach();
     }
 
-    /// Copies files into the open folder, as items. An Are.na export becomes a folder of items for each of its
-    /// channels, inside the open folder, as the web app imports one.
+    /// Copies pictures, GIFs and videos into the open folder, as items; other files are refused.
     pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let folder = self.open_folder();
         self.import_into(paths, folder, cx);
@@ -162,12 +199,14 @@ impl Gallery {
             return;
         }
         let root = self.store.root().to_path_buf();
-        let mut known = self.known_media();
         self.status = format!("Importing {}\u{2026}", plural(files.len())).into();
         cx.notify();
         let task = cx.background_spawn(async move {
             let store = Store::open(&root);
-            files.iter().map(|path| import_file(&store, path, folder.as_deref(), &mut known)).collect::<Vec<_>>()
+            let import = |path: &PathBuf| {
+                store.import(path, folder.as_deref()).map_err(|err| format!("{}: {err:#}", path.display()))
+            };
+            files.iter().map(import).collect::<Vec<_>>()
         });
         cx.spawn(async move |this, cx| {
             let imported = task.await;
@@ -176,23 +215,15 @@ impl Gallery {
         .detach();
     }
 
-    fn absorb_files(&mut self, imported: Vec<Imported>, cx: &mut Context<Self>) {
+    fn absorb_files(&mut self, imported: Vec<Result<Tile, String>>, cx: &mut Context<Self>) {
         let mut progress = Progress { total: imported.len(), finished: imported.len(), ..Progress::default() };
         for result in imported {
             match result {
-                Imported::Item(tile) => {
-                    self.tiles.push(*tile);
+                Ok(tile) => {
+                    self.tiles.push(tile);
                     progress.added += 1;
                 }
-                Imported::Export(summary) => {
-                    progress.added += summary.added.len();
-                    progress.folders += summary.folders.len();
-                    progress.skipped += summary.skipped;
-                    progress.failures.extend(summary.failures);
-                    self.tiles.extend(summary.added);
-                    self.folders.extend(summary.folders);
-                }
-                Imported::Failed(err) => progress.failures.push(err),
+                Err(err) => progress.failures.push(err),
             }
         }
         self.status = progress.status().into();
@@ -215,22 +246,6 @@ impl Gallery {
             _ => None,
         }
     }
-}
-
-enum Imported {
-    Item(Box<Tile>),
-    Export(arena::Summary),
-    Failed(String),
-}
-
-fn import_file(store: &Store, path: &Path, folder: Option<&str>, known: &mut HashSet<String>) -> Imported {
-    let failed = |err: anyhow::Error| Imported::Failed(format!("{}: {err:#}", path.display()));
-    let zip = path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("zip"));
-    // A zip that isn't an export, or can't be read as one, is kept as the file it is, as the web app keeps it.
-    if zip && let Ok(Some(channels)) = arena::read(path) {
-        return arena::import(path, &channels, store, folder, known).map_or_else(failed, Imported::Export);
-    }
-    store.import(path, folder).map_or_else(failed, |tile| Imported::Item(Box::new(tile)))
 }
 
 fn links_count(count: usize) -> String {

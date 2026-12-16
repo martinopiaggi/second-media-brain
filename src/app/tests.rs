@@ -80,6 +80,59 @@ fn a_library_opens_in_the_gallery(cx: &mut TestAppContext) {
     gallery.read_with(cx, |gallery, _| assert!(gallery.selection.is_empty()));
 }
 
+#[gpui::test]
+fn delete_keeps_the_grid_slot_until_the_view_is_empty(cx: &mut TestAppContext) {
+    let dir = library(&["Photo A", "Photo B", "Hidden", "Photo C", "Photo D"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let ids = gallery.update(cx, |gallery, cx| {
+        gallery.set_search("Photo".into(), cx);
+        assert_eq!(gallery.shown.len(), 4);
+        let ids: Vec<_> = (0..4).map(|place| gallery.shown_tile(place).id.clone()).collect();
+        gallery.select_only(&ids[1], cx);
+        ids
+    });
+    for next in [2, 3, 0] {
+        cx.simulate_keystrokes("delete");
+        gallery.read_with(cx, |gallery, _| {
+            assert_eq!(gallery.single().unwrap().id, ids[next]);
+            assert_eq!(gallery.anchor.as_ref(), Some(&ids[next]));
+        });
+    }
+    cx.simulate_keystrokes("delete");
+    gallery.read_with(cx, |gallery, _| {
+        assert!(gallery.shown.is_empty());
+        assert!(gallery.selection.is_empty());
+        assert!(gallery.anchor.is_none());
+    });
+}
+
+#[gpui::test]
+fn deleting_a_range_and_confirming_permanent_deletion_keep_the_first_slot(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta", "Gamma", "Delta"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |gallery, cx| {
+        let ids = (1..=2).map(|place| gallery.shown_tile(place).id.clone()).collect();
+        gallery.set_selection(ids, cx);
+    });
+    cx.simulate_keystrokes("delete");
+    let next = gallery.update(cx, |gallery, cx| {
+        assert_eq!(gallery.single().unwrap().id, gallery.shown_tile(1).id);
+        gallery.set_view(super::View::Trash, cx);
+        let first = gallery.shown_tile(0).id.clone();
+        gallery.select_only(&first, cx);
+        gallery.shown_tile(1).id.clone()
+    });
+    cx.simulate_keystrokes("delete escape");
+    gallery.read_with(cx, |gallery, _| assert_eq!(gallery.single().unwrap().id, gallery.shown_tile(0).id));
+    cx.simulate_keystrokes("delete enter");
+    gallery.read_with(cx, |gallery, _| {
+        assert_eq!(gallery.shown.len(), 1);
+        assert_eq!(gallery.single().unwrap().id, next);
+    });
+}
+
 fn png() -> Vec<u8> {
     let mut bytes = Vec::new();
     image::RgbaImage::from_pixel(6, 4, image::Rgba([200, 30, 30, 255]))
@@ -159,31 +212,126 @@ fn a_narrow_window_folds_the_view_buttons_into_a_menu(cx: &mut TestAppContext) {
     assert!(menu.right() <= gpui::px(960.), "the menu button is inside the window: {menu:?}");
 }
 
+fn click_on(cx: &mut VisualTestContext, selector: &'static str) {
+    let point = cx.debug_bounds(selector).unwrap_or_else(|| panic!("missing {selector}")).center();
+    cx.simulate_click(point, gpui::Modifiers::none());
+    cx.run_until_parked();
+}
+
 #[gpui::test]
-fn an_are_na_export_becomes_a_folder_of_items(cx: &mut TestAppContext) {
-    use std::io::Write;
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn frost_is_local_and_oled_overrides_it(cx: &mut TestAppContext) {
+    use second_media_brain::appearance::Change;
 
     let dir = library(&["Alpha"]);
     let (root, cx) = open(&dir, cx);
     let gallery = gallery(&root, cx);
-    let export = dir.path().join("channel.zip");
-    let mut zip = zip::ZipWriter::new(std::fs::File::create(&export).unwrap());
-    zip.start_file("trips-a1b2c3d4e5.csv", zip::write::SimpleFileOptions::default()).unwrap();
-    zip.write_all(b"ID,Filename,Title,Description,Created At,Updated At,Source\n7,,A page,,,,https://example.com\n")
-        .unwrap();
-    zip.finish().unwrap();
-
-    let paths = gpui::ExternalPaths(vec![export].into());
-    cx.write_to_clipboard(ClipboardItem { entries: vec![ClipboardEntry::ExternalPaths(paths)] });
-    cx.simulate_keystrokes("ctrl-v");
+    gallery.update_in(cx, |g, window, cx| g.open_settings(window, cx));
     cx.run_until_parked();
-    gallery.read_with(cx, |gallery, _| {
-        let folder = gallery.folders.iter().find(|folder| folder.name == "trips").expect("the channel's folder");
-        let page = gallery.tiles.iter().find(|tile| tile.name == "A page").expect("the block's item");
-        assert_eq!((page.kind.as_str(), page.source.as_str()), ("bookmark", "arena"));
-        assert_eq!(page.folders, std::slice::from_ref(&folder.id));
-        assert_eq!(gallery.status.as_ref(), "Imported 1 item into a new folder");
+    let before = gallery.read_with(cx, |g, _| g.frosted());
+    click_on(cx, "frosted");
+    gallery.read_with(cx, |g, _| assert_eq!(g.frosted(), !before));
+    if before {
+        click_on(cx, "frosted");
+    }
+    gallery.update_in(cx, |g, window, cx| {
+        g.change_appearance(Change::Oled(true), window, cx);
+        assert!(g.prefs.frosted && !g.frosted());
+        g.change_appearance(Change::Oled(false), window, cx);
+        assert!(g.frosted());
+        assert!(g.store.read_appearance().unwrap().unwrap().get("frosted").is_none());
     });
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn panes_reflow_without_changing_the_double_click_target(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, px, size};
+    let dir = library(&["A", "B", "C", "D", "E", "F", "G", "H"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_resize(size(px(960.), px(560.)));
+    cx.run_until_parked();
+    let grid = cx.debug_bounds("gallery-grid").unwrap();
+    // At this width the inspector will open over the last column of tiles.
+    let target = cx.debug_bounds("tile-3").unwrap().center();
+    let id = gallery.read_with(cx, |g, _| g.shown_tile(3).id.clone());
+    cx.simulate_click(target, Modifiers::none());
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("gallery-grid").unwrap().right() < target.x);
+    cx.simulate_event(MouseDownEvent {
+        position: target,
+        button: MouseButton::Left,
+        modifiers: Modifiers::none(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    cx.simulate_mouse_up(target, MouseButton::Left, Modifiers::none());
+    cx.run_until_parked();
+    gallery.read_with(cx, |g, cx| assert_eq!(g.viewer.as_ref().unwrap().read(cx).id(), id));
+    click_on(cx, "viewer-next");
+    gallery.read_with(cx, |g, cx| assert_eq!(g.viewer.as_ref().unwrap().read(cx).id(), g.shown_tile(4).id));
+    cx.simulate_keystrokes("escape i ctrl-b");
+    cx.run_until_parked();
+    let wide = cx.debug_bounds("gallery-grid").unwrap();
+    assert!(wide.size.width > grid.size.width);
+    click_on(cx, "tile-0");
+    gallery.read_with(cx, |g, _| assert_eq!(g.single().unwrap().id, g.shown_tile(0).id));
+    click_on(cx, "toggle-sidebar");
+    click_on(cx, "toggle-details");
+    gallery.read_with(cx, |g, _| assert!(g.inspector_open()));
+    cx.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("gallery-grid").unwrap(), grid);
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn search_clear_and_empty_state_recovery(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("alpha");
+    cx.run_until_parked();
+    gallery.read_with(cx, |g, _| assert_eq!(g.shown.len(), 1));
+    click_on(cx, "clear-search");
+    gallery.read_with(cx, |g, _| assert_eq!(g.shown.len(), 2));
+    cx.simulate_input("missing");
+    gallery.update(cx, |g, cx| g.set_query(|q| q.min_rating = 5, cx));
+    cx.run_until_parked();
+    click_on(cx, "empty-action");
+    gallery.read_with(cx, |g, _| {
+        assert_eq!(g.shown.len(), 2);
+        assert!(!g.query.is_filtered());
+    });
+    assert!(cx.debug_bounds("clear-search").is_none());
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn regex_toggle_preserves_input_and_reports_unfinished_patterns(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta", "Alpha beta"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-f");
+    cx.simulate_input("^alpha$");
+    gallery.read_with(cx, |g, _| assert!(g.shown.is_empty(), "ordinary search is literal"));
+    click_on(cx, "regex-toggle");
+    gallery.read_with(cx, |g, _| {
+        assert!(g.query.regex);
+        assert_eq!(g.query.text, "^alpha$");
+        assert_eq!(g.shown.len(), 1);
+    });
+    cx.simulate_input("[");
+    cx.run_until_parked();
+    gallery.read_with(cx, |g, _| assert!(g.search_error.is_some() && g.shown.is_empty()));
+    cx.simulate_keystrokes("backspace");
+    gallery.read_with(cx, |g, _| assert!(g.search_error.is_none() && g.shown.len() == 1));
+    cx.simulate_keystrokes("alt-r");
+    gallery.read_with(cx, |g, _| assert!(!g.query.regex && g.shown.is_empty()));
+    click_on(cx, "clear-search");
+    gallery.read_with(cx, |g, _| assert_eq!(g.shown.len(), 3));
 }
 
 /// Pictures whose files aren't there: a board takes them, and no thumbnail is ever made of them.
@@ -195,6 +343,222 @@ fn pictures(names: &[&str]) -> tempfile::TempDir {
         library.write_item(&format!("picture{at}"), &picture).unwrap();
     }
     root
+}
+
+fn board_snapshot(gallery: &gpui::Entity<Gallery>, cx: &mut VisualTestContext) -> second_media_brain_core::Board {
+    gallery.read_with(cx, |g, cx| g.board.as_ref().unwrap().read(cx).snapshot())
+}
+
+fn drag_on_board(
+    cx: &mut VisualTestContext,
+    from: gpui::Point<gpui::Pixels>,
+    to: gpui::Point<gpui::Pixels>,
+    button: gpui::MouseButton,
+    modifiers: gpui::Modifiers,
+) {
+    cx.simulate_mouse_down(from, button, modifiers);
+    cx.simulate_mouse_move(to, button, modifiers);
+    cx.simulate_mouse_up(to, button, modifiers);
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn wobbly_windows_can_be_disabled_live_and_never_change_the_layout(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point, px};
+
+    let dir = pictures(&["One", "Two"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a b");
+    cx.run_until_parked();
+    let at = cx.debug_bounds("board-item-0").unwrap().center();
+    let to = at + point(px(34.), px(12.));
+    let before = board_snapshot(&gallery, cx);
+    for enabled in [true, false] {
+        cx.simulate_mouse_down(at, Left, Modifiers::none());
+        cx.simulate_mouse_move(to, Left, Modifiers::none());
+        gallery.read_with(cx, |g, cx| {
+            assert_eq!(g.prefs.wobbly_windows, enabled);
+            assert_eq!(g.board.as_ref().unwrap().read(cx).is_wobbling(), enabled);
+        });
+        assert_eq!(board_snapshot(&gallery, cx), before);
+        cx.simulate_keystrokes("escape");
+        cx.simulate_mouse_up(to, Left, Modifiers::none());
+        assert_eq!(board_snapshot(&gallery, cx), before);
+        gallery.update_in(cx, |g, window, cx| g.open_settings(window, cx));
+        cx.run_until_parked();
+        click_on(cx, "wobbly-windows");
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+    }
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn board_pan_is_not_a_context_click_or_an_image_move(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let dir = pictures(&["One", "Two", "Three"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a b");
+    cx.run_until_parked();
+    click_on(cx, "board-item-0");
+    let selection = gallery.read_with(cx, |g, _| g.selection.clone());
+    let image = cx.debug_bounds("board-item-1").unwrap().center();
+    let delta = point(px(43.), px(-31.));
+    let before = board_snapshot(&gallery, cx);
+    cx.simulate_mouse_down(image, MouseButton::Right, Modifiers::none());
+    cx.simulate_mouse_move(image + delta, MouseButton::Right, Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(image + delta, MouseButton::Right, Modifiers::none());
+    assert_eq!(board_snapshot(&gallery, cx), before, "Esc rolls back a right-drag");
+    drag_on_board(cx, image, image + delta, MouseButton::Right, Modifiers::none());
+    gallery.read_with(cx, |g, _| {
+        assert_eq!(g.selection, selection);
+        assert!(g.menu.is_none());
+    });
+    let after = board_snapshot(&gallery, cx);
+    assert_eq!(before.mode, after.mode);
+    assert_eq!(before.spots, after.spots);
+    assert!((after.view.unwrap().x - before.view.unwrap().x - 43.).abs() < 0.1);
+    assert!((after.view.unwrap().y - before.view.unwrap().y + 31.).abs() < 0.1);
+
+    click_on(cx, "board-hand");
+    drag_on_board(cx, image + delta, image, MouseButton::Left, Modifiers::none());
+    assert_eq!(board_snapshot(&gallery, cx), before);
+    drag_on_board(cx, image, image + delta, MouseButton::Middle, Modifiers::none());
+    assert_eq!(board_snapshot(&gallery, cx), after);
+
+    cx.simulate_mouse_down(image + delta, MouseButton::Right, Modifiers::none());
+    gallery.read_with(cx, |g, _| assert!(g.menu.is_none(), "wait for release before showing the menu"));
+    cx.simulate_mouse_up(image + delta + point(px(1.), px(1.)), MouseButton::Right, Modifiers::none());
+    gallery.read_with(cx, |g, _| {
+        assert!(g.menu.is_some(), "a two-pixel wobble still counts as a click");
+        assert_ne!(g.selection, selection);
+    });
+    assert_eq!(board_snapshot(&gallery, cx), after);
+    cx.simulate_keystrokes("escape v");
+    let empty = cx.debug_bounds("board-stage").unwrap().origin + point(px(8.), px(8.));
+    drag_on_board(cx, empty, empty, MouseButton::Right, Modifiers::none());
+    gallery.read_with(cx, |g, _| assert!(g.menu.is_some()));
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn board_marquee_group_edit_undo_and_cancel(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point, px};
+
+    let dir = pictures(&["One", "Two", "Three", "Four"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a b");
+    cx.run_until_parked();
+    let stage = cx.debug_bounds("board-stage").unwrap();
+    let first = cx.debug_bounds("board-item-0").unwrap();
+    let second = cx.debug_bounds("board-item-1").unwrap();
+    let last = cx.debug_bounds("board-item-3").unwrap();
+    let before = board_snapshot(&gallery, cx);
+    cx.simulate_click(stage.origin + point(px(6.), px(6.)), Modifiers::none());
+    gallery.read_with(cx, |g, _| assert!(g.selection.is_empty()));
+    assert_eq!(cx.debug_bounds("board-stage").unwrap(), stage, "clearing selection should not reflow the board");
+    drag_on_board(cx, stage.origin + point(px(6.), px(6.)), first.center(), Left, Modifiers::none());
+    gallery.read_with(cx, |g, _| assert_eq!(g.selection.len(), 1, "Select can start a marquee in empty space"));
+    click_on(cx, "board-box");
+    drag_on_board(cx, second.center(), first.center(), Left, Modifiers::none());
+    gallery.read_with(cx, |g, _| assert_eq!(g.selection.len(), 2));
+    let small = point(px(10.), px(10.));
+    drag_on_board(cx, last.center(), last.center() + small, Left, Modifiers::shift());
+    gallery.read_with(cx, |g, _| assert_eq!(g.selection.len(), 3));
+    drag_on_board(cx, last.center(), last.center() + small, Left, Modifiers::control());
+    gallery.read_with(cx, |g, _| assert_eq!(g.selection.len(), 2));
+    assert_eq!(board_snapshot(&gallery, cx), before);
+
+    cx.simulate_keystrokes("v");
+    let end = first.center() + point(px(39.), px(23.));
+    cx.simulate_mouse_down(first.center(), Left, Modifiers::none());
+    cx.simulate_mouse_move(end, Left, Modifiers::none());
+    cx.simulate_keystrokes("escape");
+    cx.simulate_mouse_up(end, Left, Modifiers::none());
+    assert_eq!(board_snapshot(&gallery, cx), before, "Esc cancels just the gesture");
+    drag_on_board(cx, first.center(), end, Left, Modifiers::none());
+    let moved = board_snapshot(&gallery, cx);
+    assert_eq!(moved.mode, "free");
+    assert_eq!(moved.spots.len(), 4);
+    assert_eq!(moved.z_order.len(), 2);
+    assert_eq!(moved.view, before.view);
+    let view = moved.view.unwrap();
+    for (n, original) in [first, second].iter().enumerate() {
+        let spot = moved.spots[&moved.z_order[n]];
+        let x = original.origin.x - stage.origin.x;
+        let y = original.origin.y - stage.origin.y;
+        assert!((view.x + spot.x * view.s - x.as_f32() as f64 - 39.).abs() < 1.);
+        assert!((view.y + spot.y * view.s - y.as_f32() as f64 - 23.).abs() < 1.);
+    }
+    assert_eq!(cx.debug_bounds("board-item-1").unwrap(), last, "unselected images stay in place");
+    cx.simulate_keystrokes("ctrl-z");
+    assert_eq!(board_snapshot(&gallery, cx), before);
+    click_on(cx, "board-redo");
+    assert_eq!(board_snapshot(&gallery, cx), moved);
+    cx.simulate_keystrokes("shift-right");
+    let nudged = board_snapshot(&gallery, cx);
+    for (id, spot) in &moved.spots {
+        let dx = if moved.z_order.contains(id) { 10. } else { 0. };
+        assert_eq!(nudged.spots[id].x, spot.x + dx);
+    }
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn board_tools_zoom_snap_and_resize_only_the_board_selection(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point, px};
+
+    let dir = pictures(&["One", "Two", "Three"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |g, cx| {
+        g.set_selection(["picture0".into(), "picture1".into()].into(), cx);
+        g.toggle_board(cx);
+    });
+    cx.run_until_parked();
+    click_on(cx, "board-item-0");
+    let id = gallery.read_with(cx, |g, _| g.single().unwrap().id.clone());
+    let start = board_snapshot(&gallery, cx);
+    let at = cx.debug_bounds("board-item-0").unwrap().center();
+    cx.simulate_event(gpui::ScrollEvent {
+        position: at,
+        delta: gpui::ScrollDelta::Lines(point(0., 3.)),
+        ..Default::default()
+    });
+    let zoomed = cx.debug_bounds("board-item-0").unwrap();
+    let scale = board_snapshot(&gallery, cx).view.unwrap().s;
+    assert!((scale - 1.1 * start.view.unwrap().s).abs() < 0.002, "one wheel notch zooms one step");
+    assert!((zoomed.center().x - at.x).abs() <= px(1.) && (zoomed.center().y - at.y).abs() <= px(1.));
+    cx.simulate_keystrokes("f");
+    assert!(board_snapshot(&gallery, cx).view.unwrap().s > start.view.unwrap().s);
+    cx.simulate_keystrokes("home");
+    assert_eq!(board_snapshot(&gallery, cx), start);
+    cx.simulate_keystrokes("z");
+    let at = cx.debug_bounds("board-item-0").unwrap().center();
+    drag_on_board(cx, at, at + point(px(30.), px(40.)), Left, Modifiers::none());
+    assert_eq!(board_snapshot(&gallery, cx).view.unwrap().s, 4.);
+    cx.simulate_keystrokes("ctrl-0");
+    assert_eq!(board_snapshot(&gallery, cx).view.unwrap().s, 1.);
+    cx.simulate_keystrokes("home v g");
+    let end = at + point(px(23.), px(34.));
+    drag_on_board(cx, at, end, Left, Modifiers::none());
+    let moved = board_snapshot(&gallery, cx).spots[&id];
+    assert_eq!(moved.x % 16., 0.);
+    assert_eq!(moved.y % 16., 0.);
+    let handle = cx.debug_bounds("board-resize-1").unwrap().center();
+    drag_on_board(cx, handle, handle + point(px(32.), px(4.)), Left, Modifiers::shift());
+    let resized = board_snapshot(&gallery, cx).spots[&id];
+    assert!(resized.w > moved.w);
+    assert!((resized.w / resized.h - moved.w / moved.h).abs() < 0.002);
+    cx.simulate_keystrokes("ctrl-z ctrl-a");
+    assert_eq!(board_snapshot(&gallery, cx).spots[&id], moved);
+    gallery.read_with(cx, |g, _| assert_eq!(g.selection.len(), 2, "Ctrl+A excludes pictures outside the board"));
 }
 
 /// Does `run` to the floating board in `window`.
@@ -212,10 +576,62 @@ fn with_overlay<R>(
 }
 
 #[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn floating_board_gestures_save_only_on_release_and_survive_docking(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton, point, px};
+
+    let dir = pictures(&["One", "Two"]);
+    let library = Library::open(dir.path());
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |g, cx| g.new_folder(None, cx));
+    cx.run_until_parked();
+    let folder = gallery.read_with(cx, |g, _| g.folders[0].id.clone());
+    gallery.update(cx, |g, cx| {
+        g.add_to_folder(vec!["picture0".into(), "picture1".into()], &folder, cx);
+        g.set_view(second_media_brain::query::View::Folder(folder.clone()), cx);
+        g.float_board(cx);
+    });
+    cx.run_until_parked();
+    let floating = gallery.read_with(cx, |g, _| g.floating[0]);
+    let mut board = VisualTestContext::from_window(floating, cx);
+    let at = board.debug_bounds("board-item-0").unwrap().center();
+    let moved = at + point(px(21.), px(16.));
+    board.simulate_mouse_down(at, MouseButton::Left, Modifiers::none());
+    board.simulate_mouse_move(moved, MouseButton::Left, Modifiers::none());
+    assert!(library.read_board(&folder).is_err(), "don't write preview positions to the folder");
+    board.simulate_mouse_up(moved, MouseButton::Left, Modifiers::none());
+    let first = library.read_board(&folder).unwrap();
+    assert_eq!(first.z_order, ["picture0"]);
+    board.simulate_keystrokes("ctrl-z");
+    assert_ne!(library.read_board(&folder).unwrap().spots, first.spots);
+    board.simulate_keystrokes("ctrl-shift-z");
+    assert_eq!(library.read_board(&folder).unwrap(), first);
+
+    // Releasing over the title strip must still finish the pan, not move the image or open a menu.
+    let to = point(moved.x + px(22.), px(12.));
+    drag_on_board(&mut board, moved, to, MouseButton::Right, Modifiers::none());
+    let panned = library.read_board(&folder).unwrap();
+    assert_eq!(panned.spots, first.spots);
+    assert!((panned.view.unwrap().x - first.view.unwrap().x - 22.).abs() < 0.1);
+    with_overlay(floating, cx, |overlay, window, cx| overlay.dock(window, cx));
+    cx.run_until_parked();
+    assert_eq!(board_snapshot(&gallery, cx), panned);
+    // Creating the folder left keyboard focus in its name field. A tool click must take it back.
+    click_on(cx, "board-select");
+    cx.simulate_keystrokes("home");
+    let fitted = board_snapshot(&gallery, cx);
+    assert_ne!(fitted.view, panned.view);
+    assert!(cx.simulate_close());
+    assert_eq!(library.read_board(&folder).unwrap(), fitted);
+}
+
+#[gpui::test]
 fn a_board_floats_in_a_window_of_its_own_and_comes_back(cx: &mut TestAppContext) {
     let dir = pictures(&["One", "Two", "Three"]);
     let (root, cx) = open(&dir, cx);
     let gallery = gallery(&root, cx);
+    gallery.update(cx, |gallery, _| gallery.prefs.float.opacity = 1.);
 
     cx.simulate_keystrokes("ctrl-a shift-b");
     let floating = gallery.read_with(cx, |gallery, _| {
@@ -226,9 +642,9 @@ fn a_board_floats_in_a_window_of_its_own_and_comes_back(cx: &mut TestAppContext)
     assert_eq!(cx.windows().len(), 2, "the board has a window of its own");
 
     let mut board = VisualTestContext::from_window(floating[0], cx);
-    board.simulate_keystrokes("[ [");
+    board.simulate_keystrokes("] [ [");
     let opacity = with_overlay(floating[0], cx, |overlay, _, _| overlay.look().opacity);
-    assert!((opacity - 0.8).abs() < 1e-3, "two steps fainter: {opacity}");
+    assert!((opacity - 0.8).abs() < 1e-3, "two steps down from a solid background: {opacity}");
 
     with_overlay(floating[0], cx, |overlay, window, cx| overlay.dock(window, cx));
     cx.run_until_parked();
@@ -248,6 +664,44 @@ fn a_board_floats_in_a_window_of_its_own_and_comes_back(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn only_the_floating_canvas_changes_opacity(cx: &mut TestAppContext) {
+    use super::theme::{RAISED, STAGE, fade, paint};
+
+    let dir = pictures(&["One", "Two"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |gallery, _| gallery.prefs.float = super::Float::default());
+    cx.simulate_keystrokes("ctrl-a shift-b");
+    let window = gallery.read_with(cx, |gallery, _| gallery.floating[0]);
+    let mut board = VisualTestContext::from_window(window, cx);
+    let check = |cx: &mut VisualTestContext, background: f32| {
+        with_overlay(window, cx, |overlay, window, _| {
+            assert_eq!(overlay.look().opacity, background);
+            let fills: Vec<_> = window.painted_quads().iter().filter_map(|quad| quad.background.as_solid()).collect();
+            // The test pictures have no files. The two opaque image placeholders must not inherit canvas alpha.
+            assert_eq!(fills.iter().filter(|&&color| color == paint(RAISED)).count(), 2);
+            assert!(!fills.contains(&paint(STAGE)), "no opaque canvas behind the floating board");
+            if background > 0. {
+                assert!(fills.contains(&fade(STAGE, background)));
+            }
+        });
+    };
+    check(cx, 0.);
+    board.simulate_keystrokes("] ] ] ] ]");
+    check(cx, 0.5);
+    board.simulate_keystrokes("[ [ [ [ [ [");
+    check(cx, 0.);
+    with_overlay(window, cx, |overlay, window, cx| overlay.dock(window, cx));
+    cx.run_until_parked();
+    cx.update(|window, _| {
+        assert!(
+            window.painted_quads().iter().any(|quad| quad.background.as_solid() == Some(paint(STAGE))),
+            "the docked board has its usual opaque canvas"
+        );
+    });
+}
+
+#[gpui::test]
 fn the_gallery_takes_clicks_back_from_a_floating_board(cx: &mut TestAppContext) {
     let dir = pictures(&["One", "Two"]);
     let (root, cx) = open(&dir, cx);
@@ -259,7 +713,7 @@ fn the_gallery_takes_clicks_back_from_a_floating_board(cx: &mut TestAppContext) 
     assert!(with_overlay(floating[0], cx, |overlay, _, _| overlay.lets_clicks_through()));
     gallery.read_with(cx, |gallery, _| assert!(gallery.status.contains("Ctrl+Shift+T"), "it says how to undo it"));
 
-    gallery.update(cx, |gallery, cx| gallery.take_clicks_back(cx));
+    cx.simulate_keystrokes("ctrl-shift-t");
     assert!(!with_overlay(floating[0], cx, |overlay, _, _| overlay.lets_clicks_through()));
     gallery.read_with(cx, |gallery, _| assert_eq!(gallery.status.as_ref(), "The floating board takes clicks again"));
 }
@@ -309,16 +763,15 @@ fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestApp
     use std::sync::mpsc::sync_channel;
 
     use second_media_brain::{
-        api::{Ask, Destination},
-        store::{NewItem, Store},
+        api::Ask,
+        store::{Media, NewItem, Store},
     };
 
     let dir = library(&["Alpha"]);
     let (root, cx) = open(&dir, cx);
     let gallery = gallery(&root, cx);
     let (answer, answered) = sync_channel(1);
-    let destination = Destination { id: None, path: "Inbox / Web".into() };
-    gallery.update(cx, |gallery, cx| gallery.answer(Ask::Prepare(destination, answer), cx));
+    gallery.update(cx, |gallery, cx| gallery.answer(Ask::Prepare("Inbox / Web".into(), answer), cx));
     let ready = answered.recv().unwrap().unwrap();
     gallery.read_with(cx, |gallery, _| {
         let web = gallery.folders.iter().find(|folder| folder.name == "Web").expect("the folder named is made");
@@ -329,7 +782,12 @@ fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestApp
     gallery.update(cx, |gallery, cx| gallery.answer(Ask::Library(answer), cx));
     assert_eq!(answered.recv().unwrap().expect("a library is open").folders.len(), 2);
 
-    let saved = NewItem { name: "From Chrome".into(), ..NewItem::default() };
+    let saved = NewItem {
+        name: "From Chrome".into(),
+        ext: "png".into(),
+        media: Some(Media::Bytes(png())),
+        ..NewItem::default()
+    };
     let tile = Store::open(&ready.root).add(saved, ready.folder.as_deref()).unwrap();
     let elsewhere = Ask::Added { root: dir.path().join("another library"), tiles: vec![tile.clone()] };
     gallery.update(cx, |gallery, cx| gallery.answer(elsewhere, cx));
@@ -348,6 +806,6 @@ fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestApp
 
     let (empty, cx) = cx.add_window_view(|window, cx| Root::new(None, window, cx));
     let (answer, answered) = sync_channel(1);
-    empty.update_in(cx, |root, window, cx| root.answer(Ask::Library(answer), window, cx));
+    empty.update(cx, |root, cx| root.answer(Ask::Library(answer), cx));
     assert!(answered.recv().is_err(), "without a library, the question goes unanswered");
 }

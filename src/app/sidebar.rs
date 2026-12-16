@@ -98,12 +98,21 @@ impl Sidebar {
         cx: &Context<Self>,
     ) -> Stateful<Div> {
         let on = gallery.query.view == target;
-        row(id, 0, on).child(div().flex_1().child(label)).child(counter(count)).on_click(cx.listener(
-            move |this, _, _, cx| {
+        let symbol = match target {
+            View::All => Icon::Images,
+            View::Uncategorized => Icon::Inbox,
+            View::Untagged => Icon::Tag,
+            View::Trash => Icon::Trash,
+            View::Folder(_) | View::Tag(_) => unreachable!("folders and tags have their own rows"),
+        };
+        row(id, on)
+            .child(icon(symbol, 17., if on { ACCENT_TEXT } else { DIM }))
+            .child(div().flex_1().child(label))
+            .child(counter(count))
+            .on_click(cx.listener(move |this, _, _, cx| {
                 let target = target.clone();
                 this.with_gallery(cx, |gallery, cx| gallery.set_view(target, cx));
-            },
-        ))
+            }))
     }
 
     fn folder_rows(&self, gallery: &Gallery, cx: &Context<Self>) -> Vec<AnyElement> {
@@ -122,21 +131,25 @@ impl Sidebar {
                 let (toggle, select, menu, drop, nest) = (id.clone(), id.clone(), id.clone(), id.clone(), id.clone());
                 let chevron = div()
                     .id(("chevron", at))
-                    .w(px(14.))
+                    .w(px(16.))
+                    .h(px(26.))
                     .flex_shrink_0()
-                    .text_xs()
-                    .text_color(paint(FAINT))
-                    .hover(|style| style.text_color(paint(TEXT)))
+                    .flex()
+                    .items_center()
+                    .justify_center()
                     .when(has_children, |chevron| {
-                        chevron.child(if open { "\u{25be}" } else { "\u{25b8}" }).on_click(cx.listener(
-                            move |this, _: &ClickEvent, _, cx| {
+                        chevron
+                            .corner(5.)
+                            .hover(|s| s.bg(paint(HOVER)))
+                            .child(icon(if open { Icon::Down } else { Icon::Right }, 14., DIM))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                                 cx.stop_propagation();
                                 let folder = toggle.clone();
                                 this.with_gallery(cx, |gallery, cx| gallery.toggle_expanded(&folder, cx));
-                            },
-                        ))
+                            }))
                     });
-                let dot = div().flex_shrink_0().size(px(8.)).circular().bg(swatch(folder.color.as_deref(), FAINT));
+                let symbol = icon(Icon::Folder, 17., DIM)
+                    .text_color(swatch(folder.color.as_deref(), if on { ACCENT_TEXT } else { DIM }));
                 let label = match renaming {
                     Some(input) => div().flex_1().min_w_0().child(input).into_any_element(),
                     None => div()
@@ -148,10 +161,9 @@ impl Sidebar {
                         .child(folder.name.clone())
                         .into_any_element(),
                 };
-                row(("folder", at), depth, on)
-                    .pl(px(2. + depth as f32 * 14.))
-                    .child(chevron)
-                    .child(dot)
+                row(("folder", at), on)
+                    .pl(px((depth.min(6) * 14) as f32))
+                    .child(div().flex().items_center().flex_shrink_0().child(chevron).child(symbol))
                     .child(label)
                     .child(counter(count))
                     .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
@@ -202,8 +214,8 @@ impl Sidebar {
             .map(|(index, (tag, count))| {
                 let on = matches!(&gallery.query.view, View::Tag(have) if have.eq_ignore_ascii_case(tag));
                 let (select, drop) = (tag.clone(), tag.clone());
-                row(("tag", index), 0, on)
-                    .child(div().text_color(paint(FAINT)).child("#"))
+                row(("tag", index), on)
+                    .child(icon(Icon::Hash, 16., if on { ACCENT_TEXT } else { FAINT }))
                     .child(
                         div()
                             .flex_1()
@@ -237,7 +249,7 @@ impl Render for Sidebar {
         let Some(gallery) = read(&self.gallery, cx) else { return div().id("sidebar") };
         let stats = gallery.stats;
         let library = vec![
-            self.view_row(gallery, "view-all", "All", stats.all, View::All, cx),
+            self.view_row(gallery, "view-all", "All media", stats.all, View::All, cx),
             self.view_row(gallery, "view-uncategorized", "Uncategorized", stats.uncategorized, View::Uncategorized, cx),
             self.view_row(gallery, "view-untagged", "Untagged", stats.untagged, View::Untagged, cx),
             self.view_row(gallery, "view-trash", "Trash", stats.trash, View::Trash, cx)
@@ -260,31 +272,45 @@ impl Render for Sidebar {
             .size_full()
             .flex()
             .flex_col()
-            .border_r_1()
-            .border_color(paint(BORDER))
-            .bg(paint(PANEL))
             .child(
                 div()
-                    .h(px(super::TOOLBAR))
+                    .h(px(super::INSET + super::TOOLBAR))
+                    .pt(px(6.))
                     .px(px(10.))
                     .flex()
-                    .flex_row()
                     .flex_shrink_0()
                     .items_center()
-                    .border_b_1()
-                    .border_color(paint(BORDER))
                     .child(
                         div()
                             .id("app-menu")
-                            .px(px(6.))
-                            .py(px(4.))
-                            .corner(6.)
+                            .w_full()
+                            .h(px(42.))
+                            .px(px(8.))
+                            .flex()
+                            .gap(px(9.))
+                            .items_center()
+                            .corner(10.)
                             .cursor_pointer()
                             .font_weight(FontWeight::SEMIBOLD)
-                            .hover(|style| style.bg(paint(HOVER)))
-                            .child("Second Media Brain  \u{25be}")
-                            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                                let position = event.position();
+                            .hover(|style| style.bg(fade(TEXT, 0.06)))
+                            .child(mark(32.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .whitespace_nowrap()
+                                    .overflow_hidden()
+                                    .text_ellipsis()
+                                    .child("Second Media Brain"),
+                            )
+                            .child(icon(Icon::Down, 15., DIM))
+                            .tooltip(hint(format!(
+                                "{}  ·  {}",
+                                gallery.library_path().display(),
+                                human_size(stats.bytes)
+                            )))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let position = gpui::point(px(10.), px(super::INSET + super::TOOLBAR - 2.));
                                 this.with_gallery(cx, |gallery, cx| gallery.open_menu(MenuKind::App, position, cx));
                             })),
                     ),
@@ -295,22 +321,21 @@ impl Render for Sidebar {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
-                    .px(px(8.))
+                    .px(px(10.))
                     .pb(px(12.))
                     .flex()
                     .flex_col()
                     .gap(px(1.))
-                    .child(
-                        div()
-                            .flex()
-                            .justify_between()
-                            .child(heading("LIBRARY"))
-                            .child(heading(human_size(stats.bytes))),
-                    )
+                    .pt(px(6.))
                     .children(library)
                     .child(
                         div()
                             .id("folders-heading")
+                            .flex_shrink_0()
+                            .mt(px(12.))
+                            .h(px(34.))
+                            .pl(px(10.))
+                            .pr(px(2.))
                             .flex()
                             .flex_row()
                             .items_center()
@@ -320,19 +345,19 @@ impl Render for Sidebar {
                             .on_drop(cx.listener(|this, dragged: &DraggedFolder, _, cx| {
                                 this.with_gallery(cx, |gallery, cx| gallery.move_folder(&dragged.id, None, cx));
                             }))
-                            .child(heading("FOLDERS"))
+                            .child(section("Folders"))
                             .child(
-                                div()
-                                    .id("folder-new")
-                                    .px(px(8.))
-                                    .corner(4.)
-                                    .cursor_pointer()
-                                    .text_color(paint(DIM))
-                                    .hover(|style| style.text_color(paint(TEXT)).bg(paint(HOVER)))
-                                    .child("+")
-                                    .on_click(cx.listener(|this, _, _, cx| {
+                                tool(
+                                    "folder-new",
+                                    Icon::Plus,
+                                    "New folder",
+                                    false,
+                                    cx.listener(|this, _, _, cx| {
                                         this.with_gallery(cx, |gallery, cx| gallery.new_folder(None, cx))
-                                    })),
+                                    }),
+                                )
+                                .min_w(px(28.))
+                                .h(px(28.)),
                             ),
                     )
                     .children(folders)
@@ -347,7 +372,7 @@ impl Render for Sidebar {
                                 .text_xs()
                                 .text_color(paint(FAINT))
                                 .hover(|style| style.text_color(paint(TEXT)))
-                                .child("+ Create your first folder")
+                                .child("Create your first folder")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.with_gallery(cx, |gallery, cx| gallery.new_folder(None, cx))
                                 })),
@@ -358,21 +383,19 @@ impl Render for Sidebar {
                             div()
                                 .id("tags-heading")
                                 .flex()
-                                .flex_row()
+                                .flex_shrink_0()
                                 .items_center()
-                                .justify_between()
+                                .gap(px(4.))
+                                .mt(px(12.))
+                                .h(px(34.))
+                                .px(px(10.))
                                 .cursor_pointer()
-                                .corner(6.)
-                                .hover(|style| style.bg(paint(HOVER)))
-                                .child(heading(format!("{}  TAGS", if tags_open { "\u{25be}" } else { "\u{25b8}" })))
-                                .child(
-                                    div()
-                                        .pr(px(8.))
-                                        .pt(px(8.))
-                                        .text_xs()
-                                        .text_color(paint(FAINT))
-                                        .child(tag_count.to_string()),
-                                )
+                                .corner(8.)
+                                .hover(|style| style.bg(fade(TEXT, 0.05)))
+                                .child(section("Tags"))
+                                .child(icon(if tags_open { Icon::Down } else { Icon::Right }, 13., FAINT))
+                                .child(div().flex_1())
+                                .child(div().text_xs().text_color(paint(FAINT)).child(tag_count.to_string()))
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.with_gallery(cx, |gallery, cx| gallery.toggle_tags(cx))
                                 })),
@@ -380,24 +403,72 @@ impl Render for Sidebar {
                     })
                     .children(tags),
             )
+            .child(
+                div()
+                    .flex()
+                    .flex_shrink_0()
+                    .items_center()
+                    .gap(px(5.))
+                    .mx(px(12.))
+                    .pt(px(10.))
+                    .pb(px(12.))
+                    .border_t_1()
+                    .border_color(paint(BORDER))
+                    .child(
+                        tool(
+                            "import",
+                            Icon::Plus,
+                            "Import files   Ctrl+O",
+                            false,
+                            cx.listener(|this, _, _, cx| {
+                                this.with_gallery(cx, |gallery, cx| gallery.import_dialog(cx))
+                            }),
+                        )
+                        .px(px(10.))
+                        .bg(fade(TEXT, 0.06))
+                        .child("Import"),
+                    )
+                    .child(div().flex_1())
+                    .child(tool(
+                        "help",
+                        Icon::Keyboard,
+                        "Keyboard shortcuts   ?",
+                        false,
+                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.show_help(cx))),
+                    ))
+                    .child(tool(
+                        "appearance",
+                        Icon::Settings,
+                        "Appearance",
+                        false,
+                        cx.listener(|this, _, window, cx| {
+                            this.with_gallery(cx, |gallery, cx| gallery.open_settings(window, cx))
+                        }),
+                    )),
+            )
     }
 }
 
-fn row(id: impl Into<ElementId>, depth: usize, on: bool) -> Stateful<Div> {
+fn section(label: &'static str) -> Div {
+    div().text_xs().font_weight(FontWeight::SEMIBOLD).text_color(paint(DIM)).child(label)
+}
+
+fn row(id: impl Into<ElementId>, on: bool) -> Stateful<Div> {
     div()
         .id(id)
         .flex()
         .flex_row()
         .flex_shrink_0()
         .items_center()
-        .gap(px(6.))
-        .h(px(28.))
-        .pl(px(8. + depth as f32 * 14.))
-        .pr(px(8.))
-        .corner(6.)
+        .gap(px(9.))
+        .h(px(32.))
+        .pl(px(16.))
+        .pr(px(10.))
+        .corner(8.)
         .cursor_pointer()
-        .when(on, |row| row.bg(paint(ACTIVE)).text_color(paint(TEXT)))
-        .when(!on, |row| row.text_color(paint(ROW)).hover(|style| style.bg(paint(HOVER))))
+        .text_size(px(13.5))
+        .when(on, |row| row.bg(paint(ACTIVE)).text_color(paint(TEXT)).font_weight(FontWeight::MEDIUM))
+        .when(!on, |row| row.text_color(paint(ROW)).hover(|style| style.bg(fade(TEXT, 0.065)).text_color(paint(TEXT))))
 }
 
 fn counter(count: usize) -> Div {
