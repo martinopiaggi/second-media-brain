@@ -50,7 +50,7 @@ impl Fit {
     }
 }
 
-fn is_video(path: &Path) -> bool {
+pub(crate) fn is_video(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .is_some_and(|ext| crate::store::kind_of(&ext.to_ascii_lowercase()) == "video")

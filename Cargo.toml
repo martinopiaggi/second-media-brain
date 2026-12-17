@@ -34,6 +34,11 @@ gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features =
 raw-window-handle = "0.6"
 x11rb = { version = "0.13", features = ["shape"] }
 
+# Compile Metal shaders at runtime so a build only needs the Xcode Command Line Tools.
+[target.'cfg(target_os = "macos")'.dependencies]
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["runtime_shaders"] }
+raw-window-handle = "0.6"
+
 [target.'cfg(windows)'.dependencies]
 raw-window-handle = "0.6"
 # For the callback the Media Engine needs (`#[implement]`), which the windows crate's code refers to by this name.
@@ -52,7 +57,7 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-[target.'cfg(target_os = "linux")'.build-dependencies]
+[target.'cfg(any(target_os = "linux", target_os = "macos"))'.build-dependencies]
 cc = "1"
 
 [target.'cfg(windows)'.build-dependencies]

@@ -222,7 +222,11 @@ mod imp {
 #[path = "video/linux.rs"]
 mod imp;
 
-#[cfg(not(any(windows, has_mpv)))]
+#[cfg(target_os = "macos")]
+#[path = "video/macos.rs"]
+pub(crate) mod imp;
+
+#[cfg(not(any(windows, has_mpv, target_os = "macos")))]
 mod imp {
     use std::path::Path;
 

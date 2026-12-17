@@ -7,6 +7,23 @@ cargo run --release -- "C:\path\to\library"
 cargo run --release -- --check
 ```
 
+## macOS
+
+Download [Second-Media-Brain-macOS-universal.zip](https://github.com/martinopiaggi/second-media-brain/releases/latest/download/Second-Media-Brain-macOS-universal.zip), unzip it and drag **Second Media Brain.app** into Applications. The bundle targets macOS 13 or later on Intel and Apple silicon. It is ad-hoc signed, not notarized. If Gatekeeper blocks it, verify the ZIP against `SHA256SUMS.txt` before using **System Settings → Privacy & Security → Open Anyway**.
+
+Use Command for the Ctrl shortcuts below (Option for Alt). Command+W closes the active window; Command+Q quits. Preferences and the extension token are in `~/Library/Application Support/Second Media Brain`, thumbnails in `~/Library/Caches/Second Media Brain/thumbs`. Video support depends on the codecs available to AVFoundation.
+
+To build the universal ZIP on a Mac with Rust, Git and the Xcode Command Line Tools:
+
+```sh
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+./packaging/build-macos.sh
+```
+
+The script builds both architectures, combines them, generates the icon, signs and verifies the app, and writes the ZIP to `target/installer/`. Set `BUILD_NUMBER` to override the Git commit count or build from a source archive.
+
+## Windows
+
 To make an installer:
 
 ```
@@ -15,7 +32,9 @@ powershell -File packaging/build-installer.ps1
 
 It writes `target\installer\Second-Media-Brain-<version>-x64.msi`, a per-user installer that needs no administrator rights: the app goes in `%LOCALAPPDATA%\Programs\Second Media Brain`, with an entry in the Start menu and one in Settings, Apps, which uninstalls it. A newer build installs over an older one. Uninstalling leaves the preferences and thumbnails in `%LOCALAPPDATA%\Second Media Brain`. Building it needs the .NET SDK (WiX 5 comes as a tool of this repository, restored into the NuGet cache). The MSI is for x64, which Windows on ARM runs through emulation; it isn't signed, so SmartScreen may warn the first time. The icon master is `assets/icons/brain-1024.png`. After replacing it, run `powershell -File assets/icons/generate-icon.ps1` to refresh the embedded app, Windows and browser extension icons.
 
-Every push to `main` builds the same installer on GitHub and publishes it as a release (`.github/workflows/release.yml`), private like the repository. The newest is always at <https://github.com/martinopiaggi/second-media-brain/releases/latest/download/Second-Media-Brain-x64.msi> for an account that can see this repository; the Releases page keeps the earlier ones. Pushes that change only Markdown make no release.
+The [latest x64 installer](https://github.com/martinopiaggi/second-media-brain/releases/latest/download/Second-Media-Brain-x64.msi) and earlier releases are private like the repository.
+
+## Libraries
 
 A library is either the new layout (`metadata/` and `files/`) or the old one (`library.db` and `thumbs/`). Without an argument the app opens `SECOND_MEDIA_BRAIN_LIBRARY`, else the library it opened last, else, when it runs from this checkout, the one `../abacus/data/data-location.json` points to. With none of these, or when the library is missing, it asks for one: open a library, or make a new one in an empty folder. Edits are written straight to the library, in the same shape the web app writes them.
 
@@ -33,7 +52,7 @@ Upgrading from Abacus keeps your library, preferences, extension token and thumb
 - **Drag tiles** onto a folder, a subfolder card or a tag to file them, onto Trash to trash them, out of the window to copy the files.
 - **Right-click** on items, folders and the grid for every command that applies there.
 - **Viewer:** step through items with the arrow keys or the arrows beside the item count. Drag with the left, right or middle button to pan, even at fit. Scroll to zoom around the pointer or use + and −. Double-click to zoom in or return to fit. F fits and recenters; click the percentage or press Ctrl+0 for 100%. Higher-resolution stills load as needed; GIFs play. AVIF and HEIC show the still Windows makes of them; Enter opens an item in the default app.
-- **Videos** play in the viewer, looping, with their sound, using Windows Media Engine or Linux libmpv. On Linux, install the libmpv development package and pkg-config before building, and FFmpeg for thumbnails. The clips X makes of GIFs play muted. A click or K plays and pauses, M mutes, a click along the bar at the bottom jumps there.
+- **Videos** play in the viewer, looping, with their sound, using Windows Media Engine, macOS AVFoundation or Linux libmpv. On Linux, install the libmpv development package and pkg-config before building, and FFmpeg for thumbnails. The clips X makes of GIFs play muted. A click or K plays and pauses, M mutes, a click along the bar at the bottom jumps there.
 - **Telegram inbox:** with the companion importer running on the PC, SQLite libraries beside a `telegram-inbox/` directory pick up newly indexed Telegram photos and videos without reopening the gallery. The VPS writes media and delivery manifests, not the database.
 - **Boards:** press B in a folder to open its saved board, or select several items first for a temporary board. Waterfall and Grid lay out the images automatically. Moving or resizing an image switches to Free without rearranging the others. Folder boards save the layout, positions and camera in the web app's format.
   - **Navigate:** right-drag or middle-drag anywhere to pan, including over an image. A right-click without dragging opens the context menu. Hand (H) pans with the left button too. Scroll to zoom at the pointer. Zoom (Z) lets you click to zoom in, Alt-click to zoom out or draw a box around an area. F frames the selection, Home fits everything and Ctrl+0 resets the zoom to 100%.
@@ -41,7 +60,7 @@ Upgrading from Abacus keeps your library, preferences, extension token and thumb
   - **Wobbly windows:** board images bend as you drag and spring back on release. The effect also follows floating boards where the desktop reports window movement. It never changes the saved layout. This device-only setting is on by default; turn it off in Appearance.
   - **Fine adjustments:** G toggles 16-unit grid snapping; start a drag with Alt to bypass it. Arrow keys nudge by one unit, Shift+arrows by ten. Esc cancels an active drag. Ctrl+Z and Ctrl+Shift+Z undo and redo layout edits for the open board.
 - **Float a board over other apps** (Shift+B, or Float) as a frameless reference window. The background starts clear. Use the background button, right-click menu or `[` and `]` to change it from 0% to 100%; the pictures and controls stay opaque. Move the pointer over the board to see the bar and selection handles. Drag the bar to move the board, the edges to resize it. Double-click zooms onto a picture, decoded again from the original as it grows. Drop or paste (Ctrl+V) pictures, files or links on a folder's floating board to add them to the folder; the board follows the folder as it changes.
-  - **Pin** (T) keeps the board on top on Windows, composited X11 and Wayland desktops with layer shell. On Wayland without layer shell, use **Window…** to choose the desktop's own keep-above option if available. Dock returns the board to the gallery. The background, pin and window bounds are remembered.
+  - **Pin** (T) keeps the board on top on Windows, macOS, composited X11 and Wayland desktops with layer shell. On Wayland without layer shell, use **Window…** to choose the desktop's own keep-above option if available. Dock returns the board to the gallery. The background, pin and window bounds are remembered.
   - **Click-through** (Ctrl+Shift+T) sends clicks to the app underneath. It's separate from transparency: by default you can still right-drag the clear background to pan. Press Ctrl+Shift+T in the gallery or choose **Take clicks back** from the Second Media Brain menu to make all boards interactive again.
 - **Appearance**, in the Second Media Brain menu, as the web app's Settings, Appearance: light, dark or the system's (followed when it changes), the Classic, Graphite, Slate or Sepia theme, black for OLED screens, rounded or squared corners, and an accent, one of the web app's or any code. It is kept in the library, so the web app and every device that opens the library wear it too, and the desktop app wears what they chose. The title bar follows it. The sidebar's frosted finish is a separate, local preference: the sliders at the bottom left open Appearance. It uses compositor blur where available, a solid tint on X11, and switches off for OLED black. The media canvas stays opaque.
 - **Import:** drop files on the window, Ctrl+O, or right-click, Import: into the open folder. Ctrl+V pastes what was copied: files, a picture, or links: the photos, GIFs and videos of X posts (with the author, text and date), and pictures and videos by their address. Only pictures, GIFs and videos get in: other files, pages and notes are refused. What is already in the library is skipped.

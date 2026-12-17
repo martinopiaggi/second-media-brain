@@ -55,6 +55,8 @@ pub use extension::connect as connect_extension;
 pub use input::bindings as input_bindings;
 pub use prefs::{data_dir, remembered_library};
 pub use root::Root;
+#[cfg(target_os = "macos")]
+pub use system::macos::mac_menu;
 // Only main's Windows path, with no console to print to, calls it.
 #[cfg(windows)]
 pub use system::alert;
@@ -249,8 +251,11 @@ impl Gallery {
     /// Puts the library's appearance on the window, which is drawn again in it, title bar included.
     fn wear(&self, window: &mut Window) {
         let system_dark = matches!(window.appearance(), WindowAppearance::Dark | WindowAppearance::VibrantDark);
-        let dark = theme::wear(self.appearance, system_dark);
-        system::title_bar(window, dark);
+        let _dark = theme::wear(self.appearance, system_dark);
+        #[cfg(target_os = "macos")]
+        system::macos::title_bar(window, self.appearance.scheme);
+        #[cfg(not(target_os = "macos"))]
+        system::title_bar(window, _dark);
         window.set_background_appearance(if self.frosted() && self.can_blur {
             gpui::WindowBackgroundAppearance::Blurred
         } else {

@@ -108,7 +108,12 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
     crate::decode::decode_bytes(&output.stdout, crate::decode::Fit::Edge(edge))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
+    crate::video::imp::thumbnail(path, edge)
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 pub fn thumbnail(path: &Path, _edge: u32) -> anyhow::Result<Bgra> {
     anyhow::bail!("no thumbnailer for {} on this system", path.display())
 }

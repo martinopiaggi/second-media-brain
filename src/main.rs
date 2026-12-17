@@ -68,6 +68,8 @@ fn run() -> anyhow::Result<()> {
                 return;
             }
         };
+        #[cfg(target_os = "macos")]
+        app::mac_menu(cx, main.into());
         app::connect_extension(main, cx);
         let main = main.window_id();
         // Floating boards belong to the library in the main window: closing it closes them.

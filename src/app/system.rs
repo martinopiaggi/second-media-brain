@@ -7,6 +7,11 @@ use std::{
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
 
+#[cfg(target_os = "macos")]
+const OPENER: &str = "/usr/bin/open";
+#[cfg(not(any(windows, target_os = "macos")))]
+const OPENER: &str = "xdg-open";
+
 /// Opens a file or folder in the app the system picks for it.
 pub fn open(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
@@ -16,7 +21,7 @@ pub fn open(path: &Path) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        Command::new("xdg-open").arg(path).spawn().map(drop)
+        Command::new(OPENER).arg(path).spawn().map(drop)
     }
 }
 
@@ -31,9 +36,13 @@ pub fn reveal(path: &Path) -> io::Result<()> {
             .spawn()
             .map(drop)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     {
-        Command::new("xdg-open").arg(path.parent().unwrap_or(path)).spawn().map(drop)
+        Command::new(OPENER).args(["-R", "--"]).arg(path).spawn().map(drop)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    {
+        Command::new(OPENER).arg(path.parent().unwrap_or(path)).spawn().map(drop)
     }
 }
 
@@ -49,7 +58,7 @@ pub fn open_url(url: &str) -> io::Result<()> {
     }
     #[cfg(not(windows))]
     {
-        Command::new("xdg-open").arg(url).spawn().map(drop)
+        Command::new(OPENER).arg(url).spawn().map(drop)
     }
 }
 
@@ -84,6 +93,7 @@ fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
 
 /// Paints the title bar dark or light, as the appearance is: Windows otherwise follows the system, whatever the
 /// app wears.
+#[cfg(not(target_os = "macos"))]
 pub fn title_bar(window: &gpui::Window, dark: bool) {
     #[cfg(windows)]
     {
@@ -113,6 +123,9 @@ pub fn title_bar(window: &gpui::Window, dark: bool) {
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]
 mod x11;
 
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 /// Stacking for ordinary desktop windows. Wayland uses a layer surface instead.
 pub fn keep_on_top(window: &gpui::Window, on_top: bool) -> anyhow::Result<()> {
     #[cfg(windows)]
@@ -131,7 +144,11 @@ pub fn keep_on_top(window: &gpui::Window, on_top: bool) -> anyhow::Result<()> {
     {
         x11::keep_on_top(window, on_top)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::board_window(window, Some(on_top), None)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, on_top);
         anyhow::bail!("Use the desktop's window menu to pin this board")
@@ -169,7 +186,11 @@ pub fn click_through(window: &gpui::Window, through: bool) -> anyhow::Result<()>
     {
         x11::click_through(window, through)
     }
-    #[cfg(not(any(windows, target_os = "linux", target_os = "freebsd")))]
+    #[cfg(target_os = "macos")]
+    {
+        macos::board_window(window, None, Some(through))
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux", target_os = "freebsd")))]
     {
         let _ = (window, through);
         anyhow::bail!("This desktop doesn't support click-through")

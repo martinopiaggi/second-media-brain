@@ -8,6 +8,15 @@ const ICON: &str = "assets/icons/second-media-brain.ico";
 fn main() {
     println!("cargo::rerun-if-changed={ICON}");
     println!("cargo::rustc-check-cfg=cfg(has_mpv)");
+    #[cfg(target_os = "macos")]
+    if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        println!("cargo::rerun-if-changed=src/video/macos.m");
+        println!("cargo::rerun-if-changed=src/app/system/macos.m");
+        cc::Build::new().files(["src/video/macos.m", "src/app/system/macos.m"]).flag("-fobjc-arc").compile("smb_macos");
+        for framework in ["AppKit", "AVFoundation", "CoreMedia", "CoreVideo", "ImageIO", "Accelerate"] {
+            println!("cargo::rustc-link-lib=framework={framework}");
+        }
+    }
     #[cfg(target_os = "linux")]
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("linux") {
         println!("cargo::rerun-if-changed=src/video/mpv.c");

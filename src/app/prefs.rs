@@ -71,11 +71,11 @@ pub fn data_dir() -> PathBuf {
     if cfg!(test) {
         return std::env::temp_dir().join(format!("second-media-brain-test-{}", std::process::id()));
     }
-    // Windows: %LOCALAPPDATA%. Elsewhere: $XDG_DATA_HOME, else ~/.local/share, so nothing lands in the temp folder.
+    let home_data = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
     let base = std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
         .or_else(|| std::env::var_os("XDG_DATA_HOME").filter(|dir| !dir.is_empty()).map(PathBuf::from))
-        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".local").join("share")))
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(home_data)))
         .unwrap_or_else(std::env::temp_dir);
     second_media_brain::app_dir(&base)
 }
