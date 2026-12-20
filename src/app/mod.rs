@@ -854,7 +854,16 @@ impl Gallery {
                     Some(at) => self.tree.subtree(at).into_iter().map(|at| self.folders[at].id.clone()).collect(),
                     None => vec![id],
                 };
-                if self.report(self.store.delete_folders(&ids), "Folder deleted").is_some() {
+                let affected: Vec<_> = self
+                    .tiles
+                    .iter()
+                    .filter(|tile| tile.folders.iter().any(|id| ids.contains(id)))
+                    .map(|tile| tile.id.clone())
+                    .collect();
+                if self.edit(&affected, Field::Folders, "Removed folder assignments", |tile| {
+                    tile.folders.retain(|id| !ids.contains(id));
+                }) && self.report(self.store.delete_folders(&ids), "Folder deleted").is_some()
+                {
                     self.folders.retain(|folder| !ids.contains(&folder.id));
                 }
                 self.refresh();

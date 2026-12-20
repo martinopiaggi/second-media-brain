@@ -8,9 +8,10 @@ use super::{Gallery, Root};
 
 fn item(name: &str, created: i64) -> Item {
     Item {
+        id: format!("item{}", created - 1),
         name: name.into(),
         kind: "bookmark".into(),
-        file: None,
+        file: format!("{name} {created}.jpg"),
         mime: None,
         width: None,
         height: None,
@@ -36,12 +37,12 @@ fn item(name: &str, created: i64) -> Item {
     }
 }
 
-/// A library of posts without media, so no thumbnail is ever made: the loader's threads stay idle.
+/// The originals aren't needed in these gallery tests.
 fn library(names: &[&str]) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let library = Library::open(root.path());
     for (at, name) in names.iter().enumerate() {
-        library.write_item(&format!("item{at}"), &item(name, at as i64 + 1)).unwrap();
+        library.create_item(&item(name, at as i64 + 1)).unwrap();
     }
     root
 }
@@ -160,6 +161,9 @@ fn pasting_imports_files_and_pictures_and_says_when_there_is_nothing(cx: &mut Te
     cx.simulate_keystrokes("ctrl-v");
     cx.run_until_parked();
     assert!(names(&gallery, cx).contains(&"Pasted image".to_string()));
+    cx.simulate_keystrokes("ctrl-v");
+    cx.run_until_parked();
+    gallery.read_with(cx, |gallery, _| assert_eq!(gallery.status.as_ref(), "Already in the library"));
 
     let copied = dir.path().join("copied photo.png");
     std::fs::write(&copied, png()).unwrap();
@@ -339,8 +343,14 @@ fn pictures(names: &[&str]) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();
     let library = Library::open(root.path());
     for (at, name) in names.iter().enumerate() {
-        let picture = Item { kind: "image".into(), width: Some(400), height: Some(300), ..item(name, at as i64 + 1) };
-        library.write_item(&format!("picture{at}"), &picture).unwrap();
+        let picture = Item {
+            id: format!("picture{at}"),
+            kind: "image".into(),
+            width: Some(400),
+            height: Some(300),
+            ..item(name, at as i64 + 1)
+        };
+        library.create_item(&picture).unwrap();
     }
     root
 }
@@ -594,6 +604,7 @@ fn floating_board_gestures_save_only_on_release_and_survive_docking(cx: &mut Tes
     });
     cx.run_until_parked();
     let floating = gallery.read_with(cx, |g, _| g.floating[0]);
+    let folder = library.folders().unwrap().remove(0);
     let mut board = VisualTestContext::from_window(floating, cx);
     let at = board.debug_bounds("board-item-0").unwrap().center();
     let moved = at + point(px(21.), px(16.));
@@ -788,7 +799,7 @@ fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestApp
         media: Some(Media::Bytes(png())),
         ..NewItem::default()
     };
-    let tile = Store::open(&ready.root).add(saved, ready.folder.as_deref()).unwrap();
+    let tile = Store::open(&ready.root).add(saved, ready.folder.as_deref()).unwrap().unwrap();
     let elsewhere = Ask::Added { root: dir.path().join("another library"), tiles: vec![tile.clone()] };
     gallery.update(cx, |gallery, cx| gallery.answer(elsewhere, cx));
     gallery.read_with(cx, |gallery, _| assert_eq!(gallery.tiles.len(), 1, "another library's items stay out"));

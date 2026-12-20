@@ -172,7 +172,10 @@ impl Importer {
 
     fn add(&self, item: NewItem, done: &mut Done) -> anyhow::Result<()> {
         let item = NewItem { tags: self.import.tags.clone(), ..item };
-        done.added.push(self.store.add(item, self.import.folder.as_deref())?);
+        match self.store.add(item, self.import.folder.as_deref())? {
+            Some(tile) => done.added.push(tile),
+            None => done.skipped += 1,
+        }
         Ok(())
     }
 
@@ -218,22 +221,12 @@ impl Importer {
                 }
                 Attached::Gif | Attached::Video => {
                     let file = self.save_video(&media.url, None)?;
-                    let poster = media
-                        .poster
-                        .as_deref()
-                        .and_then(|poster| {
-                            self.download(&original_photo(poster), PICTURE_BYTES)
-                                .or_else(|_| self.download(poster, PICTURE_BYTES))
-                                .ok()
-                        })
-                        .map(|(bytes, _)| bytes);
                     NewItem {
                         kind: Some(if media.kind == Attached::Gif { "gif" } else { "video" }),
-                        media: Some(Media::Move(file)),
+                        media: Some(Media::Download(file)),
                         ext: "mp4".into(),
                         mime: Some("video/mp4".into()),
                         duration: media.duration,
-                        poster,
                         ..base
                     }
                 }
@@ -278,9 +271,11 @@ impl Importer {
         let referer = self.import.page.as_deref();
         let mut response = self.request(url, "image/*,video/*", referer)?;
         let mime = content_type(&response);
-        let ext = ext_from_mime(&mime).map(str::to_string).unwrap_or_else(|| ext_from_url(url));
+        let ext = download_extension(url, &mime);
+        let stem = name_from_url(url);
         let base = NewItem {
-            name: self.named(name_from_url(url)),
+            name: self.named(stem.clone()),
+            original_stem: Some(stem),
             source: "web",
             url: Some(referer.unwrap_or(url).to_string()),
             media_url: Some(url.to_string()),
@@ -290,13 +285,13 @@ impl Importer {
             let bytes = read_limited(&mut response, PICTURE_BYTES)?;
             return self.add(NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base }, done);
         }
-        if mime.starts_with("video/") || (!mime.contains("html") && kind_of(&ext) == "video") {
+        if mime.starts_with("video/") || (!mime.contains("html") && kind_of(&ext.to_ascii_lowercase()) == "video") {
             drop(response);
             let file = self.save_video(url, referer)?;
             let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
             let mime = if mime.is_empty() { "video/mp4".to_string() } else { mime };
             return self.add(
-                NewItem { kind: Some("video"), media: Some(Media::Move(file)), ext, mime: Some(mime), ..base },
+                NewItem { kind: Some("video"), media: Some(Media::Download(file)), ext, mime: Some(mime), ..base },
                 done,
             );
         }
@@ -337,24 +332,17 @@ impl Importer {
     }
 
     /// Streams a video into a file beside the library's media, from where adding it moves it into place.
-    fn save_video(&self, url: &str, referer: Option<&str>) -> anyhow::Result<PathBuf> {
+    fn save_video(&self, url: &str, referer: Option<&str>) -> anyhow::Result<tempfile::NamedTempFile> {
         let mut response = self.request(url, "video/*,*/*", referer)?;
         let dir = self.store.root().join("files");
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
-        let path = dir.join(format!(".tmp-{}", crate::store::new_id()));
-        let saved = (|| {
-            let mut file = fs::File::create(&path)?;
-            let copied = std::io::copy(&mut response.body_mut().as_reader().take(VIDEO_BYTES + 1), &mut file)?;
-            if copied > VIDEO_BYTES {
-                bail!("the video is larger than {} MB", VIDEO_BYTES >> 20);
-            }
-            anyhow::Ok(())
-        })();
-        if let Err(err) = saved {
-            let _ = fs::remove_file(&path);
-            return Err(err.context(format!("downloading {url}")));
+        let mut file = tempfile::NamedTempFile::new_in(&dir)?;
+        let copied = std::io::copy(&mut response.body_mut().as_reader().take(VIDEO_BYTES + 1), &mut file)
+            .with_context(|| format!("downloading {url}"))?;
+        if copied > VIDEO_BYTES {
+            bail!("the video is larger than {} MB", VIDEO_BYTES >> 20);
         }
-        Ok(path)
+        Ok(file)
     }
 }
 
@@ -400,7 +388,6 @@ struct Attachment {
     url: String,
     /// A photo's address at its usual size, for when the original won't come.
     fallback: Option<String>,
-    poster: Option<String>,
     width: Option<u32>,
     height: Option<u32>,
     duration: Option<f64>,
@@ -442,14 +429,12 @@ impl Post {
             .filter_map(|media| {
                 let width = number(&media["original_info"]["width"]);
                 let height = number(&media["original_info"]["height"]);
-                let poster = media["media_url_https"].as_str().map(str::to_string);
                 if media["type"] == "photo" {
-                    let url = poster.clone()?;
+                    let url = media["media_url_https"].as_str()?.to_string();
                     return Some(Attachment {
                         kind: Attached::Photo,
                         url: original_photo(&url),
                         fallback: Some(url),
-                        poster: None,
                         width,
                         height,
                         duration: None,
@@ -460,7 +445,6 @@ impl Post {
                     kind: if media["type"] == "animated_gif" { Attached::Gif } else { Attached::Video },
                     url: best,
                     fallback: None,
-                    poster,
                     width,
                     height,
                     duration: media["video_info"]["duration_millis"].as_f64().map(|millis| millis / 1000.),
@@ -501,7 +485,6 @@ impl Post {
                         kind: Attached::Photo,
                         url: original_photo(&url),
                         fallback: Some(url),
-                        poster: None,
                         width,
                         height,
                         duration: None,
@@ -511,7 +494,6 @@ impl Post {
                     kind: if media["type"] == "gif" { Attached::Gif } else { Attached::Video },
                     url,
                     fallback: None,
-                    poster: media["thumbnail_url"].as_str().map(str::to_string),
                     width,
                     height,
                     duration: media["duration"].as_f64().filter(|seconds| *seconds > 0.),
@@ -675,15 +657,21 @@ fn name_from_url(url: &str) -> String {
     }
 }
 
-fn ext_from_url(url: &str) -> String {
-    let Ok(parsed) = Url::parse(url) else { return String::new() };
-    let path = parsed.path();
-    match path.rsplit_once('.') {
-        Some((_, ext)) if (2..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()) => {
-            ext.to_ascii_lowercase()
+fn download_extension(url: &str, mime: &str) -> String {
+    let parsed = Url::parse(url).ok();
+    let ext = parsed
+        .as_ref()
+        .and_then(|url| url.path().rsplit_once('.'))
+        .map(|(_, ext)| ext)
+        .filter(|ext| (2..=5).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric()))
+        .unwrap_or_default();
+    if let Some(expected) = ext_from_mime(mime) {
+        let lower = ext.to_ascii_lowercase();
+        if lower != expected && !matches!((expected, lower.as_str()), ("jpg", "jpeg") | ("tiff", "tif")) {
+            return expected.into();
         }
-        _ => String::new(),
     }
+    ext.into()
 }
 
 pub fn ext_from_mime(mime: &str) -> Option<&'static str> {
@@ -784,7 +772,8 @@ mod tests {
     #[test]
     fn names_and_extensions_come_from_the_address() {
         assert_eq!(name_from_url("https://example.com/files/My%20Photo.JPG"), "My Photo");
-        assert_eq!(ext_from_url("https://example.com/files/My%20Photo.JPG?x=1"), "jpg");
+        assert_eq!(download_extension("https://example.com/files/My%20Photo.JPEG?x=1", "image/jpeg"), "JPEG");
+        assert_eq!(download_extension("https://example.com/files/photo.jpg", "image/png"), "png");
         assert_eq!(name_from_url("https://example.com/"), "example.com");
     }
 }

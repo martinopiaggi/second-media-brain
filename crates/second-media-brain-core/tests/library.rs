@@ -9,6 +9,7 @@ fn example() -> Library {
 
 fn item(name: &str) -> Item {
     serde_json::from_value(serde_json::json!({
+        "id": "a1",
         "name": name,
         "type": "image",
         "file": format!("{name}.jpg"),
@@ -26,18 +27,18 @@ fn every_example_file_is_written_back_byte_for_byte() {
     let dir = library.metadata_dir();
     let mut checked = 0;
     for entry in library.items().unwrap() {
-        let original = fs::read(dir.join("items").join(format!("{}.json", entry.id))).unwrap();
-        assert_eq!(to_json(&library.read_item(&entry.id).unwrap()).unwrap(), original, "item {}", entry.id);
+        let original = fs::read(dir.join("items").join(format!("{}.json", entry))).unwrap();
+        assert_eq!(to_json(&library.read_item(&entry).unwrap()).unwrap(), original, "item {}", entry);
         checked += 1;
     }
     for entry in library.folders().unwrap() {
-        let original = fs::read(dir.join("folders").join(format!("{}.json", entry.id))).unwrap();
-        assert_eq!(to_json(&library.read_folder(&entry.id).unwrap()).unwrap(), original, "folder {}", entry.id);
+        let original = fs::read(dir.join("folders").join(format!("{}.json", entry))).unwrap();
+        assert_eq!(to_json(&library.read_folder(&entry).unwrap()).unwrap(), original, "folder {}", entry);
         checked += 1;
     }
     for entry in library.boards().unwrap() {
-        let original = fs::read(dir.join("boards").join(format!("{}.json", entry.id))).unwrap();
-        assert_eq!(to_json(&library.read_board(&entry.id).unwrap()).unwrap(), original, "board {}", entry.id);
+        let original = fs::read(dir.join("boards").join(format!("{}.json", entry))).unwrap();
+        assert_eq!(to_json(&library.read_board(&entry).unwrap()).unwrap(), original, "board {}", entry);
         checked += 1;
     }
     let original = fs::read(dir.join("settings.json")).unwrap();
@@ -47,12 +48,12 @@ fn every_example_file_is_written_back_byte_for_byte() {
 
 #[test]
 fn keys_from_a_newer_version_survive_a_rewrite() {
-    let post = example().read_item("mw9x1y2z3a4b5c6d7e8f").unwrap();
+    let post = example().read_item("Ship small things often.jpg").unwrap();
     assert_eq!(post.extra.get("pinned"), Some(&serde_json::Value::Bool(true)));
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());
-    library.write_item("mw9x1y2z3a4b5c6d7e8f", &post).unwrap();
-    assert_eq!(library.read_item("mw9x1y2z3a4b5c6d7e8f").unwrap(), post);
+    library.create_item(&post).unwrap();
+    assert_eq!(library.read_item(&post.file).unwrap(), post);
 }
 
 #[test]
@@ -74,18 +75,16 @@ fn items_are_written_listed_read_and_removed() {
     assert!(library.items().unwrap().is_empty(), "a library without metadata yet is empty, not an error");
 
     let mut photo = item("photo");
-    library.write_item("a1", &photo).unwrap();
+    library.create_item(&photo).unwrap();
     photo.rating = 3;
     photo.updated = Millis(1794868805189);
-    library.write_item("a1", &photo).unwrap();
-
-    let entries = library.items().unwrap();
-    assert_eq!(entries.len(), 1);
-    assert_eq!(entries[0].id, "a1");
-    assert_eq!(library.read_item("a1").unwrap(), photo);
-    assert_eq!(library.media_path("a1", &photo).unwrap(), Some(dir.path().join("files").join("a1").join("photo.jpg")));
-
-    library.remove_item("a1").unwrap();
+    assert!(library.create_item(&photo).is_err());
+    assert_eq!(library.read_item("photo.jpg").unwrap().rating, 0);
+    library.update_item(&photo).unwrap();
+    assert_eq!(library.items().unwrap(), ["photo.jpg"]);
+    assert_eq!(library.read_item("photo.jpg").unwrap(), photo);
+    assert_eq!(library.media_path("photo.jpg").unwrap(), dir.path().join("files/photo.jpg"));
+    library.remove_item("photo.jpg").unwrap();
     assert!(library.items().unwrap().is_empty());
 }
 
@@ -93,25 +92,38 @@ fn items_are_written_listed_read_and_removed() {
 fn temporary_files_and_conflict_copies_are_not_items() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());
-    library.write_item("a1", &item("photo")).unwrap();
+    library.create_item(&item("photo")).unwrap();
     let items = dir.path().join("metadata").join("items");
     fs::write(items.join("a1.json.4242-0.tmp"), "{").unwrap();
     let conflict = items.join("a1.sync-conflict-20261126-153000-ABCDEFG.json");
     fs::write(&conflict, to_json(&item("photo")).unwrap()).unwrap();
 
-    let ids: Vec<_> = library.items().unwrap().into_iter().map(|e| e.id).collect();
-    assert_eq!(ids, ["a1"]);
+    assert_eq!(library.items().unwrap(), ["photo.jpg"]);
     assert_eq!(library.conflicts().unwrap(), [conflict]);
 }
 
 #[test]
-fn ids_cannot_reach_outside_the_library() {
+fn paths_and_ids_cannot_escape_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());
-    for id in ["../settings", "a/b", "", "a.json", &"x".repeat(81)] {
-        assert!(matches!(library.read_item(id), Err(Error::InvalidId(_))), "{id:?}");
-        assert!(matches!(library.write_item(id, &item("photo")), Err(Error::InvalidId(_))), "{id:?}");
+    for name in ["../settings", "a/b", r"a\b", "C:foo", "..", "", "NUL.jpg", "cOn.txt", "a.", &"x".repeat(251)] {
+        assert!(matches!(library.read_item(name), Err(Error::InvalidName(_))), "{name:?}");
+        assert!(library.media_path(name).is_err());
+        assert!(library.remove_board(name).is_err());
     }
+    let mut photo = item("photo");
+    photo.id = "../bad".into();
+    assert!(matches!(library.create_item(&photo), Err(Error::InvalidId(_))));
+}
+
+#[test]
+fn metadata_cannot_point_to_another_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    library.create_item(&item("photo")).unwrap();
+    let items = dir.path().join("metadata/items");
+    fs::rename(items.join("photo.jpg.json"), items.join("other.jpg.json")).unwrap();
+    assert!(matches!(library.read_item("other.jpg"), Err(Error::Mismatch(_))));
 }
 
 #[test]

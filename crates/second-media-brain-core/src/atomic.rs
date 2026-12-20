@@ -1,26 +1,26 @@
-use std::{
-    fs, io,
-    io::Write,
-    path::{Path, PathBuf},
-    sync::atomic::{AtomicU64, Ordering},
-    thread,
-    time::Duration,
-};
+use std::{fs, io, io::Write, path::Path, thread, time::Duration};
 
 const RENAME_ATTEMPTS: u32 = 8;
 const FIRST_RETRY_DELAY: Duration = Duration::from_millis(5);
 
-/// Replace `path` with `bytes` so that readers see the old file or the new one, never part of either.
+pub fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = stage(path, bytes)?;
+    temporary.persist_noclobber(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 pub fn write(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    if let Some(dir) = path.parent() {
-        fs::create_dir_all(dir)?;
-    }
-    let temporary = temporary_path(path);
-    let written = write_and_flush(&temporary, bytes).and_then(|()| rename_with_retry(&temporary, path));
-    if written.is_err() {
-        let _ = fs::remove_file(&temporary);
-    }
-    written
+    let temporary = stage(path, bytes)?;
+    rename_with_retry(temporary.path(), path)
+}
+
+fn stage(path: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
+    let dir = path.parent().unwrap_or_else(|| Path::new("."));
+    fs::create_dir_all(dir)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(dir)?;
+    temporary.write_all(bytes)?;
+    temporary.as_file().sync_all()?;
+    Ok(temporary)
 }
 
 /// Remove `path`; a file that is already gone counts as removed.
@@ -29,20 +29,6 @@ pub fn remove(path: &Path) -> io::Result<()> {
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
-}
-
-fn write_and_flush(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    let mut file = fs::File::create(path)?;
-    file.write_all(bytes)?;
-    // Without this, a power cut after the rename can leave an empty file under the real name.
-    file.sync_all()
-}
-
-fn temporary_path(path: &Path) -> PathBuf {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    let mut name = path.file_name().unwrap_or_default().to_os_string();
-    name.push(format!(".{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    path.with_file_name(name)
 }
 
 // On Windows a sync tool or a virus scanner may hold the target open for a moment, and the rename fails.

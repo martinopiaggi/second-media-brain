@@ -283,10 +283,11 @@ impl Server {
         }
         let ready = self.prepare(&field("folder"))?;
         let (stem, ext) = match file.name.rsplit_once('.') {
-            Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), ext.to_ascii_lowercase()),
+            Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), ext.to_string()),
             _ => (file.name.clone(), String::new()),
         };
         let item = NewItem {
+            original_stem: (!stem.is_empty()).then(|| stem.clone()),
             name: some(field("name")).unwrap_or(if stem.is_empty() { "upload".into() } else { stem }),
             media: Some(Media::Bytes(file.data.to_vec())),
             ext,
@@ -298,8 +299,11 @@ impl Server {
         };
         let tile =
             Store::open(&ready.root).add(item, ready.folder.as_deref()).map_err(|err| fail(400, format!("{err:#}")))?;
-        let _ = self.asks.unbounded_send(Ask::Added { root: ready.root, tiles: vec![tile] });
-        let job = json!({ "id": null, "status": "done", "imported": 1, "skipped": 0, "failed": 0, "errors": [] });
+        let imported = usize::from(tile.is_some());
+        if let Some(tile) = tile {
+            let _ = self.asks.unbounded_send(Ask::Added { root: ready.root, tiles: vec![tile] });
+        }
+        let job = json!({ "id": null, "status": "done", "imported": imported, "skipped": 1 - imported, "failed": 0, "errors": [] });
         Ok(Reply::json(201, json!({ "job": job })))
     }
 }
@@ -770,6 +774,16 @@ mod tests {
         let tile = running.added();
         assert_eq!((tile.kind.as_str(), tile.width, tile.tags.len()), ("image", Some(6), 2));
         assert_eq!(tile.url.as_deref(), Some("https://example.com/page"));
+
+        let (_, duplicate) = running.call(
+            "POST",
+            "/api/add",
+            Some(&token),
+            Some((&content_type, form("image.png", "image/png", &png()))),
+        );
+        assert_eq!(duplicate["job"]["skipped"], 1);
+        assert_eq!(duplicate["job"]["imported"], 0);
+        assert!(matches!(running.shown.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
         let document = form("notes.pdf", "application/pdf", b"%PDF-1.4");
         assert_eq!(running.call("POST", "/api/add", Some(&token), Some((&content_type, document))).0, 400);

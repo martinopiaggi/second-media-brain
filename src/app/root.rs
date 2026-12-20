@@ -95,7 +95,7 @@ impl Root {
                             )),
                     )
                     .child(div().text_xs().text_color(paint(FAINT)).child(
-                        "Look for a folder containing metadata and files, or library.db for older libraries.",
+                        "Look for a folder containing metadata/items and files.",
                     )),
             )
     }

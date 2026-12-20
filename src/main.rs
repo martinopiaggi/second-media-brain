@@ -29,10 +29,9 @@ fn run() -> anyhow::Result<()> {
         if let Ok(catalog) = &loaded {
             let trashed = catalog.tiles.iter().filter(|tile| tile.trashed.is_some()).count();
             println!(
-                "catalog: {} items ({trashed} in the trash) and {} folders from {} in {} ms",
+                "catalog: {} items ({trashed} in the trash) and {} folders in {} ms",
                 catalog.tiles.len(),
                 catalog.folders.len(),
-                catalog.source,
                 started.elapsed().as_millis()
             );
         }

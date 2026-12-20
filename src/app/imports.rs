@@ -40,13 +40,12 @@ impl Progress {
 }
 
 impl Gallery {
-    /// The importer removes an inbox manifest only after its SQLite transaction commits.
-    /// Watch that directory rather than opening a database every few seconds or reading partial transfers.
+    /// Acknowledgement removes the manifest after both the media and the JSON are in place.
     pub(super) fn watch_inbox(&mut self, cx: &mut Context<Self>) {
         self.inbox_watch = None;
         let root = self.library_path();
         let Some(inbox) = root.parent().map(|dir| dir.join("telegram-inbox")) else { return };
-        if !inbox.is_dir() || !root.join("library.db").is_file() || root.join("metadata").is_dir() {
+        if !inbox.is_dir() {
             return;
         }
         self.inbox_watch = Some(cx.spawn(async move |this, cx| {
@@ -61,7 +60,9 @@ impl Gallery {
                         if Some(stamp) == last {
                             return None;
                         }
-                        Some((stamp, second_media_brain::catalog::telegram_items(&library).ok()?))
+                        let mut tiles = second_media_brain::catalog::load(&library, None).ok()?.tiles;
+                        tiles.retain(|tile| tile.source == "telegram");
+                        Some((stamp, tiles))
                     })
                     .await;
                 let Some((stamp, mut tiles)) = changes else { continue };
@@ -174,9 +175,13 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let added = task.await;
             let _ = this.update(cx, |this, cx| {
-                if let Some(tile) = this.report(added, "Pasted the picture") {
-                    this.tiles.push(tile);
-                    this.refresh();
+                match this.report(added, "Pasted the picture") {
+                    Some(Some(tile)) => {
+                        this.tiles.push(tile);
+                        this.refresh();
+                    }
+                    Some(None) => this.status = "Already in the library".into(),
+                    None => {}
                 }
                 cx.notify();
             });
@@ -215,11 +220,12 @@ impl Gallery {
         .detach();
     }
 
-    fn absorb_files(&mut self, imported: Vec<Result<Tile, String>>, cx: &mut Context<Self>) {
+    fn absorb_files(&mut self, imported: Vec<Result<Option<Tile>, String>>, cx: &mut Context<Self>) {
         let mut progress = Progress { total: imported.len(), finished: imported.len(), ..Progress::default() };
         for result in imported {
             match result {
-                Ok(tile) => {
+                Ok(None) => progress.skipped += 1,
+                Ok(Some(tile)) => {
                     self.tiles.push(tile);
                     progress.added += 1;
                 }

@@ -60,10 +60,6 @@ impl Histogram {
         Histogram { cells }
     }
 
-    pub fn from_cells(cells: Vec<[f32; 4]>) -> Histogram {
-        Histogram { cells }
-    }
-
     /// The share of the picture that is perceptually `lab`.
     pub fn score(&self, lab: [f32; 3]) -> f32 {
         let spread = 1. / (2. * SIGMA * SIGMA);
@@ -338,7 +334,7 @@ mod tests {
 
     #[test]
     fn matching_keeps_the_items_of_that_colour_most_first() {
-        let tile = |id: &str| Tile::from_item(id.into(), crate::catalog::tests::item(id, 1), None, None);
+        let tile = |id: &str| Tile::from_item(crate::catalog::tests::item(id, 1), None, None);
         let tiles = vec![tile("mostly"), tile("none"), tile("some"), tile("unindexed")];
         let red = [229, 57, 53];
         let mut index = Index::default();
@@ -381,10 +377,8 @@ mod tests {
 
     #[test]
     fn the_index_asks_only_for_pictures_not_tried_yet() {
-        let mut tiles: Vec<Tile> = ["a", "b", "c"]
-            .iter()
-            .map(|id| Tile::from_item(id.to_string(), crate::catalog::tests::item(id, 1), None, None))
-            .collect();
+        let mut tiles: Vec<Tile> =
+            ["a", "b", "c"].iter().map(|id| Tile::from_item(crate::catalog::tests::item(id, 1), None, None)).collect();
         tiles[0].file = Some("a.jpg".into());
         tiles[1].thumb = Some("b.webp".into());
         let mut index = Index::default();

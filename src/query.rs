@@ -375,9 +375,7 @@ mod tests {
     use super::*;
 
     fn tile(id: &str, created: i64) -> Tile {
-        let mut item = crate::catalog::tests::item(id, created);
-        item.file = Some(format!("{id}.jpg"));
-        Tile::from_item(id.into(), item, None, None)
+        Tile::from_item(crate::catalog::tests::item(id, created), None, None)
     }
 
     fn ids(tiles: &[Tile], shown: &[usize]) -> Vec<String> {

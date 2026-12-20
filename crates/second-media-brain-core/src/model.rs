@@ -5,15 +5,15 @@ use serde_json::{Map, Value};
 
 use crate::time::Millis;
 
-/// The keys of `metadata/items/<id>.json`, in the order they are written. See docs/library-format.md.
+/// `metadata/items/<file>.json`. References use `id`, never the filename.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Item {
+    pub id: String,
     pub name: String,
     #[serde(rename = "type")]
     pub kind: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub file: Option<String>,
+    pub file: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mime: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -61,8 +61,7 @@ pub struct Item {
 impl Item {
     /// The file's extension, lowercased: what the media is, for items that have media.
     pub fn ext(&self) -> Option<String> {
-        let file = self.file.as_deref()?;
-        let (_, ext) = file.rsplit_once('.')?;
+        let (_, ext) = self.file.rsplit_once('.')?;
         Some(ext.to_ascii_lowercase())
     }
 }
@@ -70,6 +69,7 @@ impl Item {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Folder {
+    pub id: String,
     pub name: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<String>,

@@ -1,6 +1,6 @@
 # Second Media Brain
 
-A native library for pictures, GIFs and videos, built with GPUI. This repository is private because the port is unfinished and GPUI's API is still moving. The library format is `crates/second-media-brain-core`, copied from the [abacus](https://github.com/martinopiaggi/abacus) checkout's `gpui-port` branch so that this repository builds on its own; the migration tool stays there, with its own copy.
+A native library for pictures, GIFs and videos, built with GPUI. This repository is private because the port is unfinished and GPUI's API is still moving. The library format lives in `crates/second-media-brain-core`.
 
 ```
 cargo run --release -- "C:\path\to\library"
@@ -36,9 +36,11 @@ The [latest x64 installer](https://github.com/martinopiaggi/second-media-brain/r
 
 ## Libraries
 
-A library is either the new layout (`metadata/` and `files/`) or the old one (`library.db` and `thumbs/`). Without an argument the app opens `SECOND_MEDIA_BRAIN_LIBRARY`, else the library it opened last, else, when it runs from this checkout, the one `../abacus/data/data-location.json` points to. With none of these, or when the library is missing, it asks for one: open a library, or make a new one in an empty folder. Edits are written straight to the library, in the same shape the web app writes them.
+A library is a folder of originals and human-readable JSON. See [FORMAT.md](docs/FORMAT.md), also included in each new library. For example, `files/Dune.jpg` has the record `metadata/items/Dune.jpg.json`. Folder records and boards share a readable filename. Stable IDs live inside JSON, so changing a title or moving a virtual folder does not invalidate references. Editing a title does not rename the original.
 
-Upgrading from Abacus keeps your library, preferences, extension token and thumbnails in place. For each data or cache folder, the app uses the existing `Abacus` directory if the new one does not exist. The old environment variables `ABACUS_LIBRARY`, `ABACUS_PORT` and `ABACUS_BENCH` still work when their new equivalents are unset.
+Imports keep portable filenames, including the extension. An identical file under the same name is skipped. Different contents get a numeric suffix (`Dune (2).jpg`, etc.). Names are compared without regard to case or Unicode composition, and imports never overwrite existing media. When moving a library, copy the entire folder.
+
+Without an argument, the app opens `SECOND_MEDIA_BRAIN_LIBRARY` or, if unset, the last library you opened. If no library is available, it asks you to open one or create one in an empty folder.
 
 ## What it does
 
@@ -53,7 +55,7 @@ Upgrading from Abacus keeps your library, preferences, extension token and thumb
 - **Right-click** on items, folders and the grid for every command that applies there.
 - **Viewer:** step through items with the arrow keys or the arrows beside the item count. Drag with the left, right or middle button to pan, even at fit. Scroll to zoom around the pointer or use + and −. Double-click to zoom in or return to fit. F fits and recenters; click the percentage or press Ctrl+0 for 100%. Higher-resolution stills load as needed; GIFs play. AVIF and HEIC show the still Windows makes of them; Enter opens an item in the default app.
 - **Videos** play in the viewer, looping, with their sound, using Windows Media Engine, macOS AVFoundation or Linux libmpv. On Linux, install the libmpv development package and pkg-config before building, and FFmpeg for thumbnails. The clips X makes of GIFs play muted. A click or K plays and pauses, M mutes, a click along the bar at the bottom jumps there.
-- **Telegram inbox:** with the companion importer running on the PC, SQLite libraries beside a `telegram-inbox/` directory pick up newly indexed Telegram photos and videos without reopening the gallery. The VPS writes media and delivery manifests, not the database.
+- **Telegram inbox:** the companion importer publishes media and JSON before acknowledging a delivery in the adjacent `telegram-inbox/` directory. The open gallery picks up the new items automatically.
 - **Boards:** press B in a folder to open its saved board, or select several items first for a temporary board. Waterfall and Grid lay out the images automatically. Moving or resizing an image switches to Free without rearranging the others. Folder boards save the layout, positions and camera in the web app's format.
   - **Navigate:** right-drag or middle-drag anywhere to pan, including over an image. A right-click without dragging opens the context menu. Hand (H) pans with the left button too. Scroll to zoom at the pointer. Zoom (Z) lets you click to zoom in, Alt-click to zoom out or draw a box around an area. F frames the selection, Home fits everything and Ctrl+0 resets the zoom to 100%.
   - **Arrange:** Select (V) moves an image or selected group. Drag empty space to box-select, or use Marquee (M) to start the box on top of an image. Shift adds to a box selection, Ctrl subtracts; Ctrl-click toggles individual images. Drag a selected image's lower-right corner to resize it, holding Shift to keep its proportions.
@@ -81,7 +83,7 @@ To measure:
 - `SECOND_MEDIA_BRAIN_BENCH=scroll` makes the app scroll itself, a long glide and then jumps like a dragged scrollbar, and print how long frames took and how many tiles were drawn sharp, as a preview, or blank.
 - `cargo run --release --example probe` decodes every video, AVIF and SVG in the default library and reports what fails.
 - `cargo run --release --example links -- <library> <links>` imports the media behind links as Ctrl+V does and prints what each became; try it on a new library.
-- `cargo run --release --example colors` times reading every picture's colours and, for an old library whose server indexed them, compares the matches with the web app's. On the library this was built with they agree on 84 to 96% of the pictures for each swatch.
+- `cargo run --release --example colors` times colour indexing and counts matches for each swatch.
 
 ## Not ported yet
 

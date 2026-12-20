@@ -1,7 +1,6 @@
 use std::{
     fs, io,
     path::{Path, PathBuf},
-    time::SystemTime,
 };
 
 use serde::{Serialize, de::DeserializeOwned};
@@ -17,21 +16,16 @@ pub enum Error {
     Io { path: PathBuf, source: io::Error },
     #[error("{}: {source}", path.display())]
     Json { path: PathBuf, source: serde_json::Error },
-    #[error("{0:?} is not a valid id: use 1 to 80 characters from A-Z a-z 0-9 _ -")]
+    #[error("{0:?} is not a valid id")]
     InvalidId(String),
+    #[error("{0:?} is not a portable filename")]
+    InvalidName(String),
+    #[error("{0:?} does not match the record on disk")]
+    Mismatch(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
 
-/// A metadata file found on disk.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Entry {
-    pub id: String,
-    pub size: u64,
-    pub modified: Option<SystemTime>,
-}
-
-/// A library: JSON metadata in one folder, media in another. See docs/library-format.md.
 #[derive(Debug, Clone)]
 pub struct Library {
     metadata: PathBuf,
@@ -39,14 +33,9 @@ pub struct Library {
 }
 
 impl Library {
-    /// The library in `root`: `root/metadata` and `root/files`.
     pub fn open(root: impl AsRef<Path>) -> Self {
         let root = root.as_ref();
-        Self::with_folders(root.join("metadata"), root.join("files"))
-    }
-
-    pub fn with_folders(metadata: impl Into<PathBuf>, files: impl Into<PathBuf>) -> Self {
-        Library { metadata: metadata.into(), files: files.into() }
+        Library { metadata: root.join("metadata"), files: root.join("files") }
     }
 
     pub fn metadata_dir(&self) -> &Path {
@@ -57,81 +46,102 @@ impl Library {
         &self.files
     }
 
-    pub fn media_dir(&self, id: &str) -> Result<PathBuf> {
-        Ok(self.files.join(valid(id)?))
+    pub fn media_path(&self, file: &str) -> Result<PathBuf> {
+        Ok(self.files.join(valid_name(file)?))
     }
 
-    /// Where an item's media is, if it has any.
-    pub fn media_path(&self, id: &str, item: &Item) -> Result<Option<PathBuf>> {
-        let Some(file) = item.file.as_deref() else { return Ok(None) };
-        Ok(Some(self.media_dir(id)?.join(file)))
+    pub fn items(&self) -> Result<Vec<String>> {
+        list(&self.metadata.join("items"))
     }
 
-    pub fn items(&self) -> Result<Vec<Entry>> {
-        list(&self.items_dir())
+    pub fn read_item(&self, file: &str) -> Result<Item> {
+        let item: Item = read(&self.path("items", file)?)?;
+        valid_id(&item.id)?;
+        if item.file != file {
+            return Err(Error::Mismatch(file.into()));
+        }
+        Ok(item)
     }
 
-    pub fn read_item(&self, id: &str) -> Result<Item> {
-        read(&self.items_dir().join(file_name(id)?))
+    pub fn create_item(&self, item: &Item) -> Result<()> {
+        valid_id(&item.id)?;
+        create(&self.path("items", &item.file)?, item)
     }
 
-    pub fn write_item(&self, id: &str, item: &Item) -> Result<()> {
-        write(&self.items_dir().join(file_name(id)?), item)
+    pub fn update_item(&self, item: &Item) -> Result<()> {
+        valid_id(&item.id)?;
+        write(&self.path("items", &item.file)?, item)
     }
 
-    pub fn remove_item(&self, id: &str) -> Result<()> {
-        remove(&self.items_dir().join(file_name(id)?))
+    pub fn remove_item(&self, file: &str) -> Result<()> {
+        remove(&self.path("items", file)?)
     }
 
-    pub fn folders(&self) -> Result<Vec<Entry>> {
-        list(&self.folders_dir())
+    pub fn folders(&self) -> Result<Vec<String>> {
+        list(&self.metadata.join("folders"))
     }
 
-    pub fn read_folder(&self, id: &str) -> Result<Folder> {
-        read(&self.folders_dir().join(file_name(id)?))
+    pub fn read_folder(&self, stem: &str) -> Result<Folder> {
+        let folder: Folder = read(&self.path("folders", stem)?)?;
+        valid_id(&folder.id)?;
+        Ok(folder)
     }
 
-    pub fn write_folder(&self, id: &str, folder: &Folder) -> Result<()> {
-        write(&self.folders_dir().join(file_name(id)?), folder)
+    pub fn create_folder(&self, stem: &str, folder: &Folder) -> Result<()> {
+        valid_id(&folder.id)?;
+        create(&self.path("folders", stem)?, folder)
     }
 
-    pub fn remove_folder(&self, id: &str) -> Result<()> {
-        remove(&self.folders_dir().join(file_name(id)?))
+    pub fn update_folder(&self, stem: &str, folder: &Folder) -> Result<()> {
+        valid_id(&folder.id)?;
+        write(&self.path("folders", stem)?, folder)
     }
 
-    pub fn boards(&self) -> Result<Vec<Entry>> {
-        list(&self.boards_dir())
+    pub fn remove_folder(&self, stem: &str) -> Result<()> {
+        remove(&self.path("folders", stem)?)
     }
 
-    pub fn read_board(&self, folder_id: &str) -> Result<Board> {
-        read(&self.boards_dir().join(file_name(folder_id)?))
+    pub fn boards(&self) -> Result<Vec<String>> {
+        list(&self.metadata.join("boards"))
     }
 
-    pub fn write_board(&self, folder_id: &str, board: &Board) -> Result<()> {
-        write(&self.boards_dir().join(file_name(folder_id)?), board)
+    pub fn read_board(&self, stem: &str) -> Result<Board> {
+        read(&self.path("boards", stem)?)
     }
 
-    pub fn remove_board(&self, folder_id: &str) -> Result<()> {
-        remove(&self.boards_dir().join(file_name(folder_id)?))
+    pub fn create_board(&self, stem: &str, board: &Board) -> Result<()> {
+        create(&self.path("boards", stem)?, board)
     }
 
-    /// The shared settings; none yet is an empty set.
+    pub fn write_board(&self, stem: &str, board: &Board) -> Result<()> {
+        write(&self.path("boards", stem)?, board)
+    }
+
+    pub fn remove_board(&self, stem: &str) -> Result<()> {
+        remove(&self.path("boards", stem)?)
+    }
+
     pub fn read_settings(&self) -> Result<Settings> {
-        let path = self.settings_path();
-        if !path.exists() {
+        let path = self.metadata.join("settings.json");
+        if !path.try_exists().map_err(|source| Error::Io { path: path.clone(), source })? {
             return Ok(Settings::new());
         }
         read(&path)
     }
 
     pub fn write_settings(&self, settings: &Settings) -> Result<()> {
-        write(&self.settings_path(), settings)
+        write(&self.metadata.join("settings.json"), settings)
     }
 
-    /// Copies a sync tool made when two devices changed the same file before they synced.
     pub fn conflicts(&self) -> Result<Vec<PathBuf>> {
         let mut found = Vec::new();
-        for dir in [self.metadata.clone(), self.items_dir(), self.folders_dir(), self.boards_dir()] {
+        for dir in [
+            self.metadata.clone(),
+            self.metadata.join("items"),
+            self.metadata.join("folders"),
+            self.metadata.join("boards"),
+            self.files.clone(),
+        ] {
             for entry in read_dir(&dir)? {
                 if entry.file_name().to_string_lossy().contains(".sync-conflict-") {
                     found.push(entry.path());
@@ -142,20 +152,8 @@ impl Library {
         Ok(found)
     }
 
-    fn items_dir(&self) -> PathBuf {
-        self.metadata.join("items")
-    }
-
-    fn folders_dir(&self) -> PathBuf {
-        self.metadata.join("folders")
-    }
-
-    fn boards_dir(&self) -> PathBuf {
-        self.metadata.join("boards")
-    }
-
-    fn settings_path(&self) -> PathBuf {
-        self.metadata.join("settings.json")
+    fn path(&self, kind: &str, stem: &str) -> Result<PathBuf> {
+        Ok(self.metadata.join(kind).join(format!("{}.json", valid_name(stem)?)))
     }
 }
 
@@ -163,24 +161,47 @@ pub fn is_valid_id(id: &str) -> bool {
     (1..=80).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
 }
 
-/// Pretty JSON with a trailing newline, as every implementation writes it.
+fn valid_id(id: &str) -> Result<()> {
+    if is_valid_id(id) { Ok(()) } else { Err(Error::InvalidId(id.into())) }
+}
+
+/// Leave room for `.json` on filesystems with a 255-byte component limit.
+pub fn is_valid_name(name: &str) -> bool {
+    if name.is_empty()
+        || name.len() > 250
+        || name.ends_with(['.', ' '])
+        || name.contains(".sync-conflict-")
+        || name.chars().any(|c| c.is_control() || r#"<>:"/\|?*"#.contains(c))
+    {
+        return false;
+    }
+    let device = name.split('.').next().unwrap_or_default().trim_end().to_ascii_uppercase();
+    !matches!(device.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+        && !["COM", "LPT"].iter().any(|prefix| {
+            device
+                .strip_prefix(prefix)
+                .is_some_and(|n| matches!(n, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+        })
+}
+
+fn valid_name(name: &str) -> Result<&str> {
+    if is_valid_name(name) { Ok(name) } else { Err(Error::InvalidName(name.into())) }
+}
+
 pub fn to_json<T: Serialize>(value: &T) -> serde_json::Result<Vec<u8>> {
     let mut bytes = serde_json::to_vec_pretty(value)?;
     bytes.push(b'\n');
     Ok(bytes)
 }
 
-fn valid(id: &str) -> Result<&str> {
-    if is_valid_id(id) { Ok(id) } else { Err(Error::InvalidId(id.to_string())) }
-}
-
-fn file_name(id: &str) -> Result<String> {
-    Ok(format!("{}.json", valid(id)?))
-}
-
 fn read<T: DeserializeOwned>(path: &Path) -> Result<T> {
     let bytes = fs::read(path).map_err(|source| Error::Io { path: path.into(), source })?;
     serde_json::from_slice(&bytes).map_err(|source| Error::Json { path: path.into(), source })
+}
+
+fn create<T: Serialize>(path: &Path, value: &T) -> Result<()> {
+    let bytes = to_json(value).map_err(|source| Error::Json { path: path.into(), source })?;
+    atomic::create(path, &bytes).map_err(|source| Error::Io { path: path.into(), source })
 }
 
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
@@ -192,22 +213,19 @@ fn remove(path: &Path) -> Result<()> {
     atomic::remove(path).map_err(|source| Error::Io { path: path.into(), source })
 }
 
-/// The `<id>.json` files in `dir`. Temporary files and conflict copies don't have a valid id, so they are skipped.
-fn list(dir: &Path) -> Result<Vec<Entry>> {
-    let mut entries = Vec::new();
+fn list(dir: &Path) -> Result<Vec<String>> {
+    let mut names = Vec::new();
     for entry in read_dir(dir)? {
         let name = entry.file_name();
-        let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")).filter(|id| is_valid_id(id)) else {
-            continue;
-        };
-        // On Windows this comes with the directory listing, without opening the file.
-        let meta = entry.metadata().map_err(|source| Error::Io { path: entry.path(), source })?;
-        if meta.is_file() {
-            entries.push(Entry { id: id.to_string(), size: meta.len(), modified: meta.modified().ok() });
+        if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".json"))
+            && !stem.contains(".sync-conflict-")
+            && entry.file_type().map_err(|source| Error::Io { path: entry.path(), source })?.is_file()
+        {
+            names.push(valid_name(stem)?.to_string());
         }
     }
-    entries.sort_by(|a, b| a.id.cmp(&b.id));
-    Ok(entries)
+    names.sort();
+    Ok(names)
 }
 
 fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {

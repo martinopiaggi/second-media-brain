@@ -18,7 +18,8 @@ memchr = "2"
 percent-encoding = "2.3"
 rayon = "1.12"
 regex = "1.13"
-rusqlite = { version = "0.43", features = ["bundled"] }
+tempfile = "3.27"
+unicode-normalization = "0.1"
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0.154"
 smallvec = "1.15"
@@ -65,7 +66,6 @@ winresource = "0.1"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.14", features = ["test-support"] }
-tempfile = "3.27"
 
 [lib]
 name = "second_media_brain"

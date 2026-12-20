@@ -160,13 +160,15 @@ pub(super) mod tests {
         let library = Library::open(root.path());
         for (at, &(name, rgb)) in colors.iter().enumerate() {
             let id = format!("item{at}");
-            let folder = root.path().join("files").join(&id);
+            let folder = root.path().join("files");
+            let file = format!("{name}.png");
             std::fs::create_dir_all(&folder).unwrap();
-            image::RgbImage::from_pixel(40, 30, image::Rgb(rgb)).save(folder.join("picture.png")).unwrap();
+            image::RgbImage::from_pixel(40, 30, image::Rgb(rgb)).save(folder.join(&file)).unwrap();
             let item = Item {
+                id,
                 name: name.into(),
                 kind: "image".into(),
-                file: Some("picture.png".into()),
+                file,
                 mime: None,
                 width: Some(40),
                 height: Some(30),
@@ -190,7 +192,7 @@ pub(super) mod tests {
                 trashed: None,
                 extra: Default::default(),
             };
-            library.write_item(&id, &item).unwrap();
+            library.create_item(&item).unwrap();
         }
         root
     }
