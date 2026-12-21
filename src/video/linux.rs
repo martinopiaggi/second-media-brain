@@ -105,7 +105,7 @@ impl Player {
         ensure!(pixels.as_ptr().cast::<u32>().is_aligned(), "misaligned video buffer");
         // SAFETY: the renderer writes exactly height rows of width * 4 bytes, retains no pointer.
         check(unsafe { smb_render(self.0, width as i32, height as i32, pixels.as_mut_ptr()) })?;
-        for pixel in pixels.chunks_exact_mut(4) {
+        for pixel in pixels.as_chunks_mut::<4>().0 {
             pixel[3] = 255;
         }
         Ok(Some(Bgra { width, height, pixels }))

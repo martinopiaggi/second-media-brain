@@ -4,7 +4,7 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
     Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
 };
-use second_media_brain::{catalog::Tile, color, query::View, store::FOLDER_COLORS};
+use second_media_brain::{catalog::Tile, color, query::View};
 
 use super::{
     Gallery, INSPECTOR,
@@ -238,7 +238,7 @@ impl Inspector {
             )
             .children(self.palette_row(gallery, &tile.id, cx))
             .child(self.name.clone())
-            .child(stars("rate", tile.rating, self.rate()))
+            .child(stars("rate", tile.rating, 2., self.rate()))
             .child(
                 div()
                     .id("file-details")
@@ -258,15 +258,7 @@ impl Inspector {
                             .gap(px(5.))
                             .text_xs()
                             .text_color(paint(ROW))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
-                                    .child(summary.join("  ·  ")),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child(summary.join("  ·  ")))
                             .child(icon(if self.details_open { Icon::Down } else { Icon::Right }, 14., DIM)),
                     )
                     .when(self.details_open, |details_box| {
@@ -386,7 +378,7 @@ impl Inspector {
             .flex_col()
             .gap(px(10.))
             .child(div().font_weight(FontWeight::SEMIBOLD).child(format!("{} selected", tiles.len())))
-            .child(stars("rate-many", 0, self.rate()))
+            .child(stars("rate-many", 0, 2., self.rate()))
             .when(!shared.is_empty(), |panel| panel.child(self.tag_chips(&shared, cx)))
             .child(self.tag.clone())
             .when(!gallery.folders.is_empty(), |panel| {
@@ -443,25 +435,14 @@ impl Inspector {
     fn folder_panel(&self, gallery: &Gallery, id: &str, cx: &Context<Self>) -> Div {
         let count = gallery.folder_counts.get(id).copied().unwrap_or(0);
         let children = gallery.tree.find(id).map(|at| gallery.tree.children(at).len()).unwrap_or(0);
-        let current = gallery.folder(id).and_then(|folder| folder.color.clone());
-        let (child, delete) = (id.to_string(), id.to_string());
-        let colors = std::iter::once(None).chain(FOLDER_COLORS.iter().map(|color| Some(*color))).enumerate().map(
-            |(index, color)| {
-                let folder = id.to_string();
-                let on = current.as_deref() == color;
-                div()
-                    .id(("folder-color", index))
-                    .size(px(16.))
-                    .circular()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(paint(if on { TEXT } else { PANEL }))
-                    .bg(swatch(color, RAISED))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let folder = folder.clone();
-                        this.with_gallery(cx, |gallery, cx| gallery.set_folder_color(&folder, color, cx));
-                    }))
-            },
+        let current = gallery.folder(id).and_then(|folder| folder.color.as_deref());
+        let (child, delete, folder) = (id.to_owned(), id.to_owned(), id.to_owned());
+        let colors = folder_colors(
+            "folder-color",
+            current,
+            cx.listener(move |this, &color, _, cx| {
+                this.with_gallery(cx, |gallery, cx| gallery.set_folder_color(&folder, color, cx));
+            }),
         );
         let mut summary = plural(count);
         if children > 0 {
@@ -477,11 +458,11 @@ impl Inspector {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .child(icon(Icon::Folder, 18., DIM).text_color(swatch(current.as_deref(), DIM)))
+                    .child(icon(Icon::Folder, 18., DIM).text_color(swatch(current, DIM)))
                     .child(div().flex_1().min_w_0().child(self.folder_name.clone())),
             )
             .child(div().text_sm().text_color(paint(DIM)).child(summary))
-            .child(div().flex().flex_row().gap(px(6.)).children(colors))
+            .child(colors.gap(px(6.)))
             .child(
                 div()
                     .pt(px(6.))
@@ -569,68 +550,40 @@ impl Inspector {
                 .tooltip(hint(format!("Remove #{tag}")))
                 .child(format!("{tag}  \u{00d7}"))
                 .on_click(cx.listener(move |this, _, _, cx| {
-                    let tag = remove.clone();
-                    this.with_gallery(cx, |gallery, cx| gallery.remove_tag(&tag, cx));
+                    this.with_gallery(cx, |gallery, cx| gallery.remove_tag(&remove, cx));
                 }))
         }))
     }
 
     fn folder_toggles(&self, gallery: &Gallery, is_in: impl Fn(&str) -> bool, cx: &Context<Self>) -> Div {
-        let rows: Vec<AnyElement> = gallery
-            .tree
-            .rows(|_| true)
-            .into_iter()
-            .map(|(at, depth)| {
-                let folder = &gallery.folders[at];
-                let on = is_in(&folder.id);
-                let id = folder.id.clone();
-                div()
-                    .id(("toggle", at))
-                    .flex()
-                    .flex_row()
-                    .items_center()
-                    .gap(px(6.))
-                    .py(px(3.))
-                    .pl(px(depth as f32 * 14.))
-                    .corner(4.)
-                    .cursor_pointer()
-                    .text_sm()
-                    .hover(|style| style.bg(paint(HOVER)))
-                    .child(
-                        div()
-                            .size(px(14.))
-                            .flex_shrink_0()
-                            .corner(3.)
-                            .border_1()
-                            .border_color(paint(if on { ACCENT } else { FAINT }))
-                            .bg(paint(if on { ACCENT } else { RAISED }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .text_xs()
-                            .text_color(paint(INK))
-                            .when(on, |check| check.child(icon(Icon::Check, 12., INK))),
-                    )
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(folder.name.clone()),
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        let folder = id.clone();
-                        this.with_gallery(cx, |gallery, cx| gallery.toggle_folder(&folder, cx));
-                    }))
-                    .into_any_element()
-            })
-            .collect();
+        let rows = gallery.tree.rows(|_| true);
         let empty = rows.is_empty();
+        let toggles = rows.into_iter().map(|(at, depth)| {
+            let folder = &gallery.folders[at];
+            let on = is_in(&folder.id);
+            let id = folder.id.clone();
+            div()
+                .id(("toggle", at))
+                .flex()
+                .flex_row()
+                .items_center()
+                .gap(px(6.))
+                .py(px(3.))
+                .pl(px(depth as f32 * 14.))
+                .corner(4.)
+                .cursor_pointer()
+                .text_sm()
+                .hover(|style| style.bg(paint(HOVER)))
+                .child(checkmark(on).flex_shrink_0())
+                .child(div().min_w_0().truncate().child(folder.name.clone()))
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.with_gallery(cx, |gallery, cx| gallery.toggle_folder(&id, cx));
+                }))
+        });
         div()
             .flex()
             .flex_col()
-            .children(rows)
+            .children(toggles)
             .when(empty, |list| list.child(div().text_xs().text_color(paint(FAINT)).child("No folders yet.")))
     }
 

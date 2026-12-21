@@ -179,7 +179,7 @@ impl Board {
         gallery: WeakEntity<Gallery>,
         thumbs: Entity<Thumbs>,
         folder: Option<String>,
-        members: Vec<Tile>,
+        members: Vec<&Tile>,
         saved: Option<second_media_brain_core::Board>,
         place: Place,
         cx: &mut Context<Self>,
@@ -217,9 +217,9 @@ impl Board {
             place,
             folder,
             ids: members.iter().map(|tile| tile.id.clone()).collect(),
-            sizes: members.iter().map(TileSize::from).collect(),
+            sizes: members.iter().copied().map(TileSize::from).collect(),
             rating_strength: 100,
-            originals: members.iter().filter_map(original).collect(),
+            originals: members.into_iter().filter_map(original).collect(),
             revision: 0,
             mode: Mode::parse(&saved.mode),
             spots,
@@ -256,24 +256,16 @@ impl Board {
             return;
         }
         self.revision = gallery.revision;
-        let members: Vec<&Tile> = match &self.folder {
-            Some(folder) => {
-                let mut members: Vec<&Tile> = gallery
-                    .tiles
-                    .iter()
-                    .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(folder))
-                    .collect();
-                members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
-                members
-            }
+        let members = match &self.folder {
+            Some(folder) => gallery.folder_members(folder),
             None => self.ids.iter().filter_map(|id| gallery.tile(id)).filter(|tile| tile.trashed.is_none()).collect(),
         };
         let sizes: Vec<_> = members.iter().copied().map(TileSize::from).collect();
-        if members.len() == self.ids.len() && members.iter().zip(&self.ids).all(|(tile, id)| &tile.id == id) {
+        if members.iter().map(|tile| &tile.id).eq(&self.ids) {
             if sizes != self.sizes {
                 self.refit_waterfall();
+                self.sizes = sizes;
             }
-            self.sizes = sizes;
             return;
         }
         // Don't commit a gesture against a changed membership or resurrect old members via undo.
@@ -282,7 +274,7 @@ impl Board {
         self.history = History::default();
         self.ids = members.iter().map(|tile| tile.id.clone()).collect();
         self.sizes = sizes;
-        self.originals = members.iter().copied().filter_map(original).collect();
+        self.originals = members.into_iter().filter_map(original).collect();
     }
 
     pub fn folder(&self) -> Option<&str> {
@@ -412,8 +404,7 @@ impl Board {
         match self.place {
             Place::Window => self.focus(id, cx),
             Place::Gallery => {
-                let id = id.to_string();
-                let _ = self.gallery.update(cx, |gallery, cx| gallery.open_viewer(&id, window, cx));
+                let _ = self.gallery.update(cx, |gallery, cx| gallery.open_viewer(id, window, cx));
             }
         }
     }
@@ -438,28 +429,29 @@ impl Board {
     }
 
     /// Asks for the originals of images shown bigger than their thumbnails hold, at the next size up, and lets go of
-    /// the least recently shown once they outgrow the budget. `shown` pairs an image with its longest side on screen,
-    /// in device pixels.
-    fn want_details(&mut self, shown: Vec<(String, f32)>, cx: &mut Context<Self>) {
+    /// the least recently shown once they outgrow the budget.
+    fn want_details(&mut self, shown: &[(usize, Spot)], scale: f64, device_scale: f32, cx: &mut Context<Self>) {
         self.frame += 1;
         let thumbs = self.thumbs.read(cx);
         let mut asks = Vec::new();
-        for (id, pixels) in shown {
-            let Some((path, longest)) = self.originals.get(&id) else { continue };
-            let held = thumbs.sharp(&id).map_or(224., |image| {
+        for &(index, spot) in shown {
+            let id = &self.ids[index];
+            let Some((path, longest)) = self.originals.get(id) else { continue };
+            let pixels = (spot.w.max(spot.h) * scale) as f32 * device_scale;
+            let held = thumbs.sharp(id).map_or(224., |image| {
                 let size = image.size(0);
                 size.width.0.max(size.height.0) as f32
             });
-            if let Some(detail) = self.details.get_mut(&id) {
+            let asked = self.details.get_mut(id).map_or(0, |detail| {
                 detail.seen = self.frame;
-            }
+                detail.edge.max(detail.asked)
+            });
             if pixels <= held * 1.2 || (*longest as f32) <= held * 1.05 {
                 continue;
             }
             let edge = DETAIL_EDGES.into_iter().find(|&edge| edge as f32 >= pixels).unwrap_or(4096).min(*longest);
-            let asked = self.details.get(&id).map_or(0, |detail| detail.edge.max(detail.asked));
             if asked < edge && self.decoding + asks.len() < DETAIL_DECODES {
-                asks.push((id, path.clone(), edge));
+                asks.push((id.clone(), path.clone(), edge));
             }
         }
         for (id, path, edge) in asks {
@@ -552,22 +544,15 @@ impl Render for Board {
             let (right, bottom) = (left + (spot.w * scale) as f32, top + (spot.h * scale) as f32);
             right > -CULL_MARGIN && left < width + CULL_MARGIN && bottom > -CULL_MARGIN && top < height + CULL_MARGIN
         };
-        let shown: Vec<(String, f32)> = self
-            .ids
-            .iter()
-            .zip(&boxes)
-            .filter(|(_, spot)| on_screen(spot))
-            .map(|(id, spot)| (id.clone(), (spot.w.max(spot.h) * scale) as f32 * window.scale_factor()))
-            .collect();
-        self.want_details(shown, cx);
+        let mut order: Vec<_> = boxes.into_iter().enumerate().filter(|(_, spot)| on_screen(spot)).collect();
+        self.want_details(&order, scale, window.scale_factor(), cx);
         let planned = std::mem::replace(&mut self.planned, true);
-        let ids = self.ids.clone();
         self.thumbs.update(cx, |thumbs, cx| {
             thumbs.begin_frame(window, cx);
-            ids.iter().for_each(|id| thumbs.touch(id));
+            self.ids.iter().for_each(|id| thumbs.touch(id));
             if !planned {
                 let gallery = entity.read(cx);
-                thumbs.plan(ids.iter().filter_map(|id| gallery.tile(id)).map(|tile| (tile, Level::Small)));
+                thumbs.plan(self.ids.iter().filter_map(|id| gallery.tile(id)).map(|tile| (tile, Level::Small)));
             }
         });
 
@@ -576,10 +561,12 @@ impl Render for Board {
         let mut warped = std::mem::take(&mut self.warped[0]);
         let selected_ids = self.preview_selection().unwrap_or(&gallery.selection);
         let lifting = self.lifting();
-        let rank: HashMap<&String, usize> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
-        let mut order: Vec<(&String, Spot)> = self.ids.iter().zip(boxes).filter(|(_, spot)| on_screen(spot)).collect();
         if self.mode == Mode::Free || lifting {
-            order.sort_by_key(|(id, _)| (lifting && selected_ids.contains(*id), rank.get(id).copied().unwrap_or(0)));
+            let rank: HashMap<_, _> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
+            order.sort_by_key(|&(index, _)| {
+                let id = &self.ids[index];
+                (lifting && selected_ids.contains(id), rank.get(id).copied().unwrap_or(0))
+            });
         }
         let surface = self.wobble.as_ref().map(wobble::Wobble::surface);
         let moving = if surface.as_ref().is_some_and(|s| s.whole_window) {
@@ -590,7 +577,8 @@ impl Render for Board {
         let items: Vec<_> = order
             .into_iter()
             .enumerate()
-            .map(|(n, (id, spot))| {
+            .map(|(n, (index, spot))| {
+                let id = &self.ids[index];
                 let selected = self.show_selection && selected_ids.contains(id);
                 let picture = self
                     .details
@@ -603,10 +591,10 @@ impl Render for Board {
                     .filter(|s| s.whole_window || selected_ids.contains(id))
                     .and_then(|s| s.picture(rect, picture.as_ref()?, selected, moving, window, &mut warped));
                 let bending = bend.is_some();
-                let (down, resize) = (id.clone(), id.clone());
+                let down = id.clone();
                 div()
                     .id(("board-item", n))
-                    .debug_selector(move || format!("board-item-{n}").into())
+                    .debug_selector(move || format!("board-item-{n}"))
                     .absolute()
                     .left(rect.origin.x)
                     .top(rect.origin.y)
@@ -644,10 +632,11 @@ impl Render for Board {
                         board.press(Some(down.clone()), false, event, window, cx);
                     }))
                     .when(selected && self.tool == Tool::Select, |item| {
+                        let resize = id.clone();
                         item.child(
                             div()
                                 .id(("board-resize", n))
-                                .debug_selector(move || format!("board-resize-{n}").into())
+                                .debug_selector(move || format!("board-resize-{n}"))
                                 .absolute()
                                 .right_0()
                                 .bottom_0()

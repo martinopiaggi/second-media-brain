@@ -186,9 +186,7 @@ fn field(label: &'static str, value: impl Into<SharedString>, buttons: Vec<gpui:
                         .border_1()
                         .border_color(paint(BORDER))
                         .text_sm()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
+                        .truncate()
                         .child(value.into()),
                 )
                 .children(buttons),

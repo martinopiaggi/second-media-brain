@@ -119,7 +119,7 @@ impl Render for Shortcuts {
                     })
                     .children(rows.into_iter().map(|(keys, what)| {
                         div()
-                            .debug_selector(move || format!("shortcut-{keys}").into())
+                            .debug_selector(move || format!("shortcut-{keys}"))
                             .flex()
                             .flex_row()
                             .gap(px(12.))

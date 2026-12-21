@@ -346,6 +346,19 @@ impl TextInput {
         line.closest_index_for_x(position.x - bounds.left() + self.scroll)
     }
 
+    fn replace(&mut self, range: Option<Range<usize>>, new: &str, cx: &mut Context<Self>) -> Range<usize> {
+        let marked = self.marked.take();
+        let range =
+            range.map(|range| self.range_from_utf16(&range)).or(marked).unwrap_or_else(|| self.selected.clone());
+        self.text = format!("{}{new}{}", &self.text[..range.start], &self.text[range.end..]).into();
+        let end = range.start + new.len();
+        self.selected = end..end;
+        self.reversed = false;
+        cx.emit(InputEvent::Edited);
+        cx.notify();
+        range.start..end
+    }
+
     fn offset_from_utf16(&self, offset: usize) -> usize {
         let mut utf8 = 0;
         let mut utf16 = 0;
@@ -415,17 +428,7 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        self.text = format!("{}{new}{}", &self.text[..range.start], &self.text[range.end..]).into();
-        self.selected = range.start + new.len()..range.start + new.len();
-        self.reversed = false;
-        self.marked = None;
-        cx.emit(InputEvent::Edited);
-        cx.notify();
+        self.replace(range, new, cx);
     }
 
     fn replace_and_mark_text_in_range(
@@ -436,23 +439,14 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let range = range
-            .as_ref()
-            .map(|range| self.range_from_utf16(range))
-            .or(self.marked.clone())
-            .unwrap_or(self.selected.clone());
-        self.text = format!("{}{new}{}", &self.text[..range.start], &self.text[range.end..]).into();
-        self.marked = (!new.is_empty()).then(|| range.start..range.start + new.len());
-        let start = self.offset_to_utf16(range.start);
-        let length = new.encode_utf16().count();
-        self.selected = new_selected
-            .map(|selected| {
-                self.range_from_utf16(&(start + selected.start.min(length)..start + selected.end.min(length)))
-            })
-            .unwrap_or(range.start + new.len()..range.start + new.len());
-        self.reversed = false;
-        cx.emit(InputEvent::Edited);
-        cx.notify();
+        let inserted = self.replace(range, new, cx);
+        if let Some(selected) = new_selected {
+            let start = self.offset_to_utf16(inserted.start);
+            let length = new.encode_utf16().count();
+            self.selected =
+                self.range_from_utf16(&(start + selected.start.min(length)..start + selected.end.min(length)));
+        }
+        self.marked = (!inserted.is_empty()).then_some(inserted);
     }
 
     fn bounds_for_range(
@@ -702,6 +696,27 @@ impl Element for TextField {
             input.line = Some(line);
             input.bounds = Some(bounds);
             input.scroll = scroll;
+        });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[gpui::test]
+    fn composing_and_committing_text_preserves_utf16_ranges(cx: &mut gpui::TestAppContext) {
+        let (input, cx) = cx.add_window_view(|window, cx| TextInput::new("", window, cx));
+        input.update_in(cx, |input, window, cx| {
+            input.set_text("𝄞 old!", cx);
+            input.replace_and_mark_text_in_range(Some(3..6), "東京", Some(1..2), window, cx);
+            assert_eq!(input.text(), "𝄞 東京!");
+            assert_eq!(input.marked_text_range(window, cx), Some(3..5));
+            assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 4..5);
+            input.replace_text_in_range(None, "京", window, cx);
+            assert_eq!(input.text(), "𝄞 京!");
+            assert_eq!(input.marked_text_range(window, cx), None);
+            assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 4..4);
         });
     }
 }

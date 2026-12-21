@@ -2,7 +2,6 @@ use std::{
     fs,
     io::{BufWriter, Write},
     path::Path,
-    sync::atomic::{AtomicU64, Ordering},
     time::Duration,
 };
 
@@ -153,34 +152,45 @@ pub fn flatten(picture: &mut Bgra, [red, green, blue]: [u8; 3]) {
     }
 }
 
-/// Written beside its final name and renamed into place, so a crash never leaves half a JPEG behind.
+pub(crate) fn encode_jpeg(
+    output: impl Write,
+    pixels: &[u8],
+    width: u32,
+    height: u32,
+    quality: u8,
+) -> anyhow::Result<()> {
+    let mut rgb = Vec::with_capacity(width as usize * height as usize * 3);
+    for &[b, g, r, _] in pixels.as_chunks::<4>().0 {
+        rgb.extend_from_slice(&[r, g, b]);
+    }
+    image::codecs::jpeg::JpegEncoder::new_with_quality(output, quality).encode(
+        &rgb,
+        width,
+        height,
+        image::ExtendedColorType::Rgb8,
+    )?;
+    Ok(())
+}
+
+/// Stage beside the destination so readers never see a partial thumbnail or preview pack.
+pub(crate) fn write_cache_file(
+    path: &Path,
+    write: impl FnOnce(&mut dyn Write) -> anyhow::Result<()>,
+) -> anyhow::Result<()> {
+    let parent = path.parent().context("missing cache directory")?;
+    fs::create_dir_all(parent)?;
+    let mut temporary = tempfile::NamedTempFile::new_in(parent)?;
+    {
+        let mut writer = BufWriter::new(temporary.as_file_mut());
+        write(&mut writer)?;
+        writer.flush()?;
+    }
+    temporary.persist(path).map_err(|err| err.error)?;
+    Ok(())
+}
+
 pub fn write_jpeg(path: &Path, picture: &Bgra, quality: u8) -> anyhow::Result<()> {
-    static NEXT: AtomicU64 = AtomicU64::new(0);
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let mut rgb = Vec::with_capacity(picture.width as usize * picture.height as usize * 3);
-    for pixel in picture.pixels.as_chunks::<4>().0 {
-        rgb.extend_from_slice(&[pixel[2], pixel[1], pixel[0]]);
-    }
-    let partial = path.with_extension(format!("{}-{}.tmp", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
-    let written = (|| {
-        let mut file = BufWriter::new(fs::File::create(&partial)?);
-        image::codecs::jpeg::JpegEncoder::new_with_quality(&mut file, quality).encode(
-            &rgb,
-            picture.width,
-            picture.height,
-            image::ExtendedColorType::Rgb8,
-        )?;
-        file.flush()?;
-        drop(file);
-        fs::rename(&partial, path)?;
-        anyhow::Ok(())
-    })();
-    if written.is_err() {
-        let _ = fs::remove_file(&partial);
-    }
-    written
+    write_cache_file(path, |file| encode_jpeg(file, &picture.pixels, picture.width, picture.height, quality))
 }
 
 /// Box averaging when shrinking a lot, which is fast and alias-free; a bilinear filter for small steps.
@@ -251,6 +261,20 @@ mod tests {
         assert!(back.pixels[..3].iter().zip([40u8, 80, 120]).all(|(got, want)| got.abs_diff(want) < 6));
         let leftovers = fs::read_dir(path.parent().unwrap()).unwrap().count();
         assert_eq!(leftovers, 1);
+    }
+
+    #[test]
+    fn a_failed_cache_write_leaves_the_previous_file_intact() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("cache");
+        fs::write(&path, b"old").unwrap();
+        let result = write_cache_file(&path, |writer| {
+            writer.write_all(b"partial")?;
+            bail!("interrupted")
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(path).unwrap(), b"old");
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
     }
 
     #[test]

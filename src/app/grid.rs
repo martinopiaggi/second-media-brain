@@ -50,7 +50,7 @@ pub struct Grid {
     target: Option<f32>,
     zoom_origin: Option<Point<Pixels>>,
     tick: Instant,
-    direction: f32,
+    scrolling_down: bool,
     band: Option<Band>,
     /// Where the scrollbar's thumb was grabbed, while it is dragged.
     grab: Option<f32>,
@@ -120,7 +120,7 @@ impl Grid {
             target: None,
             zoom_origin: None,
             tick: Instant::now(),
-            direction: 1.,
+            scrolling_down: true,
             band: None,
             grab: None,
             press: None,
@@ -192,7 +192,7 @@ impl Grid {
     }
 
     fn jump_to(&mut self, scroll: f32) {
-        self.direction = if scroll >= self.scroll { 1. } else { -1. };
+        self.scrolling_down = scroll >= self.scroll;
         self.scroll = scroll.clamp(0., self.max_scroll());
         self.target = None;
     }
@@ -205,7 +205,7 @@ impl Grid {
         self.tick = now;
         let step = (target - self.scroll) * (1. - (-elapsed / EASE).exp());
         if step != 0. {
-            self.direction = step.signum();
+            self.scrolling_down = step > 0.;
         }
         self.scroll += step;
         if (target - self.scroll).abs() < 0.5 {
@@ -217,7 +217,7 @@ impl Grid {
     }
 
     fn zoom_at(&mut self, position: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
-        if self.band.is_some() || self.grab.is_some() || self.press.is_some() {
+        if self.tracking() {
             return;
         }
         let _ = self.gallery.update(cx, |gallery, cx| {
@@ -258,7 +258,20 @@ impl Grid {
 
     fn content_point(&self, position: Point<Pixels>) -> (f32, f32) {
         let (x, y) = self.local(position);
-        (x - PAD, y + self.scroll - PAD - self.strip)
+        (x - PAD, y + self.content_top())
+    }
+
+    fn content_top(&self) -> f32 {
+        self.scroll - PAD - self.strip
+    }
+
+    fn visible(&self) -> Vec<usize> {
+        let top = self.content_top();
+        self.arrangement.within(top, top + self.viewport.1).collect()
+    }
+
+    fn position(&self, rect: Rect) -> gpui::Div {
+        div().absolute().left(px(PAD + rect.x)).top(px(rect.y - self.content_top())).w(px(rect.w)).h(px(rect.h))
     }
 
     /// The scrollbar's thumb: where it starts, how tall it is, and the room it moves in.
@@ -350,6 +363,10 @@ impl Grid {
         cx.notify();
     }
 
+    fn tracking(&self) -> bool {
+        self.band.is_some() || self.grab.is_some() || self.press.is_some()
+    }
+
     fn finish_tracking(&mut self, cx: &mut Context<Self>) {
         if let Some(press) = self.press.take()
             && !press.moved
@@ -433,7 +450,7 @@ impl Grid {
             // Resizing tiles or opening a pane can move a scrolled grid by many screens. Keep a visible
             // selection (otherwise the first visible tile) in place, but never carry it across a query change.
             let anchor = self.shape.filter(|old| old.revision == shape.revision).and_then(|_| {
-                let top = self.scroll - PAD - self.strip;
+                let top = self.content_top();
                 if let Some(position) = zoom_origin {
                     let point = self.content_point(position);
                     if let Some(at) = self.arrangement.at(point) {
@@ -468,55 +485,55 @@ impl Grid {
         self.animate(window);
         self.scroll = self.scroll.clamp(0., self.max_scroll());
 
-        let top = self.scroll - PAD - self.strip;
-        let height = self.viewport.1;
-        let visible: Vec<usize> = self.arrangement.within(top, top + height).collect();
-        let level = Level::for_width(prefs.tile * window.scale_factor());
-        let down = self.direction >= 0.;
+        let visible = self.visible();
         let plan = Plan {
             first: visible.first().copied().unwrap_or(0),
             last: visible.last().copied().unwrap_or(0),
-            down,
+            down: self.scrolling_down,
             scale: self.scale,
             generation,
             shape,
         };
-        let urgent = (self.plan != Some(plan)).then(|| {
-            self.plan = Some(plan);
-            self.urgent(gallery, &visible, &cards)
-        });
-        let warm = (self.warmed != Some((gallery.revision, level))).then(|| {
-            self.warmed = Some((gallery.revision, level));
-            let shown: HashSet<usize> = gallery.shown.iter().copied().collect();
-            gallery
-                .shown
-                .iter()
-                .copied()
-                .chain((0..gallery.tiles.len()).filter(|at| !shown.contains(at)))
-                .collect::<Vec<_>>()
-        });
-        Frame { visible, cards, urgent, warm }
+        let replan = self.plan.replace(plan) != Some(plan);
+        let level = Level::for_width(prefs.tile * self.scale);
+        let key = (gallery.revision, level);
+        let warm = (self.warmed.replace(key) != Some(key)).then_some(level);
+        Frame { visible, cards, replan, warm }
     }
 
-    fn thumbnail<'a>(&self, gallery: &'a Gallery, at: usize) -> (&'a Tile, Level) {
-        let tile = &gallery.tiles[at];
-        let width = gallery.place(&tile.id).map_or(gallery.prefs.tile, |place| self.arrangement.boxes[place].w);
-        (tile, Level::for_width(width * self.scale))
+    fn update_thumbnails(&self, gallery: &Gallery, thumbs: &mut Thumbs, frame: &Frame) {
+        for &place in &frame.visible {
+            thumbs.touch(&gallery.shown_tile(place).id);
+        }
+        let level = |width| Level::for_width(width * self.scale);
+        let thumbnail = |place: usize| (gallery.shown_tile(place), level(self.arrangement.boxes[place].w));
+        if frame.replan {
+            let covers = frame.cards.iter().filter_map(|&folder| {
+                let at = *gallery.covers.get(&gallery.folders[folder].id)?;
+                let tile = &gallery.tiles[at];
+                let width = gallery.place(&tile.id).map_or(gallery.prefs.tile, |place| self.arrangement.boxes[place].w);
+                Some((tile, level(width)))
+            });
+            let places = frame.visible.iter().copied().chain(self.prefetch());
+            thumbs.plan(covers.chain(places.map(thumbnail)));
+        }
+        if let Some(default_level) = frame.warm {
+            let shown = (0..gallery.shown.len()).map(thumbnail);
+            let hidden = gallery.tiles.iter().filter(|tile| gallery.place(&tile.id).is_none());
+            thumbs.warm(shown.chain(hidden.map(|tile| (tile, default_level))));
+        }
     }
 
-    /// The tiles whose thumbnails matter most, as indexes into the gallery's tiles: the folder covers, what is on
-    /// screen, the screens the grid is scrolling towards, then a screen the other way.
-    fn urgent(&self, gallery: &Gallery, visible: &[usize], cards: &[usize]) -> Vec<usize> {
-        let top = self.scroll - PAD - self.strip;
+    /// The next screens in the direction of scrolling, then a screen the other way.
+    fn prefetch(&self) -> impl Iterator<Item = usize> {
+        let top = self.content_top();
         let height = self.viewport.1;
-        let down = self.direction >= 0.;
-        let (ahead, behind) = if down { (AHEAD, BEHIND) } else { (BEHIND, AHEAD) };
+        let (ahead, behind) = if self.scrolling_down { (AHEAD, BEHIND) } else { (BEHIND, AHEAD) };
         let below: Vec<usize> = self.arrangement.within(top + height, top + height * (1. + ahead)).collect();
         let mut above: Vec<usize> = self.arrangement.within(top - height * behind, top).collect();
         above.reverse();
-        let (first, second) = if down { (below, above) } else { (above, below) };
-        let covers = cards.iter().filter_map(|&folder| gallery.covers.get(&gallery.folders[folder].id).copied());
-        covers.chain(visible.iter().chain(&first).chain(&second).map(|&place| gallery.shown[place])).collect()
+        let (first, second) = if self.scrolling_down { (below, above) } else { (above, below) };
+        first.into_iter().chain(second)
     }
 
     fn tile(&self, gallery: &Gallery, thumbs: &Thumbs, place: usize) -> AnyElement {
@@ -543,14 +560,9 @@ impl Grid {
             None => placeholder(tile, thumbs.has_failed(&tile.id)).into_any_element(),
         };
 
-        div()
+        self.position(rect)
             .id(("tile", at))
-            .debug_selector(move || format!("tile-{place}").into())
-            .absolute()
-            .left(px(PAD + rect.x))
-            .top(px(PAD + self.strip + rect.y - self.scroll))
-            .w(px(rect.w))
-            .h(px(rect.h))
+            .debug_selector(move || format!("tile-{place}"))
             .on_drag(DraggedItems { id: tile.id.clone(), count }, |dragged, _, _, cx| {
                 cx.new(|_| DragChip(plural(dragged.count).into()))
             })
@@ -700,9 +712,7 @@ impl Grid {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .whitespace_nowrap()
+                                    .truncate()
                                     .font_weight(FontWeight::MEDIUM)
                                     .child(folder.name.clone()),
                             )
@@ -755,12 +765,12 @@ impl Grid {
     }
 }
 
-/// What `prepare` found out for this frame: places in the grid, and indexes of tiles for the thumbnails.
+/// Visible items and the thumbnail queues that need refreshing.
 struct Frame {
     visible: Vec<usize>,
     cards: Vec<usize>,
-    urgent: Option<Vec<usize>>,
-    warm: Option<Vec<usize>>,
+    replan: bool,
+    warm: Option<Level>,
 }
 
 impl Render for Grid {
@@ -771,16 +781,7 @@ impl Render for Grid {
         let frame = self.prepare(gallery_entity.read(cx), generation, window);
         self.thumbs.update(cx, |thumbs, cx| {
             thumbs.begin_frame(window, cx);
-            let gallery = gallery_entity.read(cx);
-            for &place in &frame.visible {
-                thumbs.touch(&gallery.shown_tile(place).id);
-            }
-            if let Some(urgent) = &frame.urgent {
-                thumbs.plan(urgent.iter().map(|&at| self.thumbnail(gallery, at)));
-            }
-            if let Some(warm) = &frame.warm {
-                thumbs.warm(warm.iter().map(|&at| self.thumbnail(gallery, at)));
-            }
+            self.update_thumbnails(gallery_entity.read(cx), thumbs, &frame);
         });
         self.edge_scroll(window, cx);
 
@@ -788,20 +789,12 @@ impl Render for Grid {
         let thumbs = self.thumbs.read(cx);
         let tiles: Vec<AnyElement> = frame.visible.iter().map(|&place| self.tile(gallery, thumbs, place)).collect();
         let cards = self.strip_cards(gallery, thumbs, &frame.cards, cx);
-        let band = self.band.as_ref().map(band_rect).map(|rect| {
-            div()
-                .absolute()
-                .left(px(PAD + rect.x))
-                .top(px(PAD + self.strip + rect.y - self.scroll))
-                .w(px(rect.w))
-                .h(px(rect.h))
-                .corner(2.)
-                .border_1()
-                .border_color(paint(ACCENT))
-                .bg(paint(ACTIVE))
-        });
+        let band = self
+            .band
+            .as_ref()
+            .map(band_rect)
+            .map(|rect| self.position(rect).corner(2.).border_1().border_color(paint(ACCENT)).bg(paint(ACTIVE)));
         let empty = (gallery.shown.is_empty() && frame.cards.is_empty()).then(|| empty_message(gallery, cx));
-        let tracking = self.band.is_some() || self.grab.is_some() || self.press.is_some();
         if let Some(bench) = &mut self.bench {
             bench.renders.push(rendering.elapsed().as_secs_f32() * 1000.);
         }
@@ -821,7 +814,7 @@ impl Render for Grid {
             .children(band)
             .children(self.scrollbar())
             .children(empty)
-            .when(tracking, |grid| grid.child(self.tracker(cx)))
+            .when(self.tracking(), |grid| grid.child(self.tracker(cx)))
             .into_any_element()
     }
 }
@@ -909,9 +902,7 @@ fn caption(tile: &Tile, selected: bool) -> impl IntoElement + use<> {
         .pt(px(5.))
         .px(px(3.))
         .text_xs()
-        .whitespace_nowrap()
-        .overflow_hidden()
-        .text_ellipsis()
+        .truncate()
         .font_weight(FontWeight::MEDIUM)
         .text_color(paint(if selected { ACCENT_TEXT } else { ROW }))
         .child(tile.name.clone())
@@ -928,7 +919,7 @@ fn placeholder(tile: &Tile, failed: bool) -> impl IntoElement + use<> {
         let site = tile.author.clone();
         return face
             .text_xs()
-            .child(div().text_color(paint(DIM)).whitespace_nowrap().overflow_hidden().text_ellipsis().child(site))
+            .child(div().text_color(paint(DIM)).truncate().child(site))
             .child(div().text_sm().text_color(paint(TEXT)).font_weight(FontWeight::MEDIUM).child(tile.name.clone()))
             .child(div().text_color(paint(DIM)).child(tile.text.chars().take(280).collect::<String>()));
     }
@@ -1125,14 +1116,8 @@ impl Grid {
                 Phase::Jump(left - 1)
             }
         };
-        let top = self.scroll - PAD - self.strip;
-        let visible: Vec<usize> = self.arrangement.within(top, top + self.viewport.1).collect();
-        let urgent = self.urgent(gallery.read(cx), &visible, &[]);
-        self.thumbs.update(cx, |thumbs, cx| {
-            let gallery = gallery.read(cx);
-            visible.iter().for_each(|&place| thumbs.touch(&gallery.shown_tile(place).id));
-            thumbs.plan(urgent.iter().map(|&at| self.thumbnail(gallery, at)));
-        });
+        let frame = Frame { visible: self.visible(), cards: Vec::new(), replan: true, warm: None };
+        self.thumbs.update(cx, |thumbs, cx| self.update_thumbnails(gallery.read(cx), thumbs, &frame));
         let tally = match bench.phase {
             Phase::Glide => Some(&mut bench.glide),
             Phase::Jump(_) => Some(&mut bench.jumps),
@@ -1141,14 +1126,17 @@ impl Grid {
         if let Some(tally) = tally {
             let (gallery, thumbs) = (gallery.read(cx), self.thumbs.read(cx));
             tally.ticks += 1;
-            for &place in &visible {
+            for &place in &frame.visible {
                 let tile = gallery.shown_tile(place);
-                let shown = (thumbs.sharp(&tile.id).is_some(), thumbs.picture(&tile.id).is_some());
-                match (super::thumbs::source(tile).is_some(), shown) {
-                    (false, _) => {}
-                    (true, (true, _)) => tally.sharp += 1,
-                    (true, (false, true)) => tally.preview += 1,
-                    (true, (false, false)) => tally.blank += 1,
+                if tile.picture_source().is_none() {
+                    continue;
+                }
+                if thumbs.sharp(&tile.id).is_some() {
+                    tally.sharp += 1;
+                } else if thumbs.picture(&tile.id).is_some() {
+                    tally.preview += 1;
+                } else {
+                    tally.blank += 1;
                 }
             }
         }

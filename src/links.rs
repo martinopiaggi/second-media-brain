@@ -393,6 +393,19 @@ struct Attachment {
     duration: Option<f64>,
 }
 
+impl Attachment {
+    fn photo(url: &str, width: Option<u32>, height: Option<u32>) -> Self {
+        Self {
+            kind: Attached::Photo,
+            url: original_photo(url),
+            fallback: Some(url.to_owned()),
+            width,
+            height,
+            duration: None,
+        }
+    }
+}
+
 #[derive(Debug)]
 struct Post {
     id: String,
@@ -430,15 +443,7 @@ impl Post {
                 let width = number(&media["original_info"]["width"]);
                 let height = number(&media["original_info"]["height"]);
                 if media["type"] == "photo" {
-                    let url = media["media_url_https"].as_str()?.to_string();
-                    return Some(Attachment {
-                        kind: Attached::Photo,
-                        url: original_photo(&url),
-                        fallback: Some(url),
-                        width,
-                        height,
-                        duration: None,
-                    });
+                    return Some(Attachment::photo(media["media_url_https"].as_str()?, width, height));
                 }
                 let best = best_mp4(media["video_info"]["variants"].as_array()?)?;
                 Some(Attachment {
@@ -478,21 +483,14 @@ impl Post {
         let media = all
             .iter()
             .filter_map(|media| {
-                let url = media["url"].as_str()?.to_string();
+                let url = media["url"].as_str()?;
                 let (width, height) = (number(&media["width"]), number(&media["height"]));
                 if media["type"] == "photo" {
-                    return Some(Attachment {
-                        kind: Attached::Photo,
-                        url: original_photo(&url),
-                        fallback: Some(url),
-                        width,
-                        height,
-                        duration: None,
-                    });
+                    return Some(Attachment::photo(url, width, height));
                 }
                 Some(Attachment {
                     kind: if media["type"] == "gif" { Attached::Gif } else { Attached::Video },
-                    url,
+                    url: url.to_owned(),
                     fallback: None,
                     width,
                     height,

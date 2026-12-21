@@ -1,5 +1,5 @@
 use std::{
-    collections::{HashMap, HashSet},
+    collections::{HashMap, HashSet, hash_map::Entry},
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -25,8 +25,7 @@ pub struct Thumbs {
     micro: HashMap<String, Arc<RenderImage>>,
     failed: HashSet<String>,
     queued: HashSet<(String, Level)>,
-    urgent: Vec<(String, Level)>,
-    wanted: HashMap<String, Level>,
+    wanted: HashMap<String, Request>,
     bytes: usize,
     budget: usize,
     frame: u64,
@@ -38,6 +37,12 @@ pub struct Thumbs {
     unsaved: bool,
     saving: bool,
     _receive: Task<()>,
+}
+
+#[derive(PartialEq, Eq)]
+struct Request {
+    level: Level,
+    priority: usize,
 }
 
 struct Sharp {
@@ -87,7 +92,6 @@ impl Thumbs {
             micro: HashMap::new(),
             failed: HashSet::new(),
             queued: HashSet::new(),
-            urgent: Vec::new(),
             wanted: HashMap::new(),
             bytes: 0,
             budget: memory_budget(),
@@ -109,7 +113,7 @@ impl Thumbs {
 
     /// The sharp thumbnail, else the preview.
     pub fn picture(&self, id: &str) -> Option<&Arc<RenderImage>> {
-        self.sharp.get(id).map(|sharp| &sharp.image).or_else(|| self.micro.get(id))
+        self.sharp(id).or_else(|| self.micro.get(id))
     }
 
     pub fn sharp(&self, id: &str) -> Option<&Arc<RenderImage>> {
@@ -143,19 +147,20 @@ impl Thumbs {
     /// What should be sharp next, most wanted first: it replaces the previous plan, so tiles that scrolled away
     /// stop costing anything.
     pub fn plan<'a>(&mut self, order: impl IntoIterator<Item = (&'a Tile, Level)>) {
-        let mut requests = Vec::new();
+        let mut wanted = HashMap::new();
         let mut jobs = Vec::new();
         for (tile, level) in order {
             if self.failed.contains(&tile.id) || self.sharp.get(&tile.id).is_some_and(|sharp| sharp.level == level) {
                 continue;
             }
-            let Some(source) = source(tile) else { continue };
-            requests.push((tile.id.clone(), level));
-            jobs.push(Job { id: tile.id.clone(), source, level });
+            let Some(source) = tile.picture_source() else { continue };
+            // A tile can straddle two screens or also serve as a folder cover. Its first request wins.
+            let Entry::Vacant(request) = wanted.entry(tile.id.clone()) else { continue };
+            request.insert(Request { level, priority: jobs.len() });
+            jobs.push(Job { id: tile.id.clone(), source: source.to_owned(), level });
         }
-        if requests != self.urgent {
-            self.wanted = requests.iter().cloned().collect();
-            self.urgent = requests;
+        if wanted != self.wanted {
+            self.wanted = wanted;
             if let Some(loader) = &self.loader {
                 loader.prioritize(jobs);
             }
@@ -169,9 +174,9 @@ impl Thumbs {
             if self.failed.contains(&tile.id) || self.sharp.contains_key(&tile.id) {
                 continue;
             }
-            let Some(source) = source(tile) else { continue };
+            let Some(source) = tile.picture_source() else { continue };
             if self.queued.insert((tile.id.clone(), level)) {
-                jobs.push(Job { id: tile.id.clone(), source, level });
+                jobs.push(Job { id: tile.id.clone(), source: source.to_owned(), level });
             }
         }
         if let Some(loader) = &self.loader {
@@ -206,7 +211,6 @@ impl Thumbs {
         self.doomed.extend(self.micro.drain().map(|(_, micro)| micro));
         self.failed.clear();
         self.queued.clear();
-        self.urgent.clear();
         self.wanted.clear();
         self.bytes = 0;
         self.unsaved = false;
@@ -228,7 +232,7 @@ impl Thumbs {
                         self.unsaved = true;
                     }
                     let current = self.sharp.get(&loaded.id).map(|sharp| sharp.level);
-                    let wanted = self.wanted.get(&loaded.id).copied();
+                    let wanted = self.wanted.get(&loaded.id).map(|request| request.level);
                     let better = current.is_none() || (wanted == Some(loaded.level) && current != wanted);
                     let fits = wanted.is_some() || self.bytes + pictures.sharp.bytes() <= self.budget;
                     if better && fits {
@@ -345,10 +349,6 @@ impl Thumbs {
     }
 }
 
-pub fn source(tile: &Tile) -> Option<PathBuf> {
-    tile.picture_source().map(Path::to_path_buf)
-}
-
 pub fn to_image(picture: Bgra) -> Option<Arc<RenderImage>> {
     to_animation(vec![(picture, Duration::ZERO)])
 }
@@ -384,4 +384,30 @@ fn memory_budget() -> usize {
         Some(kb << 10)
     });
     total.map_or(1 << 30, |total| (total / 8).clamp(FLOOR, CEILING))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{AppContext, TestAppContext};
+    use second_media_brain::catalog;
+
+    #[gpui::test]
+    fn overlapping_thumbnail_requests_keep_the_first_priority(cx: &mut TestAppContext) {
+        let dir = crate::app::tests::color_pictures(&[("One", [0; 3]), ("Two", [255; 3])]);
+        let tiles = catalog::load(dir.path(), None).unwrap().tiles;
+        let (a, b) = (&tiles[0], &tiles[1]);
+        let thumbs = cx.new(|cx| Thumbs::new(dir.path(), cx));
+        thumbs.update(cx, |thumbs, _| {
+            thumbs.plan([(a, Level::Large), (a, Level::Large), (b, Level::Small)]);
+            assert_eq!(thumbs.wanted[&a.id].priority, 0);
+            assert_eq!(thumbs.wanted[&b.id].priority, 1);
+            thumbs.plan([(b, Level::Small), (a, Level::Large)]);
+            assert_eq!(thumbs.wanted[&b.id].priority, 0);
+            thumbs.plan([(b, Level::Medium)]);
+            assert_eq!(thumbs.wanted[&b.id].level, Level::Medium);
+            assert!(!thumbs.wanted.contains_key(&a.id));
+        });
+        cx.run_until_parked();
+    }
 }

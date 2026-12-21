@@ -6,16 +6,14 @@ use gpui::{
     FocusHandle, KeyDownEvent, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Subscription, WeakEntity,
     Window, WindowControlArea, div, prelude::*, px,
 };
-use second_media_brain::catalog::Tile;
 
 use super::{
     Gallery,
-    board::{Action, Board, BoardEvent, Mode, Place},
+    board::{Action, Board, BoardEvent, Mode},
     command,
     prefs::Float,
     system,
     theme::*,
-    thumbs::Thumbs,
 };
 
 const BAR: f32 = 34.0;
@@ -24,15 +22,6 @@ const ROW: f32 = 26.0;
 const SEPARATOR: f32 = 9.0;
 /// Background opacity presets, from solid to just the references.
 const OPACITIES: [f32; 5] = [1., 0.75, 0.5, 0.25, 0.];
-
-/// What a floating board shows, and how floating boards were last left.
-pub struct Floating {
-    pub title: SharedString,
-    pub folder: Option<String>,
-    pub members: Vec<Tile>,
-    pub saved: Option<second_media_brain_core::Board>,
-    pub look: Float,
-}
 
 /// A board in a window of its own that stays above other programs: a reference to work from in another app. The
 /// window has no frame; its bar shows while the pointer is over it.
@@ -53,18 +42,7 @@ pub struct Overlay {
 }
 
 /// Opens a floating board where the last one was, or in the middle of the screen.
-pub fn open(
-    gallery: WeakEntity<Gallery>,
-    thumbs: Entity<Thumbs>,
-    floating: Floating,
-    cx: &mut App,
-) -> anyhow::Result<AnyWindowHandle> {
-    let Floating { title, folder, members, saved, look } = floating;
-    let board = cx.new(|cx| Board::new(gallery.clone(), thumbs, folder, members, saved, Place::Window, cx));
-    show(&gallery, &board, &title, &look, false, cx)
-}
-
-fn show(
+pub(super) fn show(
     gallery: &WeakEntity<Gallery>,
     board: &Entity<Board>,
     title: &SharedString,
@@ -371,7 +349,7 @@ impl Overlay {
                     )
                     .text_xs()
                     .text_color(paint(if self.problem.is_some() { DANGER } else { DIM }))
-                    .child(div().overflow_hidden().text_ellipsis().whitespace_nowrap().child(title)),
+                    .child(div().truncate().child(title)),
             )
             .when(wide, |bar| {
                 bar.child(tool(

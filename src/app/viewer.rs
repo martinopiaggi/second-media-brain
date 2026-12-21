@@ -538,26 +538,9 @@ impl Render for Viewer {
                     .gap(px(12.))
                     .flex_shrink_0()
                     .text_sm()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(tile.name.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(tile.name.clone()))
                     .when_some(status, |bar, message| {
-                        bar.child(
-                            div()
-                                .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
-                                .text_xs()
-                                .text_color(paint(DIM))
-                                .child(message),
-                        )
+                        bar.child(div().min_w_0().truncate().text_xs().text_color(paint(DIM)).child(message))
                     })
                     .when(tile.is_visual(), |bar| bar.child(self.zoom_controls(zoom_label, cx)))
                     .when(position.is_some() && count > 1, |bar| {
@@ -616,12 +599,34 @@ impl Render for Viewer {
     }
 }
 
+/// Videos play, and so do the clips X turns GIFs into, which keep a video's extension.
+fn plays(tile: &Tile) -> bool {
+    tile.kind == "video" || (tile.kind == "gif" && tile.ext != "gif")
+}
+
+/// The library's dimensions when it has them; otherwise those of what was decoded, so it never shows as a dot.
+fn natural_size(tile: &Tile, image: Option<&RenderImage>) -> Size {
+    if let (Some(w), Some(h)) = (tile.width, tile.height)
+        && w > 0
+        && h > 0
+    {
+        return Size { w: w as f32, h: h as f32 };
+    }
+    match image {
+        Some(image) => {
+            let size = image.size(0);
+            Size { w: size.width.0.max(1) as f32, h: size.height.0.max(1) as f32 }
+        }
+        None => Size { w: 1., h: 1. },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui::TestAppContext;
     use second_media_brain::catalog;
 
-    use super::super::{Gallery, colors::tests::pictures};
+    use super::super::{Gallery, tests::color_pictures};
 
     #[gpui::test]
     #[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
@@ -629,7 +634,7 @@ mod tests {
         use gpui::{Modifiers, MouseButton, ScrollDelta, ScrollEvent, point, px};
         use second_media_brain::zoom::FIT;
         cx.executor().allow_parking();
-        let dir = pictures(&[("Small", [20, 40, 60]), ("Another", [22, 33, 44])]);
+        let dir = color_pictures(&[("Small", [20, 40, 60]), ("Another", [22, 33, 44])]);
         let catalog = catalog::load(dir.path(), None).unwrap();
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
         gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
@@ -678,7 +683,7 @@ mod tests {
     #[gpui::test]
     fn the_viewer_opens_and_steps_to_the_next_item(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
-        let dir = pictures(&[("Tomato", [229, 57, 53]), ("Sky", [30, 136, 229])]);
+        let dir = color_pictures(&[("Tomato", [229, 57, 53]), ("Sky", [30, 136, 229])]);
         let catalog = catalog::load(dir.path(), None).unwrap();
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
         gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
@@ -695,7 +700,7 @@ mod tests {
     #[cfg_attr(not(debug_assertions), ignore = "GPUI records where elements are only in builds with debug assertions")]
     fn the_close_button_closes_the_viewer(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
-        let dir = pictures(&[("Tomato", [229, 57, 53])]);
+        let dir = color_pictures(&[("Tomato", [229, 57, 53])]);
         let catalog = catalog::load(dir.path(), None).unwrap();
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
         gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item0", window, cx));
@@ -704,27 +709,5 @@ mod tests {
         cx.simulate_click(close.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         gallery.read_with(cx, |gallery, _| assert!(gallery.viewer.is_none()));
-    }
-}
-
-/// Videos play, and so do the clips X turns GIFs into, which keep a video's extension.
-fn plays(tile: &Tile) -> bool {
-    tile.kind == "video" || (tile.kind == "gif" && tile.ext != "gif")
-}
-
-/// The library's dimensions when it has them; otherwise those of what was decoded, so it never shows as a dot.
-fn natural_size(tile: &Tile, image: Option<&RenderImage>) -> Size {
-    if let (Some(w), Some(h)) = (tile.width, tile.height)
-        && w > 0
-        && h > 0
-    {
-        return Size { w: w as f32, h: h as f32 };
-    }
-    match image {
-        Some(image) => {
-            let size = image.size(0);
-            Size { w: size.width.0.max(1) as f32, h: size.height.0.max(1) as f32 }
-        }
-        None => Size { w: 1., h: 1. },
     }
 }

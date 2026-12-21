@@ -297,45 +297,28 @@ pub fn read_pack(path: &Path) -> anyhow::Result<Vec<(String, Bgra)>> {
     records.into_par_iter().map(|(id, jpeg)| Ok((id, decode::decode_jpeg(jpeg)?))).collect()
 }
 
-pub fn write_pack<'a>(path: &Path, previews: &[(&'a str, u32, u32, &'a [u8])]) -> anyhow::Result<()> {
-    let encoded: Vec<Vec<u8>> = previews
+pub fn write_pack(path: &Path, previews: &[(&str, u32, u32, &[u8])]) -> anyhow::Result<()> {
+    let encoded = previews
         .par_iter()
         .map(|&(id, width, height, pixels)| {
             if id.len() > u8::MAX as usize {
                 bail!("the id {id:?} is too long for a preview pack");
             }
-            let mut record = vec![id.len() as u8];
-            record.extend_from_slice(id.as_bytes());
-            let jpeg = encode_jpeg(&Bgra { width, height, pixels: pixels.to_vec() }, MICRO_QUALITY)?;
-            record.extend_from_slice(&(jpeg.len() as u32).to_le_bytes());
-            record.extend_from_slice(&jpeg);
-            Ok(record)
+            let mut jpeg = Vec::new();
+            decode::encode_jpeg(&mut jpeg, pixels, width, height, MICRO_QUALITY)?;
+            Ok((id, jpeg))
         })
-        .collect::<anyhow::Result<_>>()?;
-    let mut bytes = PACK_MAGIC.to_vec();
-    encoded.iter().for_each(|record| bytes.extend_from_slice(record));
-    if let Some(parent) = path.parent() {
-        fs::create_dir_all(parent)?;
-    }
-    let partial = path.with_extension(format!("{}.tmp", std::process::id()));
-    fs::write(&partial, &bytes)?;
-    fs::rename(&partial, path).inspect_err(|_| {
-        let _ = fs::remove_file(&partial);
-    })?;
-    Ok(())
-}
-
-fn encode_jpeg(picture: &Bgra, quality: u8) -> anyhow::Result<Vec<u8>> {
-    let rgb: Vec<u8> =
-        picture.pixels.as_chunks::<4>().0.iter().flat_map(|pixel| [pixel[2], pixel[1], pixel[0]]).collect();
-    let mut out = Vec::new();
-    image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, quality).encode(
-        &rgb,
-        picture.width,
-        picture.height,
-        image::ExtendedColorType::Rgb8,
-    )?;
-    Ok(out)
+        .collect::<anyhow::Result<Vec<_>>>()?;
+    decode::write_cache_file(path, |file| {
+        file.write_all(PACK_MAGIC)?;
+        for (id, jpeg) in encoded {
+            file.write_all(&[id.len() as u8])?;
+            file.write_all(id.as_bytes())?;
+            file.write_all(&u32::try_from(jpeg.len())?.to_le_bytes())?;
+            file.write_all(&jpeg)?;
+        }
+        Ok(())
+    })
 }
 
 #[cfg(test)]
@@ -415,6 +398,9 @@ mod tests {
         let read = read_pack(&path).unwrap();
         assert_eq!(read.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(), ["one", "two"]);
         assert_eq!((read[1].1.width, read[1].1.height), (6, 4));
+        assert!(read[1].1.pixels[..3].iter().zip([10u8, 20, 30]).all(|(got, want)| got.abs_diff(want) < 6));
+        write_pack(&path, &[("new", 6, 4, &pixels)]).unwrap();
+        assert_eq!(read_pack(&path).unwrap()[0].0, "new");
         fs::write(&path, &fs::read(&path).unwrap()[..20]).unwrap();
         assert!(read_pack(&path).is_err());
     }

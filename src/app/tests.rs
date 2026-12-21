@@ -37,6 +37,27 @@ fn item(name: &str, created: i64) -> Item {
     }
 }
 
+pub(super) fn color_pictures(colors: &[(&str, [u8; 3])]) -> tempfile::TempDir {
+    let root = tempfile::tempdir().unwrap();
+    let library = Library::open(root.path());
+    let folder = root.path().join("files");
+    std::fs::create_dir_all(&folder).unwrap();
+    for (at, &(name, rgb)) in colors.iter().enumerate() {
+        let file = format!("{name}.png");
+        image::RgbImage::from_pixel(40, 30, image::Rgb(rgb)).save(folder.join(&file)).unwrap();
+        let picture = Item {
+            file,
+            kind: "image".into(),
+            source: "upload".into(),
+            width: Some(40),
+            height: Some(30),
+            ..item(name, at as i64 + 1)
+        };
+        library.create_item(&picture).unwrap();
+    }
+    root
+}
+
 /// The originals aren't needed in these gallery tests.
 fn library(names: &[&str]) -> tempfile::TempDir {
     let root = tempfile::tempdir().unwrap();

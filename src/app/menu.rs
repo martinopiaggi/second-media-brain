@@ -5,7 +5,6 @@ use gpui::{
 use second_media_brain::{
     layout::Layout,
     query::{KINDS, SortKey, View},
-    store::FOLDER_COLORS,
 };
 
 use super::{Gallery, board::Action, system::is_web, theme::*};
@@ -492,51 +491,36 @@ impl Gallery {
     }
 
     fn rating_row(&self, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.query.min_rating;
-        div()
-            .h(px(ROW))
-            .px(px(8.))
-            .flex()
-            .flex_row()
-            .items_center()
-            .gap(px(2.))
-            .children((1..=5u8).map(|stars| {
-                div()
-                    .id(("min-rating", stars as usize))
-                    .px(px(3.))
-                    .cursor_pointer()
-                    .text_base()
-                    .text_color(paint(if stars <= current { STAR } else { FAINT }))
-                    .hover(|style| style.text_color(paint(STAR)))
-                    .child("\u{2605}")
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.set_query(|query| query.min_rating = if query.min_rating == stars { 0 } else { stars }, cx)
-                    }))
-            }))
-            .into_any_element()
+        stars(
+            "min-rating",
+            self.query.min_rating,
+            3.,
+            cx.listener(|this, &stars, _, cx| {
+                this.set_query(|query| query.min_rating = if query.min_rating == stars { 0 } else { stars }, cx)
+            }),
+        )
+        .h(px(ROW))
+        .px(px(8.))
+        .items_center()
+        .text_base()
+        .into_any_element()
     }
 
     fn color_row(&self, id: String, cx: &mut Context<Self>) -> AnyElement {
-        let current = self.folder(&id).and_then(|folder| folder.color.clone());
-        let swatches = std::iter::once(None).chain(FOLDER_COLORS.iter().map(|color| Some(*color))).enumerate().map(
-            |(index, color)| {
-                let folder = id.clone();
-                let on = current.as_deref() == color;
-                div()
-                    .id(("menu-color", index))
-                    .size(px(16.))
-                    .circular()
-                    .cursor_pointer()
-                    .border_2()
-                    .border_color(paint(if on { TEXT } else { PANEL }))
-                    .bg(swatch(color, RAISED))
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
-                        this.set_folder_color(&folder, color, cx);
-                    }))
-            },
-        );
-        div().h(px(ROW)).px(px(10.)).flex().flex_row().items_center().gap(px(5.)).children(swatches).into_any_element()
+        let current = self.folder(&id).and_then(|folder| folder.color.as_deref());
+        folder_colors(
+            "menu-color",
+            current,
+            cx.listener(move |this, &color, _, cx| {
+                this.menu = None;
+                this.set_folder_color(&id, color, cx);
+            }),
+        )
+        .h(px(ROW))
+        .px(px(10.))
+        .items_center()
+        .gap(px(5.))
+        .into_any_element()
     }
 
     pub(super) fn picker_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -563,14 +547,7 @@ impl Gallery {
                     .corner(6.)
                     .cursor_pointer()
                     .hover(|style| style.bg(paint(HOVER)))
-                    .child(
-                        div()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(folder.name.clone()),
-                    )
+                    .child(div().min_w_0().truncate().child(folder.name.clone()))
                     .child(div().flex_shrink_0().text_xs().text_color(paint(FAINT)).child(count.to_string()))
                     .on_click(cx.listener(move |this, _, _, cx| this.pick_folder(&id, cx)))
                     .into_any_element()

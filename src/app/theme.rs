@@ -11,7 +11,10 @@ use gpui::{
     AnyView, App, Background, ClickEvent, Context, Div, ElementId, FontWeight, Hsla, Rgba, SharedString, Stateful,
     Window, div, linear_color_stop, linear_gradient, prelude::*, px, rgb,
 };
-use second_media_brain::appearance::{self, Accent, Appearance, Color};
+use second_media_brain::{
+    appearance::{self, Accent, Appearance, Color},
+    store::FOLDER_COLORS,
+};
 
 /// A part a colour plays. What it is painted with comes from the library's appearance.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -213,9 +216,7 @@ impl Render for Hint {
             .px(px(9.))
             .py(px(5.))
             .max_w(px(420.))
-            .whitespace_nowrap()
-            .overflow_hidden()
-            .text_ellipsis()
+            .truncate()
             .corner(7.)
             .bg(paint(FLOAT))
             .border_1()
@@ -329,6 +330,21 @@ pub fn segmented(id: &'static str, options: Vec<(&'static str, bool, Click)>) ->
     )
 }
 
+pub fn checkmark(on: bool) -> Div {
+    div()
+        .size(px(14.))
+        .corner(3.)
+        .border_1()
+        .border_color(paint(if on { ACCENT } else { FAINT }))
+        .bg(paint(if on { ACCENT } else { RAISED }))
+        .flex()
+        .items_center()
+        .justify_center()
+        .text_xs()
+        .text_color(paint(INK))
+        .when(on, |check| check.child(icon(Icon::Check, 12., INK)))
+}
+
 pub fn checkbox(
     id: impl Into<ElementId>,
     label: &'static str,
@@ -348,20 +364,7 @@ pub fn checkbox(
         .cursor_pointer()
         .text_sm()
         .hover(|style| style.bg(paint(HOVER)))
-        .child(
-            div()
-                .size(px(14.))
-                .corner(3.)
-                .border_1()
-                .border_color(paint(if on { ACCENT } else { FAINT }))
-                .bg(paint(if on { ACCENT } else { RAISED }))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_xs()
-                .text_color(paint(INK))
-                .when(on, |check| check.child(icon(Icon::Check, 12., INK))),
-        )
+        .child(checkmark(on))
         .child(label)
         .on_click(click)
 }
@@ -385,19 +388,39 @@ pub fn label_value(label: &'static str, value: impl Into<SharedString>) -> Div {
         .gap(px(12.))
         .text_xs()
         .child(div().flex_shrink_0().text_color(paint(DIM)).child(label))
-        .child(div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(value.into()))
+        .child(div().min_w_0().truncate().child(value.into()))
 }
 
-pub fn stars(id: &'static str, rating: u8, click: impl Fn(&u8, &mut Window, &mut App) + 'static) -> Div {
+pub fn folder_colors(
+    id: &'static str,
+    current: Option<&str>,
+    click: impl Fn(&Option<&'static str>, &mut Window, &mut App) + 'static,
+) -> Div {
+    let click = Rc::new(click);
+    let colors = std::iter::once(None).chain(FOLDER_COLORS.map(Some));
+    div().flex().flex_row().children(colors.enumerate().map(|(index, color)| {
+        let click = click.clone();
+        div()
+            .id((id, index))
+            .size(px(16.))
+            .circular()
+            .cursor_pointer()
+            .border_2()
+            .border_color(paint(if current == color { TEXT } else { PANEL }))
+            .bg(swatch(color, RAISED))
+            .on_click(move |_, window, cx| click(&color, window, cx))
+    }))
+}
+
+pub fn stars(id: &'static str, rating: u8, padding: f32, click: impl Fn(&u8, &mut Window, &mut App) + 'static) -> Div {
     let click = Rc::new(click);
     div().flex().flex_row().gap(px(2.)).children((1..=5u8).map(move |star| {
         let click = click.clone();
-        let lit: Hsla = if star <= rating { paint(STAR) } else { paint(FAINT) };
         div()
             .id((id, star as usize))
-            .px(px(2.))
+            .px(px(padding))
             .cursor_pointer()
-            .text_color(lit)
+            .text_color(paint(if star <= rating { STAR } else { FAINT }))
             .hover(|style| style.text_color(paint(STAR)))
             .child("\u{2605}")
             .on_click(move |_, window, cx| click(&star, window, cx))

@@ -43,8 +43,11 @@ impl Histogram {
     pub fn from_bgra(pixels: &[u8]) -> Histogram {
         let mut sums = vec![[0f32; 4]; BINS * BINS * BINS];
         let mut total = 0f32;
-        for pixel in pixels.chunks_exact(4).filter(|pixel| pixel[3] >= 16) {
-            let lab = oklab([pixel[2], pixel[1], pixel[0]]);
+        for &[blue, green, red, alpha] in pixels.as_chunks::<4>().0 {
+            if alpha < 16 {
+                continue;
+            }
+            let lab = oklab([red, green, blue]);
             let cell = &mut sums[(bin(lab[0], 0) * BINS + bin(lab[1], 1)) * BINS + bin(lab[2], 2)];
             cell[0] += lab[0];
             cell[1] += lab[1];
@@ -171,7 +174,7 @@ pub fn palette_of(id: &str, source: &Path, cache: &Cache) -> anyhow::Result<Vec<
 pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
     const CLUSTERS: usize = 6;
     let points: Vec<[f32; 3]> =
-        pixels.chunks_exact(4).map(|pixel| [pixel[2] as f32, pixel[1] as f32, pixel[0] as f32]).collect();
+        pixels.as_chunks::<4>().0.iter().map(|&[b, g, r, _]| [r, g, b].map(f32::from)).collect();
     if points.is_empty() {
         return Vec::new();
     }
@@ -190,9 +193,9 @@ pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
         });
         centers.push(points[farthest.0]);
     }
-    let mut counts = vec![0usize; CLUSTERS];
+    let mut counts = [0usize; CLUSTERS];
     for _ in 0..10 {
-        let mut sums = vec![[0f32; 3]; CLUSTERS];
+        let mut sums = [[0f32; 3]; CLUSTERS];
         counts.fill(0);
         for point in &points {
             let (at, _) = nearest(&centers, point);
@@ -207,7 +210,7 @@ pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
     }
     let mut clusters: Vec<([f32; 3], usize)> =
         centers.into_iter().zip(counts).filter(|&(_, count)| count > 0).collect();
-    clusters.sort_by(|a, b| b.1.cmp(&a.1));
+    clusters.sort_by_key(|&(_, count)| std::cmp::Reverse(count));
     let mut merged: Vec<([f32; 3], usize)> = Vec::new();
     for (center, count) in clusters {
         match merged.iter_mut().find(|(kept, _)| apart(kept, &center) < 18. * 18. * 3.) {

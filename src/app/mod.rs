@@ -42,7 +42,6 @@ use grid::Grid;
 use input::{InputEvent, TextInput};
 use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
-use overlay::Floating;
 use prefs::{Float, MAX_TILE, MIN_TILE, Prefs};
 use second_media_brain::appearance::{Appearance, Change};
 use settings::Settings;
@@ -1111,20 +1110,16 @@ impl Gallery {
             self.close_board(cx);
             return;
         }
-        if let Some((folder, members, saved)) = self.board_source(cx) {
-            self.open_board(folder, members, saved, cx);
+        if let Some(board) = self.board_for_view(Place::Gallery, cx) {
+            self.attach_board(board, cx);
         }
     }
 
-    /// What a new board shows: the selection when several items are selected, else the folder on screen, with the
-    /// board saved on it.
-    fn board_source(
-        &mut self,
-        cx: &mut Context<Self>,
-    ) -> Option<(Option<String>, Vec<Tile>, Option<second_media_brain_core::Board>)> {
+    /// Start with the selection when several items are selected, otherwise the folder on screen.
+    fn board_for_view(&mut self, place: Place, cx: &mut Context<Self>) -> Option<Entity<Board>> {
         if self.selection.len() > 1 {
-            let members = self.members(&self.selected_ids());
-            return Some((None, members, None));
+            let members = self.visual_tiles(&self.selected_ids());
+            return Some(self.make_board(place, None, members, None, cx));
         }
         let View::Folder(folder) = self.query.view.clone() else {
             self.status = "Select several items, or open a folder, to see them on a board".into();
@@ -1139,30 +1134,38 @@ impl Gallery {
                 return None;
             }
         };
-        let mut members: Vec<Tile> = self
+        let members = self.folder_members(&folder);
+        Some(self.make_board(place, Some(folder), members, saved, cx))
+    }
+
+    fn folder_members(&self, folder: &str) -> Vec<&Tile> {
+        let mut members: Vec<_> = self
             .tiles
             .iter()
-            .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.contains(&folder))
-            .cloned()
+            .filter(|tile| tile.trashed.is_none() && tile.is_visual() && tile.folders.iter().any(|id| id == folder))
             .collect();
-        members.sort_by(|a, b| a.created.cmp(&b.created).then(a.id.cmp(&b.id)));
-        Some((Some(folder), members, saved))
+        members.sort_by_key(|tile| (tile.created, &tile.id));
+        members
     }
 
     /// The items a board can show, in the order given.
-    fn members(&self, ids: &[String]) -> Vec<Tile> {
-        ids.iter().filter_map(|id| self.tile(id)).filter(|tile| tile.is_visual()).cloned().collect()
+    fn visual_tiles(&self, ids: &[String]) -> Vec<&Tile> {
+        ids.iter().filter_map(|id| self.tile(id)).filter(|tile| tile.is_visual()).collect()
     }
 
-    fn open_board(
-        &mut self,
+    fn make_board(
+        &self,
+        place: Place,
         folder: Option<String>,
-        members: Vec<Tile>,
+        members: Vec<&Tile>,
         saved: Option<second_media_brain_core::Board>,
         cx: &mut Context<Self>,
-    ) {
-        let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
-        let board = cx.new(|cx| Board::new(gallery, thumbs, folder, members, saved, Place::Gallery, cx));
+    ) -> Entity<Board> {
+        let gallery = cx.entity().downgrade();
+        cx.new(|cx| Board::new(gallery, self.thumbs.clone(), folder, members, saved, place, cx))
+    }
+
+    fn attach_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) {
         self.board_events = Some(cx.subscribe(&board, |_, _, event: &BoardEvent, cx| {
             if let BoardEvent::Layout = event {
                 cx.notify();
@@ -1180,25 +1183,28 @@ impl Gallery {
 
     /// Moves the board on screen, or a new one, into a window of its own that floats over other programs.
     pub(super) fn float_board(&mut self, cx: &mut Context<Self>) {
-        let source = match &self.board {
+        let next = match &self.board {
             Some(board) => {
                 let board = board.read(cx);
-                let ids = board.ids().to_vec();
-                Some((board.folder().map(str::to_string), self.members(&ids), Some(board.snapshot())))
+                let folder = board.folder().map(str::to_owned);
+                let members = self.visual_tiles(board.ids());
+                let saved = board.snapshot();
+                Some(self.make_board(Place::Window, folder, members, Some(saved), cx))
             }
-            None => self.board_source(cx),
+            None => self.board_for_view(Place::Window, cx),
         };
-        let Some((folder, members, saved)) = source else { return };
+        let Some(board) = next else { return };
         self.close_board(cx);
-        let title: SharedString = match folder.as_deref().and_then(|id| self.folder(id)) {
+        let view = board.read(cx);
+        let title: SharedString = match view.folder().and_then(|id| self.folder(id)) {
             Some(folder) => folder.name.clone().into(),
-            None => format!("{} picked", plural(members.len())).into(),
+            None => format!("{} picked", plural(view.ids().len())).into(),
         };
-        let floating = Floating { title, folder, members, saved, look: self.prefs.float.clone() };
-        let (gallery, thumbs) = (cx.entity().downgrade(), self.thumbs.clone());
+        let look = self.prefs.float.clone();
+        let gallery = cx.entity().downgrade();
         // A new window draws at once, and its board reads the gallery: open it once this update is over.
         cx.defer(move |cx| {
-            let opened = overlay::open(gallery.clone(), thumbs, floating, cx);
+            let opened = overlay::show(&gallery, &board, &title, &look, false, cx);
             let _ = gallery.update(cx, |this, cx| {
                 match opened {
                     Ok(window) => {
@@ -1228,8 +1234,8 @@ impl Gallery {
             self.set_view(View::Folder(folder.clone()), cx);
         }
         self.close_board(cx);
-        let members = self.members(&ids);
-        self.open_board(folder, members, Some(saved), cx);
+        let board = self.make_board(Place::Gallery, folder, self.visual_tiles(&ids), Some(saved), cx);
+        self.attach_board(board, cx);
     }
 
     /// Says how to get clicks back from a floating board that lets them through, since it can't be clicked.
@@ -1280,10 +1286,8 @@ impl Gallery {
     fn close_board(&mut self, cx: &mut Context<Self>) {
         self.board_events = None;
         let Some(board) = self.board.take() else { return };
-        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes())
-            && let Err(err) = self.store.write_board(&folder, &saved)
-        {
-            self.status = format!("Couldn't save the board: {err:#}").into();
+        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes()) {
+            self.save_board(&folder, &saved);
         }
         cx.notify();
     }
@@ -1470,20 +1474,18 @@ impl Gallery {
         if keystroke.modifiers.alt {
             return;
         }
-        if key == "delete" {
+        match key {
             // Key repeat must not trash the newly selected item.
-            if !event.is_held {
-                self.trash_selection(cx);
-            }
-            return;
+            "delete" if !event.is_held => return self.trash_selection(cx),
+            "enter" => return self.open_current(cx),
+            "0" | "1" | "2" | "3" | "4" | "5" => return self.rate(key.parse().unwrap_or(0), cx),
+            _ => {}
         }
         if self.viewer.is_some() {
             match key {
                 "escape" | "space" => self.close_viewer(cx),
                 "right" | "down" | "pagedown" => self.step_viewer(1, window, cx),
                 "left" | "up" | "pageup" => self.step_viewer(-1, window, cx),
-                "enter" => self.open_current(cx),
-                "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
                 "k" => self.with_viewer(cx, Viewer::toggle_play),
                 "m" => self.with_viewer(cx, Viewer::toggle_mute),
                 _ => {}
@@ -1510,8 +1512,6 @@ impl Gallery {
             "pagedown" | "pageup" | "home" | "end" if self.board.is_none() => {
                 self.grid.update(cx, |grid, cx| grid.scroll_by_key(key, cx));
             }
-            "enter" => self.open_current(cx),
-            "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
             "/" => self.focus_search(window, cx),
             "i" if self.has_details() && !event.is_held => self.toggle_details(cx),
             "b" if keystroke.modifiers.shift => self.float_board(cx),
@@ -1553,15 +1553,7 @@ impl Gallery {
                         .child(format!("{} selected", self.selection.len())),
                 )
             })
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .overflow_hidden()
-                    .text_ellipsis()
-                    .whitespace_nowrap()
-                    .child(self.status.clone()),
-            )
+            .child(div().flex_1().min_w_0().truncate().child(self.status.clone()))
             .when(!self.board_open(), |bar| {
                 let step = |id, symbol, help: &'static str, delta| {
                     tool(id, symbol, help, false, cx.listener(move |this, _, _, cx| this.resize_tiles(delta, cx)))

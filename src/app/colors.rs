@@ -144,58 +144,14 @@ impl Gallery {
 }
 
 #[cfg(test)]
-pub(super) mod tests {
+mod tests {
     use gpui::TestAppContext;
     use second_media_brain::catalog;
-    use second_media_brain_core::{Item, Library, Millis};
 
-    use super::super::{Gallery, input::InputEvent};
+    use super::super::{Gallery, input::InputEvent, tests::color_pictures};
 
     const RED: [u8; 3] = [229, 57, 53];
     const BLUE: [u8; 3] = [30, 136, 229];
-
-    /// A library of one-colour pictures, one per name.
-    pub(in crate::app) fn pictures(colors: &[(&str, [u8; 3])]) -> tempfile::TempDir {
-        let root = tempfile::tempdir().unwrap();
-        let library = Library::open(root.path());
-        for (at, &(name, rgb)) in colors.iter().enumerate() {
-            let id = format!("item{at}");
-            let folder = root.path().join("files");
-            let file = format!("{name}.png");
-            std::fs::create_dir_all(&folder).unwrap();
-            image::RgbImage::from_pixel(40, 30, image::Rgb(rgb)).save(folder.join(&file)).unwrap();
-            let item = Item {
-                id,
-                name: name.into(),
-                kind: "image".into(),
-                file,
-                mime: None,
-                width: Some(40),
-                height: Some(30),
-                duration: None,
-                size: 0,
-                source: "upload".into(),
-                url: None,
-                media_url: None,
-                author: None,
-                author_handle: None,
-                author_avatar: None,
-                text: None,
-                description: None,
-                notes: None,
-                rating: 0,
-                tags: Vec::new(),
-                folders: Vec::new(),
-                posted: None,
-                created: Millis(at as i64 + 1),
-                updated: Millis(at as i64 + 1),
-                trashed: None,
-                extra: Default::default(),
-            };
-            library.create_item(&item).unwrap();
-        }
-        root
-    }
 
     fn names(gallery: &Gallery) -> Vec<String> {
         gallery.shown.iter().map(|&at| gallery.tiles[at].name.clone()).collect()
@@ -205,7 +161,7 @@ pub(super) mod tests {
     fn a_colour_shows_the_pictures_that_hold_it(cx: &mut TestAppContext) {
         // The colours are read on real threads, and the thumbnails made on others.
         cx.executor().allow_parking();
-        let dir = pictures(&[("Tomato", RED), ("Sky", BLUE), ("Brick", [220, 60, 50])]);
+        let dir = color_pictures(&[("Tomato", RED), ("Sky", BLUE), ("Brick", [220, 60, 50])]);
         let catalog = catalog::load(dir.path(), None).unwrap();
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
 
@@ -244,7 +200,7 @@ pub(super) mod tests {
     #[gpui::test]
     fn an_item_shows_its_main_colours(cx: &mut TestAppContext) {
         cx.executor().allow_parking();
-        let dir = pictures(&[("Tomato", RED)]);
+        let dir = color_pictures(&[("Tomato", RED)]);
         let catalog = catalog::load(dir.path(), None).unwrap();
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
         gallery.update(cx, |gallery, cx| gallery.select_only("item0", cx));

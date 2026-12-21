@@ -159,7 +159,7 @@ impl Toolbar {
 
     /// The view's name; inside nested folders, the path to it, each step a way back up.
     fn title(&self, gallery: &Gallery, cx: &Context<Self>) -> AnyElement {
-        let plain = |text: String| div().min_w_0().overflow_hidden().text_ellipsis().whitespace_nowrap().child(text);
+        let plain = |text: String| div().min_w_0().truncate().child(text);
         let title = match &gallery.query.view {
             View::All => plain("All media".into()),
             View::Uncategorized => plain("Uncategorized".into()),
@@ -181,9 +181,7 @@ impl Toolbar {
                             div()
                                 .id(("crumb", ancestor))
                                 .min_w_0()
-                                .overflow_hidden()
-                                .text_ellipsis()
-                                .whitespace_nowrap()
+                                .truncate()
                                 .cursor_pointer()
                                 .text_color(paint(DIM))
                                 .hover(|style| style.text_color(paint(TEXT)).underline())

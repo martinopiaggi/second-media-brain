@@ -194,7 +194,9 @@ mod imp {
                     pixels.extend_from_slice(&bytes[line * stride..line * stride + row]);
                 }
                 // Video has no transparency, whatever the fourth byte says.
-                pixels.chunks_exact_mut(4).for_each(|pixel| pixel[3] = 255);
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel[3] = 255;
+                }
                 Ok(Some(Bgra { width: size.0, height: size.1, pixels }))
             }
         }

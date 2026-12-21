@@ -152,14 +152,7 @@ impl Sidebar {
                     .text_color(swatch(folder.color.as_deref(), if on { ACCENT_TEXT } else { DIM }));
                 let label = match renaming {
                     Some(input) => div().flex_1().min_w_0().child(input).into_any_element(),
-                    None => div()
-                        .flex_1()
-                        .min_w_0()
-                        .overflow_hidden()
-                        .text_ellipsis()
-                        .whitespace_nowrap()
-                        .child(folder.name.clone())
-                        .into_any_element(),
+                    None => div().flex_1().min_w_0().truncate().child(folder.name.clone()).into_any_element(),
                 };
                 row(("folder", at), on)
                     .pl(px((depth.min(6) * 14) as f32))
@@ -216,15 +209,7 @@ impl Sidebar {
                 let (select, drop) = (tag.clone(), tag.clone());
                 row(("tag", index), on)
                     .child(icon(Icon::Hash, 16., if on { ACCENT_TEXT } else { FAINT }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .overflow_hidden()
-                            .text_ellipsis()
-                            .whitespace_nowrap()
-                            .child(tag.clone()),
-                    )
+                    .child(div().flex_1().min_w_0().truncate().child(tag.clone()))
                     .child(counter(*count))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let tag = select.clone();
@@ -294,15 +279,7 @@ impl Render for Sidebar {
                             .font_weight(FontWeight::SEMIBOLD)
                             .hover(|style| style.bg(fade(TEXT, 0.06)))
                             .child(mark(32.))
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .whitespace_nowrap()
-                                    .overflow_hidden()
-                                    .text_ellipsis()
-                                    .child("Second Media Brain"),
-                            )
+                            .child(div().flex_1().min_w_0().truncate().child("Second Media Brain"))
                             .child(icon(Icon::Down, 15., DIM))
                             .tooltip(hint(format!(
                                 "{}  ·  {}",
