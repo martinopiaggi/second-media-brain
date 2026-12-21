@@ -879,7 +879,6 @@ fn badges(tile: &Tile, compact: bool) -> Vec<AnyElement> {
     corners
 }
 
-/// The mark on a selected tile, where the web app puts it.
 fn check() -> impl IntoElement {
     div()
         .absolute()

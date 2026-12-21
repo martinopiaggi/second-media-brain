@@ -16,7 +16,7 @@ pub enum View {
 pub enum SortKey {
     #[serde(rename = "Date added")]
     Created,
-    /// When the source published it, for posts; otherwise when it was added, as the web app sorts them.
+    /// Publication date, falling back to the date added.
     #[serde(rename = "Date posted")]
     Posted,
     Name,
@@ -85,7 +85,7 @@ impl Default for Query {
 }
 
 impl Query {
-    /// How many filters narrow the view, each type counting as one, as the web app counts them.
+    /// Count active filter categories, not individual choices.
     pub fn filters(&self) -> usize {
         self.kinds.len() + usize::from(self.min_rating > 0) + usize::from(self.color.is_some())
     }
@@ -177,8 +177,7 @@ pub fn folder_counts(tiles: &[Tile]) -> HashMap<String, usize> {
     counts
 }
 
-/// The folders as a tree. A folder whose parent is missing, or whose parents loop (two devices can each move a
-/// folder into the other before they sync), sits at the top level, as in the web app.
+/// Missing parents and cycles can arise during sync. Show affected folders at the top level.
 #[derive(Debug, Default)]
 pub struct Tree {
     index: HashMap<String, usize>,

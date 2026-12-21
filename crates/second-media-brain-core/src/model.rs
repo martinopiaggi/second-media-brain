@@ -53,7 +53,7 @@ pub struct Item {
     pub updated: Millis,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trashed: Option<Millis>,
-    /// Keys this version doesn't know, kept so that rewriting a file never drops what a newer version wrote.
+    /// Preserve unknown fields when editing a record.
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }
@@ -106,7 +106,7 @@ pub struct BoardView {
     pub s: f64,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub struct BoardSpot {
     #[serde(with = "number")]
     pub x: f64,
@@ -121,8 +121,7 @@ pub struct BoardSpot {
 /// `metadata/settings.json`: one key per shared setting.
 pub type Settings = Map<String, Value>;
 
-/// Numbers written the way JavaScript writes them: a whole number has no decimal point (`182`, not `182.0`), so a
-/// file the Node server wrote comes back unchanged when this crate rewrites it.
+/// Write whole coordinates as integers to avoid noisy changes when saving a board.
 mod number {
     use serde::{Deserialize, Deserializer, Serializer};
 

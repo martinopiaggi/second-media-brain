@@ -16,7 +16,6 @@ use crate::{
     thumbs::Cache,
 };
 
-/// The colours the web app offers for folders.
 pub const FOLDER_COLORS: [&str; 8] =
     ["#ff6b6b", "#ff9f43", "#feca57", "#1dd1a1", "#48dbfb", "#5b8cff", "#a55eea", "#ff6bcb"];
 
@@ -153,6 +152,21 @@ impl Store {
         let stem = names::folder_stem(&self.library, &folder.name, None)?;
         self.library.create_folder(&stem, &folder)?;
         Ok(Folder { id: folder.id, name: folder.name, parent: folder.parent, color: None })
+    }
+
+    pub fn resolve_folder(&self, path: &str, folders: &mut Vec<Folder>) -> anyhow::Result<Option<String>> {
+        let mut parent = None;
+        for segment in path.split('/').map(str::trim).filter(|s| !s.is_empty()) {
+            let name = clean_name(segment, 80);
+            let key = name.to_lowercase();
+            let found = folders.iter().find(|f| f.parent == parent && f.name.to_lowercase() == key);
+            let folder = match found {
+                Some(folder) => folder,
+                None => folders.push_mut(self.create_folder(&name, parent.as_deref())?),
+            };
+            parent = Some(folder.id.clone());
+        }
+        Ok(parent)
     }
 
     pub fn rename_folder(&self, id: &str, name: &str) -> anyhow::Result<String> {
@@ -322,16 +336,9 @@ impl Store {
     }
 }
 
-/// Use an empty folder directly, or a dedicated subfolder beside other files. Reuse an existing library,
-/// including one created under the old name, rather than silently starting a second one.
+/// Use an empty folder or existing library directly, or a dedicated subfolder beside other files.
 pub fn create_library(dir: &Path) -> anyhow::Result<PathBuf> {
-    let root = if is_library(dir) || is_empty(dir)? {
-        dir.to_path_buf()
-    } else {
-        let current = dir.join("Second Media Brain");
-        let legacy = dir.join("Abacus");
-        if !current.exists() && is_library(&legacy) { legacy } else { current }
-    };
+    let root = if is_library(dir) || is_empty(dir)? { dir.to_path_buf() } else { dir.join(crate::APP_NAME) };
     if is_library(&root) {
         return Ok(root);
     }
@@ -366,7 +373,6 @@ pub fn kind_of(ext: &str) -> &'static str {
     }
 }
 
-/// The same rules as the web app's: no characters a file system rejects, single spaces, at most `max` characters.
 pub fn clean_name(name: &str, max: usize) -> String {
     let cleaned: String = name
         .chars()
@@ -397,7 +403,7 @@ pub fn normalize_tags(tags: &[String]) -> Vec<String> {
     out
 }
 
-/// The web app's id: the time in base 36, then 12 random hex digits.
+/// Millisecond timestamp in base 36 followed by 12 random hex digits.
 pub fn new_id() -> String {
     use std::hash::{BuildHasher, Hasher};
     let mut time = Millis::now().0.max(0) as u64;
@@ -634,15 +640,12 @@ mod tests {
         assert_eq!(catalog::load(&empty, None).unwrap().tiles.len(), 0);
         assert_eq!(create_library(&empty).unwrap(), empty, "a library is opened as it is");
 
-        let old = dir.path().join("old");
-        let legacy = create_library(&old.join("Abacus")).unwrap();
-        assert_eq!(create_library(&old).unwrap(), legacy);
-
         let busy = dir.path().join("busy");
         std::fs::create_dir_all(&busy).unwrap();
         std::fs::write(busy.join("notes.txt"), b"mine").unwrap();
         assert_eq!(create_library(&busy).unwrap(), busy.join("Second Media Brain"));
         assert!(catalog::is_library(&busy.join("Second Media Brain")));
+        assert_eq!(create_library(&busy).unwrap(), busy.join("Second Media Brain"));
 
         std::fs::write(busy.join("Second Media Brain/stray.txt"), b"x").unwrap();
         std::fs::remove_dir_all(busy.join("Second Media Brain/metadata")).unwrap();
@@ -650,7 +653,26 @@ mod tests {
     }
 
     #[test]
-    fn names_and_tags_are_cleaned_like_the_web_app_cleans_them() {
+    fn folder_paths_reuse_matching_children_and_create_only_missing_segments() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path());
+        let mut folders = Vec::new();
+        assert_eq!(store.resolve_folder(" / ", &mut folders).unwrap(), None);
+        let root = store.resolve_folder("Logos", &mut folders).unwrap();
+        let nested = store.resolve_folder("Design / Logos", &mut folders).unwrap();
+        assert_ne!(root, nested);
+        assert_eq!(store.resolve_folder(" design /LOGOS ", &mut folders).unwrap(), nested);
+        let leaf = store.resolve_folder("Design / Logos / Old / Gone?", &mut folders).unwrap();
+        assert_eq!(folders.len(), 5);
+        assert_eq!(folders[3].parent, nested);
+        assert_eq!(folders[4].parent.as_ref(), Some(&folders[3].id));
+        assert_eq!(folders[4].name, "Gone");
+        assert_eq!(Some(&folders[4].id), leaf.as_ref());
+        assert_eq!(load_folders(dir.path()).unwrap(), folders);
+    }
+
+    #[test]
+    fn normalizes_names_and_deduplicates_tags() {
         assert_eq!(clean_name("  a/b:c  ", 120), "a b c");
         assert_eq!(clean_name("???", 120), "untitled");
         assert_eq!(normalize_tags(&["  x  y ".into(), "X Y".into(), "".into()]), ["x y"]);

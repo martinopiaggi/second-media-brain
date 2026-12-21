@@ -6,7 +6,7 @@ use gpui::{
     Window, WindowHandle, div, prelude::*, px,
 };
 use second_media_brain::{
-    api::{self, Ask, Ready, Server, Snapshot, resolve_folder},
+    api::{self, Ask, Ready, Server, Snapshot},
     catalog::Tile,
 };
 
@@ -34,9 +34,18 @@ pub fn connect(window: WindowHandle<Root>, cx: &mut App) {
 
 impl Root {
     pub(super) fn answer(&mut self, ask: Ask, cx: &mut Context<Self>) {
-        // Without a library, dropping the question tells the server there is nothing to answer it with.
         if let Some(gallery) = &self.gallery {
             gallery.update(cx, |gallery, cx| gallery.answer(ask, cx));
+            return;
+        }
+        match ask {
+            Ask::Library(answer) => {
+                let _ = answer.send(None);
+            }
+            Ask::Prepare(_, answer) => {
+                let _ = answer.send(Err("Open a library in Second Media Brain first".into()));
+            }
+            Ask::Added { .. } => {}
         }
     }
 }
@@ -62,15 +71,9 @@ impl Gallery {
     }
 
     fn prepare(&mut self, path: &str, cx: &mut Context<Self>) -> Result<Ready, String> {
-        let mut made = Vec::new();
-        let store = &self.store;
-        let resolved = resolve_folder(path, &self.folders, |name, parent| {
-            let folder = store.create_folder(name, parent)?;
-            made.push(folder.clone());
-            Ok(folder)
-        });
-        if !made.is_empty() {
-            self.folders.extend(made);
+        let count = self.folders.len();
+        let resolved = self.store.resolve_folder(path, &mut self.folders);
+        if self.folders.len() != count {
             self.refresh();
             cx.notify();
         }
@@ -79,21 +82,14 @@ impl Gallery {
     }
 
     fn show_saved(&mut self, root: PathBuf, tiles: Vec<Tile>, cx: &mut Context<Self>) {
-        // Saved into the library that was open before another replaced it.
-        if root != self.library_path() || tiles.is_empty() {
+        if root != self.store.root() || tiles.is_empty() {
             return;
         }
-        self.status = match tiles.as_slice() {
+        let status = match tiles.as_slice() {
             [only] => format!("Saved \u{201c}{}\u{201d} from the browser", only.name),
             many => format!("Saved {} from the browser", plural(many.len())),
-        }
-        .into();
-        self.tiles.extend(tiles);
-        self.refresh();
-        if self.query.color.is_some() {
-            self.index_colors(cx);
-        }
-        cx.notify();
+        };
+        self.finish_import(tiles, status, cx);
     }
 
     pub(super) fn open_extension(&mut self, cx: &mut Context<Self>) {
@@ -198,9 +194,7 @@ impl Render for Connect {
         let server = server(cx);
         let (url, token) = server.as_ref().map(|server| (server.url(), server.token())).unwrap_or_default();
         let (tone, state) = match server.as_ref().map(|server| server.problem()) {
-            Some(None) => {
-                (DIM, "Second Media Brain answers at this address while it is open, on this computer only.".to_string())
-            }
+            Some(None) => (DIM, "Only this computer can connect. Keep the app open while saving.".to_string()),
             Some(Some(problem)) => (DANGER, problem.to_string()),
             None => (DANGER, "Second Media Brain isn't answering the extension.".to_string()),
         };
@@ -210,10 +204,12 @@ impl Render for Connect {
             .debug_selector(|| "extension-dialog".into())
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
             .child(div().text_base().font_weight(FontWeight::SEMIBOLD).child("Browser extension"))
-            .child(div().text_xs().text_color(paint(DIM)).child(
-                "The Chrome extension saves pictures, GIFs and videos into the library open here, while \
-                 Second Media Brain runs. In the extension's options, set:",
-            ))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(paint(DIM))
+                    .child("Copy these values into the extension options, then choose Save and test."),
+            )
             .child(field(
                 "SERVER URL",
                 url,

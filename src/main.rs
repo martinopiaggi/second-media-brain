@@ -11,7 +11,7 @@ use gpui::{
     App, Bounds, Pixels, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size,
 };
 use gpui_platform::application;
-use second_media_brain::catalog;
+use second_media_brain::{APP_NAME, catalog};
 
 fn main() {
     log_panics();
@@ -51,10 +51,7 @@ fn run() -> anyhow::Result<()> {
                 window_min_size: Some(smallest),
                 // The desktop entry's name, so Linux docks show the window under Second Media Brain's icon.
                 app_id: Some("second-media-brain".into()),
-                titlebar: Some(TitlebarOptions {
-                    title: Some(SharedString::from("Second Media Brain")),
-                    ..Default::default()
-                }),
+                titlebar: Some(TitlebarOptions { title: Some(SharedString::from(APP_NAME)), ..Default::default() }),
                 ..Default::default()
             },
             |window, cx| cx.new(|cx| app::Root::new(opened, window, cx)),
@@ -122,14 +119,7 @@ impl Args {
                 other => library = Some(PathBuf::from(other)),
             }
         }
-        let library = library
-            .or_else(|| {
-                std::env::var_os("SECOND_MEDIA_BRAIN_LIBRARY")
-                    .or_else(|| std::env::var_os("ABACUS_LIBRARY"))
-                    .map(PathBuf::from)
-            })
-            .or_else(app::remembered_library)
-            .or_else(catalog::default_library);
+        let library = library.or_else(catalog::default_library).or_else(app::remembered_library);
         Ok(Args { library, thumbs, check })
     }
 }
@@ -152,9 +142,10 @@ fn log_panics() {
     let default = std::panic::take_hook();
     std::panic::set_hook(Box::new(move |info| {
         default(info);
-        let path = app::data_dir().join("crash.log");
+        let dir = app::data_dir();
+        let path = dir.join("crash.log");
         let when = second_media_brain_core::Millis::now().to_iso().unwrap_or_default();
-        let logged = std::fs::create_dir_all(app::data_dir()).and_then(|_| {
+        let logged = std::fs::create_dir_all(dir).and_then(|_| {
             let mut log = std::fs::OpenOptions::new().create(true).append(true).open(&path)?;
             writeln!(log, "{when} {info}")
         });

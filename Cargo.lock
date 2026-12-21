@@ -4954,6 +4954,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cc",
+ "dirs",
  "futures",
  "getrandom 0.3.4",
  "gpui-pre",

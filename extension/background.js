@@ -9,23 +9,32 @@ const MEDIA_LINKS = [
 ];
 const EXTENSIONS = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/gif': 'gif', 'image/webp': 'webp', 'image/avif': 'avif' };
 
-chrome.runtime.onInstalled.addListener(({ reason }) => {
+let refreshingMenus = false;
+
+function refreshMenus() {
+  if (refreshingMenus) return;
+  refreshingMenus = true;
   chrome.contextMenus.removeAll(() => {
-    chrome.contextMenus.create({ id: 'save', title: 'Save to Second Media Brain', contexts: ['image', 'video'] });
+    refreshingMenus = false;
+    const { name } = chrome.runtime.getManifest();
+    chrome.contextMenus.create({ id: 'save', title: `Save to ${name}`, contexts: ['image', 'video'] });
     chrome.contextMenus.create({
       id: 'save-link',
-      title: 'Save the linked picture or video to Second Media Brain',
+      title: `Save the linked picture or video to ${name}`,
       contexts: ['link'],
       targetUrlPatterns: MEDIA_LINKS,
     });
-    chrome.contextMenus.create({ id: 'pick', title: 'Save to Second Media Brain…', contexts: ['page', 'frame'] });
+    chrome.contextMenus.create({ id: 'pick', title: `Save to ${name}…`, contexts: ['page', 'frame'] });
   });
+}
+
+chrome.runtime.onStartup.addListener(refreshMenus);
+chrome.runtime.onInstalled.addListener(({ reason }) => {
+  refreshMenus();
   if (reason === 'install') chrome.runtime.openOptionsPage();
-  // Version 1 registered page scripts that no longer exist.
-  if (reason === 'update') chrome.scripting.unregisterContentScripts().catch(() => {});
 });
 
-chrome.action.onClicked.addListener((tab) => openPicker(tab));
+chrome.action.onClicked.addListener(openPicker);
 
 chrome.contextMenus.onClicked.addListener((info, tab) => {
   handleMenu(info, tab).catch(failed);
@@ -59,8 +68,7 @@ function failed(err) {
 
 // ---------- saving ----------
 
-async function saveMedia(media) {
-  const config = await getConfig();
+function saveMedia(config, media) {
   waiting();
   return save(config, media, { onWait: waiting });
 }
@@ -85,21 +93,24 @@ async function handleMenu(info, tab) {
     if (photo?.result) return done(await saveElement({ ...info, srcUrl: photo.result }, tab));
   }
   if (info.menuItemId === 'pick') return openPicker(tab);
-  if (info.menuItemId === 'save-link') done(await saveMedia({ candidates: [info.linkUrl], pageUrl: info.pageUrl }));
+  if (info.menuItemId === 'save-link') {
+    const config = await getConfig();
+    done(await saveMedia(config, { candidates: [info.linkUrl], pageUrl: info.pageUrl }));
+  }
 }
 
 /** The picture or video right-clicked, at its full size when the page says where that is. */
 async function saveElement(info, tab) {
-  const { hd } = await getConfig();
+  const config = await getConfig();
   const pageUrl = info.frameUrl || info.pageUrl;
   const src = info.srcUrl || '';
   const found = await inPage(tab, info.frameId, (src, hd) => {
     const element = [...document.querySelectorAll('img, video')].find((e) => (e.currentSrc || e.src) === src);
     return element ? globalThis.__secondMediaBrainMedia.describe(element, { hd }) : null;
-  }, [src, hd]).catch(() => null); // out of reach: the address Chrome gave is still good
+  }, [src, config.hd]).catch(() => null); // out of reach: the address Chrome gave is still good
   const media = found || { candidates: [], inline: /^(?:blob|data):/i.test(src) ? src : '' };
   const candidates = [...new Set([...media.candidates, src].filter(isHttp))];
-  if (candidates.length) return saveMedia({ candidates, pageUrl, title: media.title });
+  if (candidates.length) return saveMedia(config, { candidates, pageUrl, title: media.title });
   if (!media.inline) throw new Error('This video streams in pieces, so there is no file to save.');
   const blob = await (async () => {
     const dataUrl = media.inline.startsWith('data:')
@@ -110,7 +121,7 @@ async function saveElement(info, tab) {
     throw new Error("The page won't hand this picture over.");
   });
   const fileName = `image.${EXTENSIONS[blob.type] || 'png'}`;
-  return saveMedia({ blob, fileName, pageUrl: isHttp(pageUrl) ? pageUrl : '', title: media.title });
+  return saveMedia(config, { blob, fileName, pageUrl: isHttp(pageUrl) ? pageUrl : '', title: media.title });
 }
 
 // ---------- the picker: every picture and video on the page ----------

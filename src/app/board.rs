@@ -22,7 +22,7 @@ use second_media_brain::{
     layout::{self, LAYOUT_GAP, Layout, TileSize},
     thumbs::Level,
 };
-use second_media_brain_core::{BoardSpot, BoardView};
+use second_media_brain_core::{Board as SavedBoard, BoardSpot as Spot, BoardView};
 
 use super::{
     Gallery, command,
@@ -34,10 +34,8 @@ use super::{
 
 const MIN_ZOOM: f64 = 0.08;
 const MAX_ZOOM: f64 = 4.0;
-/// The most fitting the board to the window enlarges it, as in the web app.
 const MAX_FIT: f64 = 1.5;
 const PARK_GAP: f64 = 64.0;
-/// The smallest an image can be resized to, as in the web app.
 const MIN_SPOT: f64 = 48.0;
 /// Room around the stage where images are drawn although just out of sight, so panning doesn't reveal holes.
 const CULL_MARGIN: f32 = 200.;
@@ -76,7 +74,6 @@ pub enum Mode {
 impl Mode {
     pub const ALL: [Mode; 3] = [Mode::Waterfall, Mode::Grid, Mode::Free];
 
-    /// As the library stores it. Anything else is a free board, as the web app reads it.
     fn parse(stored: &str) -> Mode {
         match stored {
             "masonry" => Mode::Waterfall,
@@ -102,21 +99,11 @@ impl Mode {
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
-struct Spot {
-    x: f64,
-    y: f64,
-    w: f64,
-    h: f64,
-}
-
-impl Spot {
-    fn screen(&self, (x, y, scale): (f64, f64, f64)) -> Bounds<Pixels> {
-        Bounds::new(
-            gpui::point(px((x + self.x * scale) as f32), px((y + self.y * scale) as f32)),
-            size(px((self.w * scale) as f32), px((self.h * scale) as f32)),
-        )
-    }
+fn screen_bounds(spot: Spot, (x, y, scale): (f64, f64, f64)) -> Bounds<Pixels> {
+    Bounds::new(
+        gpui::point(px((x + spot.x * scale) as f32), px((y + spot.y * scale) as f32)),
+        size(px((spot.w * scale) as f32), px((spot.h * scale) as f32)),
+    )
 }
 
 /// An original decoded at about the size a zoomed board shows it.
@@ -131,9 +118,7 @@ struct Detail {
     bytes: usize,
 }
 
-/// A board in the web app's shape: a camera that draws board point `p` at `view + p * scale`, and the images laid
-/// out by the mode, or, on a free board, each at its spot. A folder's board is saved on the folder; a board of picked
-/// items is not, as in the web app.
+/// Folder boards persist in the library. Selection boards live only in their window.
 pub struct Board {
     gallery: WeakEntity<Gallery>,
     thumbs: Entity<Thumbs>,
@@ -147,8 +132,7 @@ pub struct Board {
     /// The gallery's revision when the images were last compared with it.
     revision: u64,
     mode: Mode,
-    /// Where images were put by hand or last saved. A free board shows them; the others keep them for when it is
-    /// free again, as the web app does, and so do images that left the folder, for when they come back.
+    /// Preserve manual positions across layout changes and temporary removals from the folder.
     spots: HashMap<String, Spot>,
     z_order: Vec<String>,
     /// None until a frame fits every image in view.
@@ -180,24 +164,18 @@ impl Board {
         thumbs: Entity<Thumbs>,
         folder: Option<String>,
         members: Vec<&Tile>,
-        saved: Option<second_media_brain_core::Board>,
+        saved: Option<SavedBoard>,
         place: Place,
         cx: &mut Context<Self>,
     ) -> Self {
-        // A folder's board starts free, a board of picked items as a waterfall, as in the web app.
-        let first = if folder.is_some() { "free" } else { "masonry" };
-        let saved = saved.unwrap_or_else(|| second_media_brain_core::Board {
-            mode: first.into(),
+        let saved = saved.unwrap_or_else(|| SavedBoard {
+            mode: if folder.is_some() { Mode::Free } else { Mode::Waterfall }.stored().into(),
             view: None,
             spots: BTreeMap::new(),
             z_order: Vec::new(),
             extra: Default::default(),
         });
-        let spots = saved
-            .spots
-            .iter()
-            .map(|(id, spot)| (id.clone(), Spot { x: spot.x, y: spot.y, w: spot.w, h: spot.h }))
-            .collect();
+        let spots = saved.spots.into_iter().collect();
         let mut subscriptions = vec![cx.observe(&thumbs, |_, _, cx| cx.notify())];
         // Boards are made while the gallery is busy making them, so it isn't read here: the first change compares.
         if let Some(entity) = gallery.upgrade() {
@@ -299,25 +277,19 @@ impl Board {
     }
 
     /// The board as it stands, to carry into another window: a board of picked items is saved nowhere else.
-    pub fn snapshot(&self) -> second_media_brain_core::Board {
-        let mut spots = self.spots.clone();
-        if self.mode == Mode::Free {
+    pub fn snapshot(&self) -> SavedBoard {
+        let mut spots: BTreeMap<_, _> = self.spots.iter().map(|(id, spot)| (id.clone(), *spot)).collect();
+        if self.mode == Mode::Free && self.ids.iter().any(|id| !self.spots.contains_key(id)) {
             spots.extend(self.ids.iter().cloned().zip(self.boxes()));
         }
-        let spots = spots
-            .into_iter()
-            .map(|(id, spot)| {
-                let spot = BoardSpot {
-                    x: round(spot.x, 10.),
-                    y: round(spot.y, 10.),
-                    w: round(spot.w, 10.),
-                    h: round(spot.h, 10.),
-                };
-                (id, spot)
-            })
-            .collect();
+        for spot in spots.values_mut() {
+            spot.x = round(spot.x, 10.);
+            spot.y = round(spot.y, 10.);
+            spot.w = round(spot.w, 10.);
+            spot.h = round(spot.h, 10.);
+        }
         let view = self.view.map(|(x, y, s)| BoardView { x: round(x, 10.), y: round(y, 10.), s: round(s, 1000.) });
-        second_media_brain_core::Board {
+        SavedBoard {
             mode: self.mode.stored().into(),
             view,
             spots,
@@ -327,7 +299,7 @@ impl Board {
     }
 
     /// The board to save, if it changed since it was last saved.
-    pub fn take_changes(&mut self) -> Option<(String, second_media_brain_core::Board)> {
+    pub fn take_changes(&mut self) -> Option<(String, SavedBoard)> {
         if !self.changed {
             return None;
         }
@@ -585,7 +557,7 @@ impl Render for Board {
                     .get(id)
                     .and_then(|detail| detail.image.clone())
                     .or_else(|| thumbs.picture(id).cloned());
-                let rect = spot.screen((x, y, scale));
+                let rect = screen_bounds(spot, (x, y, scale));
                 let bend = surface
                     .as_ref()
                     .filter(|s| s.whole_window || selected_ids.contains(id))
@@ -726,8 +698,7 @@ fn arrange(
     }
 }
 
-/// One wide canvas, as the web app makes it: about as many columns as there is room for, and no more than a squarish
-/// board needs, with tiles between 160 and 460 pixels wide. Returns the layout's width and the tile's.
+/// Keep the board roughly square, with tiles between 160 and 460 pixels wide.
 fn sizing(count: usize, room: f32) -> (f32, f32) {
     let base = room.clamp(320., 1560.);
     let wanted = if count <= 1 { 1 } else { (count as f32 * 1.1).sqrt().ceil() as usize };
@@ -737,7 +708,7 @@ fn sizing(count: usize, room: f32) -> (f32, f32) {
     (columns as f32 * tile + LAYOUT_GAP * (columns - 1) as f32, tile)
 }
 
-/// Moves newly laid out images clear of the saved ones, to their right with tops aligned, as the web app does.
+/// Place new images beside saved positions without moving existing images.
 fn park_beside(occupied: &[Spot], incoming: Vec<Spot>) -> Vec<Spot> {
     if occupied.is_empty() || incoming.is_empty() {
         return incoming;
@@ -830,7 +801,7 @@ mod tests {
     }
 
     #[test]
-    fn modes_read_and_write_as_the_web_app_stores_them() {
+    fn board_modes_round_trip_and_unknown_modes_open_free() {
         for mode in Mode::ALL {
             assert_eq!(Mode::parse(mode.stored()), mode);
         }

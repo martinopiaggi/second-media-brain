@@ -1,0 +1,90 @@
+# Desktop guide
+
+[Installation](#installation) · [Libraries](#libraries) · [Gallery](#gallery) · [Boards](#boards) · [Settings](#settings)
+
+## Installation
+
+Use Rust 1.95 or later. Run `cargo run --release --locked` from the repository root to start the app. Press **?** to search keyboard and mouse shortcuts.
+
+### Linux
+
+The app supports X11 and Wayland. Install `pkg-config` and the libmpv development package before building to enable video playback. Install FFmpeg for video thumbnails.
+
+### macOS
+
+Use **Command** for **Ctrl** and **Option** for **Alt** throughout this guide. **Command+W** closes the active window and **Command+Q** quits.
+
+To build a universal app for Intel and Apple silicon on macOS 13 or later, install the Xcode Command Line Tools and run:
+
+```sh
+rustup target add x86_64-apple-darwin aarch64-apple-darwin
+./packaging/build-macos.sh
+```
+
+Unzip the archive in `target/installer/` and drag **Second Media Brain.app** into Applications. The build is ad-hoc signed, not notarized. Playback uses AVFoundation.
+
+### Windows
+
+Build the x64 installer with the .NET SDK and the Visual Studio C++ build tools:
+
+```powershell
+powershell -File packaging/build-installer.ps1
+```
+
+Open the MSI in `target\installer\`. It installs for the current user and adds a Start menu shortcut. Uninstalling leaves your library and preferences in place. Playback uses Windows Media Engine.
+
+## Libraries
+
+Choose **New library** and select an empty folder, or open a library that already contains `metadata/items/`. You can also pass its path at launch:
+
+```sh
+cargo run --release --locked -- "/path/to/library"
+cargo run --release --locked -- "/path/to/library" --check
+```
+
+The second command checks the catalogue without opening a window. With no path, the app uses `SECOND_MEDIA_BRAIN_LIBRARY`, then the last library you opened.
+
+A file named `Dune.jpg` lives at `files/Dune.jpg`. Its title, tags, rating and notes live in `metadata/items/Dune.jpg.json`. Changing the title leaves the original filename intact. Importing the same name and contents twice keeps one copy. Different contents get a suffix such as `Dune (2).jpg`. See [Library format](FORMAT.md) for the full layout.
+
+## Gallery
+
+- **Import:** drop files into the gallery or press **Ctrl+O**. **Ctrl+V** accepts copied files, images, direct media links and X posts. The [browser extension](../extension/README.md) saves media into the open library.
+- **Organize:** drag items onto a folder or tag. Drag a folder onto another to nest it, or onto **Folders** to move it to the top level. Double-click a folder to rename it.
+- **Select:** use **Ctrl+click** to toggle items, **Shift+click** for a range, or drag a box. **I** toggles the inspector. Edit multiple items together, assign **1–5** stars or press **0** to clear ratings.
+- **Search:** press **/** and type a name, note or tag. Use `#tag` to match tags only. **Alt+R** toggles regular expressions. For example, `^sketch [0-9]+\.(jpg|png)$` matches numbered sketches.
+- **Colour:** choose a swatch in **Filter**, enter a value such as `#1e88e5`, or click a colour in the inspector. **Alt+click** copies its code.
+- **Layout:** choose Grid, Justified or Waterfall. Waterfall can give higher-rated images more space. Adjust the strength in **Settings → On this device**. Zoom with **Ctrl+scroll**, a pinch or **+** and **−**. **Ctrl+0** resets the tile size.
+- **Preview:** press **Space** or double-click. Use the arrows to step through items, drag to pan, scroll to zoom and press **F** to fit. For video, **K** toggles playback and **M** toggles sound.
+- **Trash:** **Delete** moves selected items to Trash. From Trash, restore them or delete them permanently.
+
+## Boards
+
+Open a folder and press **B** to work on its saved board. Select two or more items first to create a temporary board instead. **Grid** and **Waterfall** arrange the images automatically. Moving or resizing an image switches to **Free** without moving the others.
+
+| Action | Controls |
+| --- | --- |
+| Move or resize | **V**, then drag an image or its lower-right corner. Hold **Shift** to keep its proportions. |
+| Select a region | Drag empty space, or press **M** to start a marquee over an image. |
+| Pan or zoom | Right-drag or middle-drag to pan. Scroll to zoom at the pointer. |
+| Frame the selection, fit all, or zoom to 100% | **F**, **Home**, **Ctrl+0** |
+| Snap to the grid | **G** toggles snapping. **Alt+drag** bypasses it. |
+| Nudge | Arrow keys move one unit. **Shift+arrows** move ten. |
+| Cancel, undo or redo | **Esc**, **Ctrl+Z**, **Ctrl+Shift+Z** |
+
+### Floating boards
+
+Press **Shift+B** or choose **Float**. Drag the toolbar to move the window and its edges to resize it. **[** and **]** adjust the background opacity without fading the images. Drop or paste media onto a floating folder board to add it to that folder.
+
+**T** pins the board above other windows where supported. On Wayland without layer shell, use the desktop’s window menu. **Ctrl+Shift+T** passes clicks through to the app underneath. Press it again in the gallery to restore interaction. **Dock** brings the board back into the gallery.
+
+## Settings
+
+The library stores the theme, accent, corners and OLED setting. Sidebar blur, board motion, tile sizing and floating window position are local to each device.
+
+| Platform | Preferences and extension token | Thumbnail cache |
+| --- | --- | --- |
+| Linux | `~/.local/share/Second Media Brain/` | `~/.cache/Second Media Brain/thumbs/` |
+| macOS | `~/Library/Application Support/Second Media Brain/` | `~/Library/Caches/Second Media Brain/thumbs/` |
+| Windows | `%LOCALAPPDATA%\Second Media Brain\` | `%LOCALAPPDATA%\Second Media Brain\thumbs\` |
+
+Linux respects `XDG_DATA_HOME` and `XDG_CACHE_HOME`. The app rebuilds thumbnails from the originals. Keep `extension-token` private.

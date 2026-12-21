@@ -8,7 +8,7 @@ use anyhow::{Context, bail};
 use rayon::prelude::*;
 use second_media_brain_core::{Item, Library};
 
-/// One item of the library. `thumb` is a thumbnail a server made, which this device may or may not have.
+/// Searchable metadata for one item. The original can still be syncing.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tile {
     pub id: String,
@@ -79,7 +79,7 @@ impl Tile {
         matches!(self.kind.as_str(), "image" | "gif" | "video")
     }
 
-    /// What its thumbnail is made from: a server's thumbnail, or else the file itself.
+    /// Prefer a supplied thumbnail when one is available.
     pub fn picture_source(&self) -> Option<&Path> {
         self.thumb.as_deref().or(self.file.as_deref())
     }
@@ -176,31 +176,8 @@ fn about(parts: &[Option<&str>]) -> String {
     parts.iter().flatten().map(|part| part.to_lowercase()).collect::<Vec<_>>().join("\n")
 }
 
-/// The library to open when none is named, for a build that runs from its checkout, as `cargo run` does: the one the
-/// sibling abacus checkout points to, or its data folder. An installed copy has no checkout beside it, and a folder
-/// of the build machine that happens to exist on another must not be opened.
 pub fn default_library() -> Option<PathBuf> {
-    let checkout = Path::new(env!("CARGO_MANIFEST_DIR"));
-    if !runs_from(&checkout.join("target")) {
-        return None;
-    }
-    let root = checkout.join("../abacus/data");
-    if let Some(dir) = pointer_dir(&root.join("data-location.json")) {
-        return Some(dir);
-    }
-    is_library(&root).then_some(root)
-}
-
-/// Whether this executable is inside `dir`. Windows paths ignore case.
-fn runs_from(dir: &Path) -> bool {
-    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
-    std::env::current_exe().is_ok_and(|exe| lower(&exe).starts_with(&lower(dir)))
-}
-
-fn pointer_dir(path: &Path) -> Option<PathBuf> {
-    let text = std::fs::read_to_string(path).ok()?;
-    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
-    value.get("dataDir").and_then(|dir| dir.as_str()).map(PathBuf::from)
+    std::env::var_os("SECOND_MEDIA_BRAIN_LIBRARY").filter(|path| !path.is_empty()).map(PathBuf::from)
 }
 
 #[cfg(test)]

@@ -1,6 +1,4 @@
-//! Importing pictures, GIFs and videos from the web: those of X posts, through X's public embed API or fxtwitter
-//! when that fails, and any other by its own address. A page is not media, so it is refused. Nothing here needs an
-//! account or a key.
+//! Import direct media URLs and X attachments, falling back to FxTwitter when the embed API fails.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -29,7 +27,6 @@ const USER_AGENT: &str =
 const JSON_BYTES: u64 = 2_000_000;
 const PICTURE_BYTES: u64 = 100 << 20;
 const VIDEO_BYTES: u64 = 1 << 30;
-/// Links fetched at once, as the server's IMPORT_CONCURRENCY.
 const AT_ONCE: usize = 3;
 
 static POST: LazyLock<Regex> = LazyLock::new(|| {
@@ -58,7 +55,7 @@ impl Target {
     }
 }
 
-/// Every X post and other web address in the text, each once, the posts first, as the web app reads a paste.
+/// Deduplicate pasted targets, keeping X posts ahead of direct links.
 pub fn targets(text: &str) -> Vec<Target> {
     let mut targets = Vec::new();
     let mut posts = Vec::new();
@@ -419,7 +416,6 @@ struct Post {
 }
 
 impl Post {
-    /// From X's embed API, which the web app reads first.
     fn from_embed(json: &Value) -> Option<Post> {
         let id = json["id_str"].as_str()?.to_string();
         let mut text = json["text"].as_str().unwrap_or("").to_string();
@@ -469,7 +465,6 @@ impl Post {
         })
     }
 
-    /// From fxtwitter, the web app's second try.
     fn from_fx(tweet: &Value) -> Option<Post> {
         let id = match &tweet["id"] {
             Value::String(id) => id.clone(),

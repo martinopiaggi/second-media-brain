@@ -199,6 +199,42 @@ fn pasting_imports_files_and_pictures_and_says_when_there_is_nothing(cx: &mut Te
 }
 
 #[gpui::test]
+fn pasting_an_image_updates_the_active_colour_filter(cx: &mut TestAppContext) {
+    cx.executor().allow_parking();
+    let dir = color_pictures(&[("Blue", [0, 0, 255])]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let picture = gpui::Image::from_bytes(gpui::ImageFormat::Png, png());
+    cx.write_to_clipboard(ClipboardItem::new_image(&picture));
+    gallery.update(cx, |gallery, cx| {
+        gallery.set_color(Some([200, 30, 30]), cx);
+        gallery.paste(cx);
+    });
+    cx.run_until_parked();
+    gallery.read_with(cx, |gallery, _| {
+        assert_eq!(gallery.shown.len(), 1);
+        assert_eq!(gallery.shown_tile(0).name, "Pasted image");
+    });
+}
+
+#[gpui::test]
+fn switching_libraries_during_import_keeps_the_results_in_the_original_library(cx: &mut TestAppContext) {
+    let first = library(&["First"]);
+    let second = library(&["Second"]);
+    let (root, cx) = open(&first, cx);
+    let gallery = gallery(&root, cx);
+    let path = first.path().join("photo.png");
+    std::fs::write(&path, png()).unwrap();
+    gallery.update_in(cx, |gallery, window, cx| {
+        gallery.import(vec![path], cx);
+        gallery.switch_library(catalog::load(second.path(), None).unwrap(), window, cx);
+    });
+    cx.run_until_parked();
+    assert_eq!(names(&gallery, cx), ["Second"]);
+    assert_eq!(catalog::load(first.path(), None).unwrap().tiles.len(), 2);
+}
+
+#[gpui::test]
 fn the_appearance_is_worn_and_kept_in_the_library(cx: &mut TestAppContext) {
     use second_media_brain::appearance::{Change, Corners, Scheme};
 
@@ -1041,5 +1077,8 @@ fn the_browser_extension_is_answered_from_the_library_on_screen(cx: &mut TestApp
     let (empty, cx) = cx.add_window_view(|window, cx| Root::new(None, window, cx));
     let (answer, answered) = sync_channel(1);
     empty.update(cx, |root, cx| root.answer(Ask::Library(answer), cx));
-    assert!(answered.recv().is_err(), "without a library, the question goes unanswered");
+    assert!(answered.recv().unwrap().is_none());
+    let (answer, answered) = sync_channel(1);
+    empty.update(cx, |root, cx| root.answer(Ask::Prepare(String::new(), answer), cx));
+    assert!(answered.recv().unwrap().is_err());
 }

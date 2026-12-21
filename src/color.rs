@@ -1,6 +1,4 @@
-//! Colour search over the pixels actually in a picture, as the web app does it (`server/src/color.js`): a weighted
-//! histogram in OKLab, where distance follows what people see, scored with a Gaussian so that an exact code ranks
-//! above a merely similar one and a small accent of the right colour still counts.
+//! Colour search ranks images by the share of pixels near the requested colour in OKLab space.
 
 use std::{
     collections::{HashMap, HashSet},
@@ -22,12 +20,9 @@ const LAB_MIN: [f32; 3] = [-0.1, -0.4, -0.4];
 const LAB_MAX: [f32; 3] = [1.05, 0.4, 0.4];
 /// The Gaussian's width, in OKLab units: about one just-noticeable difference.
 const SIGMA: f32 = 0.045;
-/// A picture is that colour when at least this share of it is, as in the web app.
 pub const MIN_SCORE: f32 = 0.02;
-/// As many pixels as the web server samples: it shrinks pictures to fit 128 by 128.
 const SAMPLE: Fit = Fit::Area(128 * 128);
 
-/// The web app's starting swatches: a neutral ramp, then the hues people search for most.
 pub const RECOMMENDED: [&str; 8] =
     ["#ffffff", "#808080", "#000000", "#e53935", "#fb8c00", "#43a047", "#1e88e5", "#8e24aa"];
 
@@ -168,9 +163,8 @@ pub fn palette_of(id: &str, source: &Path, cache: &Cache) -> anyhow::Result<Vec<
     Ok(palette(&decode::shrink(&picture, Fit::Edge(56)).pixels))
 }
 
-/// Up to six main colours, most of the picture first, as the web server finds them (`extractPalette`): k-means in
-/// RGB, seeded deterministically with the farthest pixels, clusters closer than a near twin merged, and none under
-/// 2% of the picture. `pixels` are blue, green, red, alpha, as GPUI keeps them.
+/// Extract up to six swatches from BGRA pixels. Seed RGB k-means with the farthest colours,
+/// merge similar clusters and discard those covering less than 2% of the image.
 pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
     const CLUSTERS: usize = 6;
     let points: Vec<[f32; 3]> =
@@ -227,13 +221,13 @@ pub fn palette(pixels: &[u8]) -> Vec<Swatch> {
         .collect()
 }
 
-/// The server's distance between two colours: green counts most, then red, then blue, as the eye weighs them.
+/// Perceptual RGB weighting gives green more influence than red or blue.
 fn apart(a: &[f32; 3], b: &[f32; 3]) -> f32 {
     let (red, green, blue) = ((a[0] - b[0]).powi(2), (a[1] - b[1]).powi(2), (a[2] - b[2]).powi(2));
     red * 0.3 + green * 0.59 + blue * 0.11 + (red + green + blue) * 0.3
 }
 
-/// `#rgb`, `#rrggbb`, `rrggbb` or `rgb(r, g, b)`, as the web app's colour field takes them.
+/// Accepts `#rgb`, `#rrggbb`, `rrggbb` or `rgb(r, g, b)`.
 pub fn parse(text: &str) -> Option<[u8; 3]> {
     let text = text.trim().to_ascii_lowercase();
     if let Some(inner) = text.strip_prefix("rgba(").or_else(|| text.strip_prefix("rgb(")) {
@@ -294,7 +288,7 @@ mod tests {
     }
 
     #[test]
-    fn codes_are_read_the_way_the_web_app_reads_them() {
+    fn parses_hex_and_rgb_colour_codes() {
         assert_eq!(parse("#1E88E5"), Some([0x1e, 0x88, 0xe5]));
         assert_eq!(parse("1e88e5"), Some([0x1e, 0x88, 0xe5]));
         assert_eq!(parse(" #f00 "), Some([255, 0, 0]));

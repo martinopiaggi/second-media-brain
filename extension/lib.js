@@ -1,30 +1,46 @@
-// Settings and the three calls Second Media Brain answers: /api/autocomplete, /api/add and /api/jobs/<id>.
+const DEFAULT_SERVER = 'http://127.0.0.1:8095';
 
-export const DEFAULT_SERVER = 'http://127.0.0.1:8095';
-
-export async function getConfig() {
-  const { config = {} } = await chrome.storage.local.get('config');
+function normalize(config) {
   return {
-    server: (config.server || DEFAULT_SERVER).replace(/\/+$/, ''),
-    token: config.token || '',
-    folder: config.folder || '',
-    tags: config.tags || '',
+    server: (config.server || DEFAULT_SERVER).trim().replace(/\/+$/, ''),
+    token: (config.token || '').trim(),
+    folder: (config.folder || '').trim(),
+    tags: (config.tags || '').trim(),
     hd: config.hd !== false,
   };
 }
 
-export async function setConfig(patch) {
-  await chrome.storage.local.set({ config: { ...(await getConfig()), ...patch } });
+export async function getConfig() {
+  const { config = {} } = await chrome.storage.local.get('config');
+  return normalize(config);
+}
+
+export async function setConfig(values) {
+  const config = normalize(values);
+  validate(config);
+  await chrome.storage.local.set({ config });
+  return config;
+}
+
+function validate({ server, token }) {
+  if (!/^smb_[a-fA-F0-9]{64}$/.test(token)) {
+    throw new Error('Copy the token from Second Media Brain → Browser extension.');
+  }
+  const local = /^http:\/\/(?:127\.0\.0\.1|localhost)(?::(\d{1,5}))?$/i.exec(server);
+  if (!local || Number(local[1]) === 0 || Number(local[1]) > 65535) {
+    throw new Error('Use the local server URL shown in Second Media Brain.');
+  }
 }
 
 export const tagList = (text) => String(text || '').split(',').map((tag) => tag.trim()).filter(Boolean);
 
-export async function api(config, path, options = {}) {
-  if (!config.token) throw new Error('Paste the token from Second Media Brain in the extension options first.');
+async function api(config, path, options = {}) {
+  validate(config);
   let response;
   try {
     response = await fetch(config.server + path, {
       ...options,
+      redirect: 'error',
       headers: { authorization: `Bearer ${config.token}`, ...options.headers },
     });
   } catch {
@@ -36,25 +52,15 @@ export async function api(config, path, options = {}) {
   return data;
 }
 
-/** Folder paths ("Design / Logos") and tags, for suggestions. */
-export async function suggestions(config) {
-  const { folders = [], tags = [] } = await api(config, '/api/autocomplete');
+export async function suggestFolders(config, list) {
+  const { folders = [] } = await api(config, '/api/autocomplete');
   const byId = new Map(folders.map((folder) => [folder.id, folder]));
   const path = (folder, depth = 0) => {
     const parent = byId.get(folder.parentId);
     return parent && depth < 32 ? `${path(parent, depth + 1)} / ${folder.name}` : folder.name;
   };
-  return { folders: folders.map((folder) => path(folder)).sort((a, b) => a.localeCompare(b)), tags };
-}
-
-/** Fills a <datalist> with the library's folder paths; quietly does nothing when Second Media Brain can't be reached. */
-export async function suggestFolders(config, list) {
-  try {
-    const { folders } = await suggestions(config);
-    list.replaceChildren(...folders.map((value) => Object.assign(document.createElement('option'), { value })));
-  } catch {
-    /* suggestions are a nicety */
-  }
+  const names = folders.map((folder) => path(folder)).sort((a, b) => a.localeCompare(b));
+  list.replaceChildren(...names.map((value) => Object.assign(document.createElement('option'), { value })));
 }
 
 /**

@@ -330,8 +330,7 @@ impl Inspector {
             )
     }
 
-    /// The picture's main colours, each as wide as it is common. Clicking one shows the pictures that hold it, as in
-    /// the web app; Alt+click copies its code.
+    /// Swatch width reflects colour coverage. Alt+click copies the code instead of searching.
     fn palette_row(&self, gallery: &Gallery, id: &str, cx: &Context<Self>) -> Option<Div> {
         let swatches = gallery.colors.palette(id).filter(|swatches| !swatches.is_empty())?;
         let weights: Vec<f32> = swatches.iter().map(|swatch| (swatch.share * 10.).max(0.6)).collect();

@@ -224,7 +224,6 @@ impl Gallery {
         entries
     }
 
-    /// Every filter at once, the menu staying open while they change, as in the web app.
     fn filter_entries(&self) -> Vec<Entry> {
         let mut entries = vec![Entry::Label("Type")];
         for kind in KINDS {
@@ -352,10 +351,7 @@ impl Gallery {
 
     fn grid_entries(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
-        let folder = match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        };
+        let folder = self.open_folder();
         if folder.is_some() && self.selection.len() < 2 {
             entries.push(action("Open the folder's board", "B", |this, _, cx| this.toggle_board(cx)));
             entries.push(action("Float it over other apps", "Shift+B", |this, _, cx| this.float_board(cx)));

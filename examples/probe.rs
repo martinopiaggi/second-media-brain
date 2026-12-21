@@ -8,7 +8,7 @@ use second_media_brain::{
 
 /// Decodes what the library's images can't show by themselves (videos, AVIF, SVG) and reports what fails.
 fn main() -> anyhow::Result<()> {
-    let library = catalog::default_library().context("no library found beside this checkout")?;
+    let library = catalog::default_library().context("set SECOND_MEDIA_BRAIN_LIBRARY to a library folder")?;
     let catalog = catalog::load(&library, None)?;
     let (mut ok, mut failed) = (0, 0);
     for tile in catalog.tiles.iter().filter(|tile| tile.trashed.is_none()) {

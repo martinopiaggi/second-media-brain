@@ -5,7 +5,6 @@ use gpui::{AppContext, ClipboardEntry, Context, Image};
 use second_media_brain::{
     catalog::Tile,
     links::{self, Done},
-    query::View,
     store::{Media, NewItem, Store},
 };
 
@@ -73,13 +72,8 @@ impl Gallery {
                         if tiles.is_empty() || gallery.store.root() != root {
                             return;
                         }
-                        gallery.status = format!("Received {} from Telegram", plural(tiles.len())).into();
-                        gallery.tiles.extend(tiles);
-                        gallery.refresh();
-                        if gallery.query.color.is_some() {
-                            gallery.index_colors(cx);
-                        }
-                        cx.notify();
+                        let status = format!("Received {} from Telegram", plural(tiles.len()));
+                        gallery.finish_import(tiles, status, cx);
                     })
                     .is_err()
                 {
@@ -122,10 +116,10 @@ impl Gallery {
             cx.notify();
             return;
         }
-        let known = self.known_media();
+        let root = self.library_path();
         let mut progress = Progress { total: targets.len(), ..Progress::default() };
         let (sender, mut receiver) = mpsc::unbounded::<Done>();
-        let import = links::Import { root: self.store.root().to_path_buf(), folder, known, ..links::Import::default() };
+        let import = links::Import { root: root.clone(), folder, known: self.known_media(), ..Default::default() };
         let started = links::start(targets, import, move |done| {
             // Only fails once the window is gone, when nobody is waiting for the result any more.
             let _ = sender.unbounded_send(done);
@@ -140,16 +134,14 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             while let Some(done) = receiver.next().await {
                 let updated = this.update(cx, |this, cx| {
+                    if this.store.root() != root {
+                        return;
+                    }
                     progress.finished += 1;
                     progress.added += done.added.len();
                     progress.skipped += done.skipped;
                     progress.failures.extend(done.error.map(|err| format!("{}: {err}", done.label)));
-                    if !done.added.is_empty() {
-                        this.tiles.extend(done.added);
-                        this.refresh();
-                    }
-                    this.status = progress.status().into();
-                    cx.notify();
+                    this.finish_import(done.added, progress.status(), cx);
                 });
                 if updated.is_err() {
                     break;
@@ -161,7 +153,6 @@ impl Gallery {
 
     /// A picture copied from another app, such as a screenshot, saved into the open folder.
     fn import_picture(&mut self, image: Image, folder: Option<String>, cx: &mut Context<Self>) {
-        let root = self.store.root().to_path_buf();
         let format = image.format;
         let item = NewItem {
             name: "Pasted image".into(),
@@ -171,22 +162,11 @@ impl Gallery {
             media: Some(Media::Bytes(image.bytes)),
             ..NewItem::default()
         };
-        let task = cx.background_spawn(async move { Store::open(&root).add(item, folder.as_deref()) });
-        cx.spawn(async move |this, cx| {
-            let added = task.await;
-            let _ = this.update(cx, |this, cx| {
-                match this.report(added, "Pasted the picture") {
-                    Some(Some(tile)) => {
-                        this.tiles.push(tile);
-                        this.refresh();
-                    }
-                    Some(None) => this.status = "Already in the library".into(),
-                    None => {}
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.import_local(cx, move |store| match store.add(item, folder.as_deref()) {
+            Ok(Some(tile)) => (vec![tile], "Pasted the picture".into()),
+            Ok(None) => (Vec::new(), "Already in the library".into()),
+            Err(err) => (Vec::new(), format!("{err:#}")),
+        });
     }
 
     /// Copies pictures, GIFs and videos into the open folder, as items; other files are refused.
@@ -203,38 +183,49 @@ impl Gallery {
             cx.notify();
             return;
         }
-        let root = self.store.root().to_path_buf();
-        self.status = format!("Importing {}\u{2026}", plural(files.len())).into();
+        self.status = format!("Importing {}…", plural(files.len())).into();
         cx.notify();
+        self.import_local(cx, move |store| {
+            let mut progress = Progress { total: files.len(), finished: files.len(), ..Progress::default() };
+            let mut added = Vec::new();
+            for path in files {
+                match store.import(&path, folder.as_deref()) {
+                    Ok(Some(tile)) => added.push(tile),
+                    Ok(None) => progress.skipped += 1,
+                    Err(err) => progress.failures.push(format!("{}: {err:#}", path.display())),
+                }
+            }
+            progress.added = added.len();
+            (added, progress.status())
+        });
+    }
+
+    fn import_local(
+        &self,
+        cx: &mut Context<Self>,
+        import: impl FnOnce(&Store) -> (Vec<Tile>, String) + Send + 'static,
+    ) {
+        let root = self.library_path();
         let task = cx.background_spawn(async move {
-            let store = Store::open(&root);
-            let import = |path: &PathBuf| {
-                store.import(path, folder.as_deref()).map_err(|err| format!("{}: {err:#}", path.display()))
-            };
-            files.iter().map(import).collect::<Vec<_>>()
+            let result = import(&Store::open(&root));
+            (root, result)
         });
         cx.spawn(async move |this, cx| {
-            let imported = task.await;
-            let _ = this.update(cx, |this, cx| this.absorb_files(imported, cx));
+            let (root, (tiles, status)) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                if this.store.root() == root {
+                    this.finish_import(tiles, status, cx);
+                }
+            });
         })
         .detach();
     }
 
-    fn absorb_files(&mut self, imported: Vec<Result<Option<Tile>, String>>, cx: &mut Context<Self>) {
-        let mut progress = Progress { total: imported.len(), finished: imported.len(), ..Progress::default() };
-        for result in imported {
-            match result {
-                Ok(None) => progress.skipped += 1,
-                Ok(Some(tile)) => {
-                    self.tiles.push(tile);
-                    progress.added += 1;
-                }
-                Err(err) => progress.failures.push(err),
-            }
-        }
-        self.status = progress.status().into();
-        self.refresh();
-        if self.query.color.is_some() {
+    pub(super) fn finish_import(&mut self, tiles: Vec<Tile>, status: String, cx: &mut Context<Self>) {
+        self.status = status.into();
+        if !tiles.is_empty() {
+            self.tiles.extend(tiles);
+            self.refresh();
             self.index_colors(cx);
         }
         cx.notify();
@@ -243,14 +234,6 @@ impl Gallery {
     /// The media addresses of what is in the library, outside the trash: importing one again skips it.
     pub(super) fn known_media(&self) -> HashSet<String> {
         self.tiles.iter().filter(|tile| tile.trashed.is_none()).filter_map(|tile| tile.media_url.clone()).collect()
-    }
-
-    /// Where imports go: the folder on screen, if it is one.
-    fn open_folder(&self) -> Option<String> {
-        match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        }
     }
 }
 

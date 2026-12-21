@@ -315,7 +315,7 @@ impl Gallery {
             Vec::new()
         });
         if let Some(color) = self.query.color.as_deref().and_then(color::parse) {
-            // With words searched, the sort keeps its order and the colour only filters, as in the web app.
+            // Text search preserves the chosen sort; colour alone ranks results by similarity.
             let rank = !self.query.has_search();
             color::keep_matching(&mut self.shown, &self.tiles, &self.colors, color, rank);
         }
@@ -772,13 +772,9 @@ impl Gallery {
         cx.notify();
     }
 
-    /// Moving takes the items out of the folder on screen, or out of every folder when the view isn't one, as the
-    /// web app does.
+    /// Outside a folder, moving replaces all existing folder memberships.
     pub(super) fn move_to_folder(&mut self, ids: Vec<String>, folder: &str, cx: &mut Context<Self>) {
-        let from = match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        };
+        let from = self.open_folder();
         let name = self.folder(folder).map(|have| have.name.clone()).unwrap_or_default();
         self.edit(&ids, Field::Folders, format!("Moved {} to {name}", plural(ids.len())), |tile| {
             match &from {
@@ -1054,6 +1050,7 @@ impl Gallery {
         self.query.regex = false;
         self.query.color = None;
         self.colors = color::Index::default();
+        self.indexing_colors = false;
         self.selection.clear();
         self.anchor = None;
         self.refresh();
@@ -1062,6 +1059,13 @@ impl Gallery {
 
     pub(super) fn library_path(&self) -> PathBuf {
         self.store.root().to_path_buf()
+    }
+
+    fn open_folder(&self) -> Option<String> {
+        match &self.query.view {
+            View::Folder(id) => Some(id.clone()),
+            _ => None,
+        }
     }
 
     // The viewer and the board.

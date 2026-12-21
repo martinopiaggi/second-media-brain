@@ -154,7 +154,7 @@ async function init() {
   document.addEventListener('keydown', onKey);
   $('save').addEventListener('click', saveChosen);
   refresh();
-  suggestFolders(config, $('folders'));
+  suggestFolders(config, $('folders')).catch(() => {});
 }
 
 init().catch((err) => {

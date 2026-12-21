@@ -2,8 +2,7 @@ use std::fmt;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 
-/// Milliseconds since the Unix epoch. Written the way JavaScript's `Date.toISOString()` writes it, so files made by
-/// the Node server and by this crate are identical: `2026-10-29T11:09:27.896Z`.
+/// Milliseconds since the Unix epoch, serialized in UTC as `2026-10-29T11:09:27.896Z`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub struct Millis(pub i64);
 
@@ -54,8 +53,7 @@ mod tests {
     use super::Millis;
 
     #[test]
-    fn writes_what_javascript_writes() {
-        // expected values come from node -e "new Date(ms).toISOString()"
+    fn timestamps_use_iso_8601_with_milliseconds() {
         let cases = [
             (1793272167896, "2026-10-29T11:09:27.896Z"),
             (1794868805000, "2026-11-16T22:40:05.000Z"),

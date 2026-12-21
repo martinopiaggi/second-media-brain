@@ -1,5 +1,4 @@
-//! Search by colour: the swatches and the colour code in the Filter menu, and the index of the pictures' colours they
-//! search, read from this device's thumbnails the first time a colour is asked for.
+//! Build the colour index on demand from local thumbnails.
 
 use std::path::Path;
 
@@ -16,20 +15,20 @@ impl Gallery {
         if code != self.query.color {
             self.set_query(|query| query.color = code, cx);
         }
-        if self.query.color.is_some() {
-            self.index_colors(cx);
-        }
+        self.index_colors(cx);
     }
 
     /// Reads, in the background, the colours of the pictures not read yet, then shows what matches.
     pub(super) fn index_colors(&mut self, cx: &mut Context<Self>) {
-        if self.indexing_colors {
+        if self.indexing_colors || self.query.color.is_none() {
             return;
         }
         let missing = self.colors.missing(&self.tiles);
         if missing.is_empty() {
             return;
         }
+        let root = self.library_path();
+        let count = self.tiles.len();
         self.indexing_colors = true;
         self.status = format!("Reading the colours of {}\u{2026}", plural(missing.len())).into();
         cx.notify();
@@ -39,7 +38,11 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let made = task.await;
             let _ = this.update(cx, |this, cx| {
+                if this.store.root() != root {
+                    return;
+                }
                 this.indexing_colors = false;
+                let succeeded = made.is_ok();
                 this.status = match made {
                     Ok(made) => {
                         let read = made.len();
@@ -51,6 +54,9 @@ impl Gallery {
                 if this.query.color.is_some() {
                     this.refresh();
                     cx.emit(GalleryEvent::ViewChanged);
+                    if succeeded && this.tiles.len() != count {
+                        this.index_colors(cx);
+                    }
                 }
                 cx.notify();
             });
@@ -64,6 +70,7 @@ impl Gallery {
         if !self.colors.ask_palette(id) {
             return;
         }
+        let root = self.library_path();
         let cache = self.thumbs.read(cx).cache().clone();
         let id = id.to_string();
         let task = cx.background_spawn({
@@ -74,8 +81,10 @@ impl Gallery {
             // A picture that can't be read has no colours to show; its thumbnail says so already.
             let swatches = task.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                this.colors.add_palette(id, swatches);
-                cx.notify();
+                if this.store.root() == root {
+                    this.colors.add_palette(id, swatches);
+                    cx.notify();
+                }
             });
         })
         .detach();
@@ -102,7 +111,6 @@ impl Gallery {
         }
     }
 
-    /// The web app's starting swatches. The colour searched is ringed; clicking it again searches no colour.
     pub(super) fn swatch_row(&self, cx: &mut Context<Self>) -> AnyElement {
         let current = self.query.color.clone();
         let swatches = RECOMMENDED.iter().enumerate().map(|(index, &code)| {

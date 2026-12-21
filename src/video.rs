@@ -1,5 +1,4 @@
-//! Plays a video as the web app's viewer does in a browser: from the start, looping, its sound through the default
-//! output. Windows Media Engine or Linux libmpv decodes and keeps time; the viewer draws the frame due now.
+//! The platform player handles timing and audio. The viewer draws the current frame.
 
 pub use imp::Player;
 

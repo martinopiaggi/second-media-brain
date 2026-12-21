@@ -175,7 +175,6 @@ pub trait Corners: Styled + Sized {
         self.rounded(px(if squared() { 0. } else { radius }))
     }
 
-    /// A circle, or a square when the appearance squares every corner, as the web app's does.
     fn circular(self) -> Self {
         if squared() { Styled::rounded(self, px(0.)) } else { Styled::rounded_full(self) }
     }

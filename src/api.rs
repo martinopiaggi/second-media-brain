@@ -1,9 +1,4 @@
-//! The browser extension's way into the library: while the app is open it answers, on this computer only, the few
-//! calls the extension makes to save pictures, GIFs and videos. In the extension's options, the server is
-//! `http://127.0.0.1:8095` and the token is the one the app shows.
-//!
-//! The app owns the library, so whatever needs it is asked of the app (see [`Ask`]). Media are downloaded on threads
-//! of their own and followed as jobs.
+//! Local HTTP bridge for the browser extension. The gallery owns the active library; downloads run as jobs.
 
 use std::{
     collections::{HashSet, VecDeque},
@@ -25,7 +20,7 @@ use crate::{
     catalog::{Folder, Tile},
     links::{self, Done, Target},
     multipart,
-    store::{Media, NewItem, Store, clean_name, new_id, normalize_tags},
+    store::{Media, NewItem, Store, new_id, normalize_tags},
 };
 
 /// Where the extension finds the app, unless `SECOND_MEDIA_BRAIN_PORT` says otherwise.
@@ -36,11 +31,7 @@ const JOBS_KEPT: usize = 50;
 const ANSWER_WAIT: Duration = Duration::from_secs(15);
 
 pub fn port() -> u16 {
-    std::env::var("SECOND_MEDIA_BRAIN_PORT")
-        .or_else(|_| std::env::var("ABACUS_PORT"))
-        .ok()
-        .and_then(|port| port.parse().ok())
-        .unwrap_or(PORT)
+    std::env::var("SECOND_MEDIA_BRAIN_PORT").ok().and_then(|port| port.parse().ok()).unwrap_or(PORT)
 }
 
 /// What the server needs of the app, which owns the library. A question carries the channel for its answer.
@@ -67,35 +58,6 @@ pub struct Ready {
     pub known: HashSet<String>,
 }
 
-/// The folder at `path`, a path from the top level such as "Design / Logos", found case-insensitively; those missing
-/// along the path are made with `make`. An empty path is no folder.
-pub fn resolve_folder(
-    path: &str,
-    folders: &[Folder],
-    mut make: impl FnMut(&str, Option<&str>) -> anyhow::Result<Folder>,
-) -> anyhow::Result<Option<String>> {
-    let mut made: Vec<Folder> = Vec::new();
-    let mut folder = None;
-    for segment in path.split('/').map(str::trim).filter(|part| !part.is_empty()) {
-        let name = clean_name(segment, 80);
-        let parent = folder.take();
-        let found = folders
-            .iter()
-            .chain(&made)
-            .find(|folder| folder.parent == parent && folder.name.to_lowercase() == name.to_lowercase());
-        folder = Some(match found {
-            Some(found) => found.id.clone(),
-            None => {
-                let new = make(&name, parent.as_deref())?;
-                made.push(new);
-                made[made.len() - 1].id.clone()
-            }
-        });
-    }
-    Ok(folder)
-}
-
-/// The server the extension talks to, for as long as the app runs.
 pub struct Server {
     port: u16,
     token: RwLock<String>,
@@ -197,8 +159,7 @@ impl Server {
         }
     }
 
-    /// The token comes as `Authorization: Bearer …`. Requiring it also keeps websites out: a page can't send that
-    /// header to another origin without the leave this server only gives extensions.
+    /// Only extension origins can preflight the Authorization header.
     fn authorize(&self, request: &Request) -> Result<(), Failure> {
         let given = header(request, "authorization").and_then(|value| value.strip_prefix("Bearer ")).map(str::trim);
         let token = self.token.read().unwrap_or_else(PoisonError::into_inner);
@@ -319,25 +280,35 @@ fn listen(port: u16) -> Result<tiny_http::Server, String> {
     })
 }
 
-/// The token the extension must send, kept in its own file so it lasts; made the first time.
+const TOKEN_PREFIX: &str = "smb_";
+const TOKEN_BYTES: usize = 32;
+
+fn valid_token(token: &str) -> bool {
+    token
+        .strip_prefix(TOKEN_PREFIX)
+        .is_some_and(|key| key.len() == TOKEN_BYTES * 2 && key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
 fn load_token(file: &Path) -> anyhow::Result<String> {
     match fs::read_to_string(file) {
-        Ok(text) if !text.trim().is_empty() => Ok(text.trim().to_string()),
+        Ok(text) if valid_token(text.trim()) => Ok(text.trim().to_owned()),
         Ok(_) => new_token(file),
         Err(err) if err.kind() == io::ErrorKind::NotFound => new_token(file),
-        Err(err) => Err(err).with_context(|| format!("reading the extension's token from {}", file.display())),
+        Err(err) => Err(err).with_context(|| format!("reading the extension token from {}", file.display())),
     }
 }
 
-/// `smb_` and 64 random hex digits.
 fn new_token(file: &Path) -> anyhow::Result<String> {
-    let mut bytes = [0u8; 32];
+    let mut bytes = [0u8; TOKEN_BYTES];
     getrandom::fill(&mut bytes).map_err(|err| anyhow!("no random numbers for a token: {err}"))?;
-    let token = format!("smb_{}", bytes.iter().map(|byte| format!("{byte:02x}")).collect::<String>());
-    if let Some(dir) = file.parent() {
-        fs::create_dir_all(dir).with_context(|| format!("creating {}", dir.display()))?;
+    let mut token = String::with_capacity(TOKEN_PREFIX.len() + 2 * TOKEN_BYTES);
+    token.push_str(TOKEN_PREFIX);
+    for byte in bytes {
+        use std::fmt::Write;
+        write!(token, "{byte:02x}")?;
     }
-    fs::write(file, &token).with_context(|| format!("saving the extension's token in {}", file.display()))?;
+    second_media_brain_core::write_atomic(file, token.as_bytes())
+        .with_context(|| format!("saving the extension token in {}", file.display()))?;
     Ok(token)
 }
 
@@ -514,30 +485,6 @@ mod tests {
     use super::*;
     use crate::catalog;
 
-    fn folder(id: &str, name: &str, parent: Option<&str>) -> Folder {
-        Folder { id: id.into(), name: name.into(), parent: parent.map(str::to_string), color: None }
-    }
-
-    #[test]
-    fn a_folder_path_finds_folders_and_makes_the_missing_ones() {
-        let folders = [folder("d", "Design", None), folder("l", "Logos", Some("d")), folder("x", "Logos", None)];
-        let mut made = Vec::new();
-        let mut make = |name: &str, parent: Option<&str>| {
-            made.push(folder(&format!("new{}", made.len() + 1), name, parent));
-            anyhow::Ok(made[made.len() - 1].clone())
-        };
-        assert_eq!(resolve_folder(" design /LOGOS ", &folders, &mut make).unwrap().as_deref(), Some("l"));
-        let deeper = resolve_folder("Design / Logos / Old / Gone?", &folders, &mut make).unwrap();
-        assert_eq!(deeper.as_deref(), Some("new2"));
-        assert_eq!(
-            made,
-            [folder("new1", "Old", Some("l")), folder("new2", "Gone", Some("new1"))],
-            "names are cleaned as the web app cleans them"
-        );
-        let mut make = |name: &str, parent: Option<&str>| anyhow::Ok(folder("other", name, parent));
-        assert_eq!(resolve_folder(" / ", &folders, &mut make).unwrap(), None);
-    }
-
     #[test]
     fn tags_hosts_and_tokens() {
         assert_eq!(parse_tags(&json!(["a", " b ", "A"])), ["a", "b"]);
@@ -573,12 +520,7 @@ mod tests {
                             let _ = answer.send(Some(Snapshot { folders: folders.clone(), tags: vec!["red".into()] }));
                         }
                         Ask::Prepare(path, answer) => {
-                            let mut made = Vec::new();
-                            let resolved = resolve_folder(&path, &folders, |name, parent| {
-                                made.push(store.create_folder(name, parent)?);
-                                Ok(made[made.len() - 1].clone())
-                            });
-                            folders.extend(made);
+                            let resolved = store.resolve_folder(&path, &mut folders);
                             let ready = resolved.map_err(|err| err.to_string()).map(|folder| Ready {
                                 root: root.clone(),
                                 folder,
@@ -678,6 +620,17 @@ mod tests {
             }
         });
         (site, referers)
+    }
+
+    #[test]
+    fn replaces_malformed_tokens_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("extension-token");
+        fs::write(&path, "smb_invalid").unwrap();
+        let token = load_token(&path).unwrap();
+        assert!(valid_token(&token));
+        assert_eq!(fs::read_to_string(&path).unwrap(), token);
+        assert_eq!(load_token(&path).unwrap(), token);
     }
 
     #[test]

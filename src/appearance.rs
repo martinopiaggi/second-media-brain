@@ -1,8 +1,4 @@
-//! The library's appearance, as the web app's Settings, Appearance keeps it: light, dark or the system's, a theme,
-//! OLED black, squared or rounded corners and an accent colour. It lives in the library, so every device and browser
-//! that opens it wears the same. The colours are the server's (`server/src/appearance.js`), value for value: Classic
-//! is the original palette written out by hand, the other themes a hue and a saturation run through a lightness
-//! ladder per mode.
+//! Shared library themes. Classic uses fixed colours; other themes vary lightness at a fixed hue and saturation.
 
 use serde_json::{Map, Value};
 
@@ -92,7 +88,7 @@ impl Theme {
     }
 }
 
-/// The accent colours the web app offers; any other `#rrggbb` is a custom one.
+/// Presets for the accent picker, which also accepts custom hex codes.
 pub const ACCENTS: [(&str, [u8; 3]); 6] = [
     ("Blue", [0x5b, 0x8c, 0xff]),
     ("Violet", [0xa7, 0x8b, 0xfa]),
@@ -102,7 +98,6 @@ pub const ACCENTS: [(&str, [u8; 3]); 6] = [
     ("Slate", [0x9a, 0xa7, 0xb8]),
 ];
 
-/// A colour as the web app writes it: CSS `hsl()` or `#rrggbb`, each with an opacity.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub enum Color {
     /// Hue in degrees, saturation and lightness in percent.
@@ -126,7 +121,6 @@ const fn hex_alpha(rgb: u32, a: f32) -> Color {
     Color::Rgb { rgb: [(rgb >> 16) as u8, (rgb >> 8) as u8, rgb as u8], a }
 }
 
-/// What every surface is painted with. The web app's custom properties, without the shadows.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Palette {
     pub bg: Color,
@@ -352,7 +346,7 @@ impl Change {
 }
 
 impl Appearance {
-    /// Reads the stored choices as the server does: what is missing or not one of the choices is the default.
+    /// Missing and invalid fields fall back independently.
     pub fn from_stored(stored: Option<&Value>) -> Appearance {
         let default = Appearance::default();
         let Some(stored) = stored.and_then(Value::as_object) else { return default };
@@ -452,9 +446,8 @@ mod tests {
         Color::Hsl { h, s, l, a }
     }
 
-    // Expected values come from the server's resolveAppearance, run in node.
     #[test]
-    fn the_palettes_are_the_servers() {
+    fn palettes_follow_theme_lightness_and_oled_mode() {
         let slate = Appearance { theme: Theme::Slate, ..Appearance::default() };
         let light = slate.palette(false);
         assert_eq!(light.bg, hsl(214., 10., 95., 1.));
@@ -481,7 +474,7 @@ mod tests {
     }
 
     #[test]
-    fn stored_choices_are_read_as_the_server_reads_them() {
+    fn appearance_changes_preserve_unknown_settings() {
         let stored: Value = serde_json::from_str(
             r##"{"scheme":"system","theme":"classic","oled":true,"corners":"rounded","accent":"#E8798A","later":1}"##,
         )

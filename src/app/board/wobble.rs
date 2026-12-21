@@ -250,7 +250,7 @@ impl Board {
                     .iter()
                     .zip(self.display_boxes())
                     .filter(|(id, _)| selection.contains(*id))
-                    .map(|(_, spot)| spot.screen(view))
+                    .map(|(_, spot)| super::screen_bounds(spot, view))
                     .reduce(|a, b| a.union(&b))
                 else {
                     return;

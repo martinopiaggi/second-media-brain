@@ -48,9 +48,7 @@ struct Pan {
     moved: bool,
 }
 
-/// One item, fitted to the window, then zoomed and panned. The thumbnail shows at once; the original, decoded to
-/// the window's size (every frame of a GIF), replaces it when it is ready. A video, or a clip standing in for a GIF,
-/// plays instead, looping, as in the web app.
+/// Keep the thumbnail visible until the full image or first video frame is ready.
 pub struct Viewer {
     gallery: WeakEntity<Gallery>,
     thumbs: Entity<Thumbs>,
@@ -176,8 +174,7 @@ impl Viewer {
         read(&self.gallery, cx)?.tile(&self.id)
     }
 
-    /// A video, or a clip standing in for a GIF, plays in place of its still: the GIF's without sound, as in the web
-    /// app. The thumbnail shows until the first frame.
+    /// Video clips representing GIFs loop silently.
     fn play(&mut self, cx: &mut Context<Self>) {
         self.player = None;
         let Some(tile) = self.tile(cx) else { return };
@@ -393,8 +390,6 @@ impl Viewer {
             .child(control("viewer-fit", Icon::Frame, "Fit and center   F", Zoom::Fit))
     }
 
-    /// Play, the time, sound, and a track to click anywhere along, for a video; a GIF's clip has none, as in the web
-    /// app.
     fn controls(&self, player: &Player, width: f32, cx: &Context<Self>) -> impl IntoElement + use<> {
         let position = player.position();
         let duration = player.duration();
