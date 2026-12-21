@@ -355,6 +355,201 @@ fn pictures(names: &[&str]) -> tempfile::TempDir {
     root
 }
 
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn shortcuts_filter_keys_and_actions_without_searching_the_library(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("shift-/");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shortcut-search").is_some());
+    let position = cx.debug_bounds("gallery-grid").unwrap().center();
+    cx.simulate_event(gpui::PinchEvent { position, delta: 0.5, ..Default::default() });
+    gallery.read_with(cx, |g, _| assert_eq!(g.prefs.tile, super::prefs::DEFAULT_TILE));
+    cx.simulate_input("sIDebar");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shortcut-Ctrl+B").is_some());
+    assert!(cx.debug_bounds("shortcut-Ctrl+O").is_none());
+    cx.simulate_keystrokes("ctrl-a");
+    cx.simulate_input("Ctrl+O");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("shortcut-Ctrl+O").is_some());
+    assert!(cx.debug_bounds("shortcut-Ctrl+B").is_none());
+    cx.simulate_input("xyz");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("no-shortcuts").is_some());
+    click_on(cx, "clear-search");
+    assert!(cx.debug_bounds("shortcut-Ctrl+B").is_some());
+    assert!(cx.debug_bounds("shortcut-Ctrl+O").is_some());
+    cx.simulate_keystrokes("escape ctrl-a");
+    gallery.read_with(cx, |g, _| {
+        assert!(g.dialog.is_none());
+        assert!(g.query.text.is_empty());
+        assert_eq!(g.selection.len(), 2);
+    });
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn all_gallery_layouts_zoom_with_keys_wheel_and_pinch(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, PinchEvent, ScrollDelta, ScrollEvent, point, px, size};
+
+    let dir = pictures(&["One", "Two", "Three", "Four", "Five", "Six", "Seven", "Eight"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    for layout in super::Layout::ALL {
+        gallery.update(cx, |g, cx| g.set_layout(layout, cx));
+        cx.run_until_parked();
+        let tile = cx.debug_bounds("tile-0").unwrap();
+        let wheel = |modifiers| ScrollEvent {
+            position: tile.center(),
+            delta: ScrollDelta::Lines(point(0., 3.)),
+            modifiers,
+            ..Default::default()
+        };
+        cx.simulate_event(wheel(Modifiers::none()));
+        assert_eq!(cx.debug_bounds("tile-0").unwrap(), tile);
+        cx.simulate_event(wheel(Modifiers::control()));
+        let enlarged = cx.debug_bounds("tile-0").unwrap().size;
+        assert!(enlarged.width > tile.size.width, "{layout:?}");
+        cx.simulate_keystrokes("ctrl--");
+        assert_eq!(cx.debug_bounds("tile-0").unwrap().size, tile.size);
+        cx.simulate_keystrokes("ctrl-=");
+        assert_eq!(cx.debug_bounds("tile-0").unwrap().size, enlarged);
+        cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(cx.debug_bounds("tile-0").unwrap().size, tile.size);
+        cx.simulate_event(PinchEvent { position: tile.center(), delta: -0.3, ..Default::default() });
+        assert!(cx.debug_bounds("tile-0").unwrap().size.width < tile.size.width);
+        cx.simulate_keystrokes("ctrl-0");
+        assert_eq!(cx.debug_bounds("tile-0").unwrap().size, tile.size);
+    }
+}
+
+#[gpui::test]
+fn gallery_zoom_is_saved_after_the_gesture_settles(cx: &mut TestAppContext) {
+    let dir = pictures(&["One", "Two"]);
+    let size = {
+        let (root, cx) = open(&dir, cx);
+        cx.simulate_keystrokes("ctrl-= ctrl-=");
+        let size = gallery(&root, cx).read_with(cx, |g, _| g.prefs.tile);
+        assert!(size > super::prefs::DEFAULT_TILE);
+        cx.executor().advance_clock(std::time::Duration::from_millis(250));
+        cx.run_until_parked();
+        size
+    };
+    let (root, cx) = open(&dir, cx);
+    gallery(&root, cx).read_with(cx, |g, _| assert_eq!(g.prefs.tile, size));
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn star_strength_updates_waterfalls_live_and_only_saves_device_preferences(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, MouseButton::Left, point, px, size};
+
+    let dir = pictures(&["One", "Two", "Three", "Four", "Five", "Six"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.run_until_parked();
+    click_on(cx, "tile-0");
+    cx.simulate_keystrokes("5");
+    let library = Library::open(dir.path());
+    let saved = library.read_item("Six 6.jpg").unwrap();
+    assert_eq!(saved.rating, 5);
+    let full = cx.debug_bounds("tile-0").unwrap().size.width;
+    let normal = cx.debug_bounds("tile-1").unwrap().size.width;
+    gallery.update_in(cx, |g, window, cx| g.open_settings(window, cx));
+    cx.run_until_parked();
+    let slider = cx.debug_bounds("rating-slider").unwrap();
+    let at = slider.center();
+    cx.simulate_mouse_down(point(slider.right() - px(2.), at.y), Left, Modifiers::none());
+    cx.simulate_mouse_move(at, Left, Modifiers::none());
+    cx.run_until_parked();
+    let halfway = cx.debug_bounds("tile-0").unwrap().size.width;
+    assert!(normal < halfway && halfway < full);
+    cx.simulate_mouse_up(at, Left, Modifiers::none());
+    assert_eq!(super::Prefs::load().waterfall_strength(), 50);
+    click_on(cx, "size-by-rating");
+    assert_eq!(cx.debug_bounds("tile-0").unwrap().size.width, normal);
+    assert_eq!(super::Prefs::load().waterfall_strength(), 0);
+    click_on(cx, "size-by-rating");
+    assert_eq!(cx.debug_bounds("tile-0").unwrap().size.width, halfway);
+    cx.simulate_keystrokes("escape ctrl-a b");
+    cx.run_until_parked();
+    let width = |cx: &mut VisualTestContext, id| cx.debug_bounds(id).unwrap().size.width;
+    assert!(width(cx, "board-item-0") > width(cx, "board-item-1"));
+    gallery.update_in(cx, |g, window, cx| g.open_settings(window, cx));
+    cx.run_until_parked();
+    cx.simulate_click(point(slider.left() + px(1.), at.y), Modifiers::none());
+    cx.run_until_parked();
+    assert_eq!(width(cx, "board-item-0"), width(cx, "board-item-1"));
+    assert!(board_snapshot(&gallery, cx).spots.is_empty());
+    assert_eq!(library.read_item("Six 6.jpg").unwrap(), saved);
+    assert_eq!(super::Prefs::load().waterfall_strength(), 0);
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn waterfall_resizes_when_stars_change_and_resets_when_cleared(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+
+    let dir = pictures(&["One", "Two", "Three", "Four"]);
+    let (root, cx) = open(&dir, cx);
+    cx.simulate_resize(size(px(1400.), px(900.)));
+    cx.run_until_parked();
+    click_on(cx, "tile-0");
+    let normal = cx.debug_bounds("tile-0").unwrap().size;
+    let [one, two, three, four, five, cleared] = ["1", "2", "3", "4", "5", "0"].map(|key| {
+        cx.simulate_keystrokes(key);
+        cx.run_until_parked();
+        assert_eq!(cx.debug_bounds("tile-1").unwrap().size, normal);
+        cx.debug_bounds("tile-0").unwrap().size
+    });
+    assert_eq!(three, normal);
+    assert_eq!(cleared, normal);
+    assert!([one, two, three, four, five].windows(2).all(|s| s[0].width < s[1].width && s[0].height < s[1].height));
+    assert!(five.width > normal.width * 2. && five.height > normal.height * 2.);
+
+    cx.simulate_keystrokes("ctrl-a b");
+    cx.run_until_parked();
+    click_on(cx, "board-item-0");
+    cx.simulate_keystrokes("5");
+    cx.run_until_parked();
+    assert!(cx.debug_bounds("board-item-0").unwrap().size.width > cx.debug_bounds("board-item-1").unwrap().size.width);
+    assert!(board_snapshot(&gallery(&root, cx), cx).spots.is_empty());
+}
+
+#[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn waterfall_rebuilds_from_the_rating_without_storing_display_sizes(cx: &mut TestAppContext) {
+    let dir = pictures(&["One", "Two"]);
+    let library = Library::open(dir.path());
+    let mut expected = library.read_item("Two 2.jpg").unwrap();
+    {
+        let (_root, cx) = open(&dir, cx);
+        cx.run_until_parked();
+        click_on(cx, "tile-0");
+        cx.simulate_keystrokes("5");
+        cx.run_until_parked();
+    }
+    let saved = library.read_item(&expected.file).unwrap();
+    expected.rating = 5;
+    expected.updated = saved.updated;
+    assert_eq!(saved, expected);
+
+    let (_root, cx) = open(&dir, cx);
+    cx.run_until_parked();
+    let regular = cx.debug_bounds("tile-1").unwrap().size;
+    assert!(cx.debug_bounds("tile-0").unwrap().size.width > regular.width * 2.);
+    click_on(cx, "tile-0");
+    cx.simulate_keystrokes("5");
+    cx.run_until_parked();
+    assert_eq!(cx.debug_bounds("tile-0").unwrap().size, cx.debug_bounds("tile-1").unwrap().size);
+    assert_eq!(library.read_item(&expected.file).unwrap().rating, 0);
+}
+
 fn board_snapshot(gallery: &gpui::Entity<Gallery>, cx: &mut VisualTestContext) -> second_media_brain_core::Board {
     gallery.read_with(cx, |g, cx| g.board.as_ref().unwrap().read(cx).snapshot())
 }
@@ -545,6 +740,13 @@ fn board_tools_zoom_snap_and_resize_only_the_board_selection(cx: &mut TestAppCon
     let scale = board_snapshot(&gallery, cx).view.unwrap().s;
     assert!((scale - 1.1 * start.view.unwrap().s).abs() < 0.002, "one wheel notch zooms one step");
     assert!((zoomed.center().x - at.x).abs() <= px(1.) && (zoomed.center().y - at.y).abs() <= px(1.));
+    cx.simulate_keystrokes("ctrl-=");
+    assert!(board_snapshot(&gallery, cx).view.unwrap().s > scale);
+    cx.simulate_keystrokes("ctrl--");
+    assert_eq!(board_snapshot(&gallery, cx).view.unwrap().s, scale);
+    cx.simulate_event(gpui::PinchEvent { position: at, delta: 0.1, ..Default::default() });
+    assert!(board_snapshot(&gallery, cx).view.unwrap().s > scale);
+    gallery.read_with(cx, |g, _| assert_eq!(g.prefs.tile, super::prefs::DEFAULT_TILE));
     cx.simulate_keystrokes("f");
     assert!(board_snapshot(&gallery, cx).view.unwrap().s > start.view.unwrap().s);
     cx.simulate_keystrokes("home");

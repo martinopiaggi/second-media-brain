@@ -128,8 +128,8 @@ impl TextInput {
         }
     }
 
-    pub fn search(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        Self { search: true, ..Self::new("Search", window, cx) }
+    pub fn search(placeholder: &'static str, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        Self { search: true, ..Self::new(placeholder, window, cx) }
     }
 
     pub fn text(&self) -> &str {

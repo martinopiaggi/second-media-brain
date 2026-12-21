@@ -13,13 +13,13 @@ use std::{
 
 use gpui::{
     Bounds, Context, CursorStyle, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img,
-    prelude::*, px, size,
+    ObjectFit, Pixels, Point, RenderImage, ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px,
+    size,
 };
 use second_media_brain::{
     catalog::Tile,
     decode::{self, Fit},
-    layout::{self, LAYOUT_GAP, Layout},
+    layout::{self, LAYOUT_GAP, Layout, TileSize},
     thumbs::Level,
 };
 use second_media_brain_core::{BoardSpot, BoardView};
@@ -110,6 +110,15 @@ struct Spot {
     h: f64,
 }
 
+impl Spot {
+    fn screen(&self, (x, y, scale): (f64, f64, f64)) -> Bounds<Pixels> {
+        Bounds::new(
+            gpui::point(px((x + self.x * scale) as f32), px((y + self.y * scale) as f32)),
+            size(px((self.w * scale) as f32), px((self.h * scale) as f32)),
+        )
+    }
+}
+
 /// An original decoded at about the size a zoomed board shows it.
 struct Detail {
     image: Option<Arc<RenderImage>>,
@@ -131,8 +140,8 @@ pub struct Board {
     place: Place,
     folder: Option<String>,
     ids: Vec<String>,
-    /// Height over width of each image, in the order of `ids`.
-    aspects: Vec<f32>,
+    sizes: Vec<TileSize>,
+    rating_strength: u8,
     /// Each image's original and its longest side, for the images that have one.
     originals: HashMap<String, (PathBuf, u32)>,
     /// The gallery's revision when the images were last compared with it.
@@ -157,6 +166,7 @@ pub struct Board {
     gesture: Option<Gesture>,
     history: History,
     wobble: Option<wobble::Wobble>,
+    warped: [Vec<Arc<RenderImage>>; 2],
     changed: bool,
     planned: bool,
     _subscriptions: Vec<Subscription>,
@@ -197,7 +207,8 @@ impl Board {
             }));
         }
         subscriptions.push(cx.on_release(|board, cx| {
-            let images: Vec<_> = board.details.drain().filter_map(|(_, detail)| detail.image).collect();
+            let mut images: Vec<_> = board.details.drain().filter_map(|(_, detail)| detail.image).collect();
+            images.extend(board.warped.iter_mut().flat_map(|frames| frames.drain(..)));
             board.thumbs.update(cx, |thumbs, _| images.into_iter().for_each(|image| thumbs.discard(image)));
         }));
         Board {
@@ -206,7 +217,8 @@ impl Board {
             place,
             folder,
             ids: members.iter().map(|tile| tile.id.clone()).collect(),
-            aspects: members.iter().map(layout::aspect).collect(),
+            sizes: members.iter().map(TileSize::from).collect(),
+            rating_strength: 100,
             originals: members.iter().filter_map(original).collect(),
             revision: 0,
             mode: Mode::parse(&saved.mode),
@@ -230,6 +242,7 @@ impl Board {
             gesture: None,
             history: History::default(),
             wobble: None,
+            warped: Default::default(),
             changed: false,
             planned: false,
             _subscriptions: subscriptions,
@@ -255,7 +268,12 @@ impl Board {
             }
             None => self.ids.iter().filter_map(|id| gallery.tile(id)).filter(|tile| tile.trashed.is_none()).collect(),
         };
+        let sizes: Vec<_> = members.iter().copied().map(TileSize::from).collect();
         if members.len() == self.ids.len() && members.iter().zip(&self.ids).all(|(tile, id)| &tile.id == id) {
+            if sizes != self.sizes {
+                self.refit_waterfall();
+            }
+            self.sizes = sizes;
             return;
         }
         // Don't commit a gesture against a changed membership or resurrect old members via undo.
@@ -263,7 +281,7 @@ impl Board {
         self.wobble = None;
         self.history = History::default();
         self.ids = members.iter().map(|tile| tile.id.clone()).collect();
-        self.aspects = members.iter().map(|tile| layout::aspect(tile)).collect();
+        self.sizes = sizes;
         self.originals = members.iter().copied().filter_map(original).collect();
     }
 
@@ -326,7 +344,20 @@ impl Board {
     }
 
     fn boxes(&self) -> Vec<Spot> {
-        arrange(self.mode, &self.ids, &self.aspects, &self.spots, self.stage.size.width.as_f32() as f64)
+        arrange(
+            self.mode,
+            &self.ids,
+            &self.sizes,
+            &self.spots,
+            self.stage.size.width.as_f32() as f64,
+            self.rating_strength,
+        )
+    }
+
+    fn refit_waterfall(&mut self) {
+        if self.mode == Mode::Waterfall && self.view == Some(fit_view(&self.boxes(), self.stage_size(), MAX_FIT)) {
+            self.view = None;
+        }
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
@@ -504,7 +535,13 @@ impl Render for Board {
         if in_gallery {
             self.stage = entity.read(cx).stage_bounds(window);
         }
-        self.advance_wobble(entity.read(cx).prefs.wobbly_windows, window);
+        let prefs = &entity.read(cx).prefs;
+        let strength = prefs.waterfall_strength();
+        if self.rating_strength != strength {
+            self.refit_waterfall();
+            self.rating_strength = strength;
+        }
+        self.advance_wobble(prefs.wobbly_windows, window);
         let boxes = self.display_boxes();
         let stage = self.stage_size();
         let view = *self.view.get_or_insert_with(|| fit_view(&boxes, stage, MAX_FIT));
@@ -530,12 +567,13 @@ impl Render for Board {
             ids.iter().for_each(|id| thumbs.touch(id));
             if !planned {
                 let gallery = entity.read(cx);
-                thumbs.plan(ids.iter().filter_map(|id| gallery.tile(id)), Level::Small);
+                thumbs.plan(ids.iter().filter_map(|id| gallery.tile(id)).map(|tile| (tile, Level::Small)));
             }
         });
 
         let gallery = entity.read(cx);
         let thumbs = self.thumbs.read(cx);
+        let mut warped = std::mem::take(&mut self.warped[0]);
         let selected_ids = self.preview_selection().unwrap_or(&gallery.selection);
         let lifting = self.lifting();
         let rank: HashMap<&String, usize> = self.z_order.iter().enumerate().map(|(rank, id)| (id, rank + 1)).collect();
@@ -543,7 +581,8 @@ impl Render for Board {
         if self.mode == Mode::Free || lifting {
             order.sort_by_key(|(id, _)| (lifting && selected_ids.contains(*id), rank.get(id).copied().unwrap_or(0)));
         }
-        let moving = if self.wobble.as_ref().is_some_and(|spring| spring.whole_window()) {
+        let surface = self.wobble.as_ref().map(wobble::Wobble::surface);
+        let moving = if surface.as_ref().is_some_and(|s| s.whole_window) {
             order.len()
         } else {
             order.len().min(selected_ids.len())
@@ -558,20 +597,25 @@ impl Render for Board {
                     .get(id)
                     .and_then(|detail| detail.image.clone())
                     .or_else(|| thumbs.picture(id).cloned());
-                let bend = self.wobble.as_ref().and_then(|spring| spring.bend(selected_ids.contains(id), moving));
+                let rect = spot.screen((x, y, scale));
+                let bend = surface
+                    .as_ref()
+                    .filter(|s| s.whole_window || selected_ids.contains(id))
+                    .and_then(|s| s.picture(rect, picture.as_ref()?, selected, moving, window, &mut warped));
+                let bending = bend.is_some();
                 let (down, resize) = (id.clone(), id.clone());
                 div()
                     .id(("board-item", n))
                     .debug_selector(move || format!("board-item-{n}").into())
                     .absolute()
-                    .left(px((x + spot.x * scale) as f32))
-                    .top(px((y + spot.y * scale) as f32))
-                    .w(px((spot.w * scale) as f32))
-                    .h(px((spot.h * scale) as f32))
+                    .left(rect.origin.x)
+                    .top(rect.origin.y)
+                    .w(rect.size.width)
+                    .h(rect.size.height)
                     .cursor(self.cursor(true))
                     .map(|item| {
                         if let Some(bend) = bend {
-                            return item.child(bend.picture(picture, selected));
+                            return item.child(bend);
                         }
                         item.overflow_hidden()
                             .bg(paint(RAISED))
@@ -608,7 +652,7 @@ impl Render for Board {
                                 .right_0()
                                 .bottom_0()
                                 .size(px(13.))
-                                .when(bend.is_some(), |handle| handle.opacity(0.))
+                                .when(bending, |handle| handle.opacity(0.))
                                 .corner(3.)
                                 .bg(paint(ACCENT))
                                 .border_1()
@@ -625,6 +669,7 @@ impl Render for Board {
                     })
             })
             .collect();
+        self.warped[0] = warped;
         div()
             .id("board")
             .debug_selector(|| "board-stage".into())
@@ -633,7 +678,12 @@ impl Render for Board {
             .overflow_hidden()
             .when(in_gallery, |board| board.bg(paint(STAGE)))
             .cursor(self.cursor(false))
-            .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| board.wheel(event, cx)))
+            .on_scroll(cx.listener(|board, event: &ScrollEvent, _, cx| {
+                board.zoom_by(event.position, 1.1_f64.powf(super::zoom_steps(event.delta) as f64), cx)
+            }))
+            .child(super::pinch_zoom(cx.listener(|board, event: &gpui::PinchEvent, _, cx| {
+                board.zoom_by(event.position, 1. + f64::from(event.delta), cx)
+            })))
             .on_any_mouse_down(cx.listener(|board, event, window, cx| board.press(None, false, event, window, cx)))
             .when(in_gallery || (self.show_selection && self.snap), |board| board.child(self.grid(x, y, scale)))
             .children(items)
@@ -654,21 +704,32 @@ fn original(tile: &Tile) -> Option<(String, (PathBuf, u32))> {
 
 /// Where each image goes, in the order of `ids`. Waterfall and grid lay every image out; a free board keeps the
 /// spots it has and lays out the images without one as a waterfall beside them, so nothing placed is pushed aside.
-fn arrange(mode: Mode, ids: &[String], aspects: &[f32], spots: &HashMap<String, Spot>, width: f64) -> Vec<Spot> {
+fn arrange(
+    mode: Mode,
+    ids: &[String],
+    sizes: &[TileSize],
+    spots: &HashMap<String, Spot>,
+    width: f64,
+    strength: u8,
+) -> Vec<Spot> {
     let (width, tile) = sizing(ids.len(), width as f32);
-    let lay_out = |aspects: &[f32], layout: Layout| -> Vec<Spot> {
-        layout::arrange(aspects, width, layout, tile, 0.)
+    let lay_out = |sizes: &[TileSize], layout: Layout| -> Vec<Spot> {
+        layout::arrange(sizes, width, layout, tile, 0., strength)
             .boxes
             .into_iter()
             .map(|rect| Spot { x: rect.x as f64, y: rect.y as f64, w: rect.w as f64, h: rect.h as f64 })
             .collect()
     };
     match mode {
-        Mode::Waterfall => lay_out(aspects, Layout::Masonry),
-        Mode::Grid => lay_out(aspects, Layout::Grid),
+        Mode::Waterfall => lay_out(sizes, Layout::Masonry),
+        Mode::Grid => lay_out(sizes, Layout::Grid),
         Mode::Free => {
-            let unplaced: Vec<f32> =
-                ids.iter().zip(aspects).filter(|(id, _)| !spots.contains_key(*id)).map(|(_, &aspect)| aspect).collect();
+            let unplaced: Vec<_> = ids
+                .iter()
+                .zip(sizes)
+                .filter(|(id, _)| !spots.contains_key(*id))
+                .map(|(_, size)| TileSize::unrated(size.aspect))
+                .collect();
             let placed: Vec<Spot> = ids.iter().filter_map(|id| spots.get(id).copied()).collect();
             let mut parked = park_beside(&placed, lay_out(&unplaced, Layout::Masonry)).into_iter();
             ids.iter().map(|id| spots.get(id).copied().or_else(|| parked.next()).unwrap_or_default()).collect()
@@ -741,28 +802,33 @@ mod tests {
     #[test]
     fn waterfall_and_grid_lay_every_image_out_apart() {
         let ids = ids(7);
-        let aspects = [1., 0.5, 2., 1., 0.75, 1.5, 1.];
+        let mut sizes = [1., 0.5, 2., 1., 0.75, 1.5, 1.].map(TileSize::unrated);
+        sizes[0].rating = 5;
+        sizes[1].rating = 1;
         for mode in [Mode::Waterfall, Mode::Grid] {
-            let boxes = arrange(mode, &ids, &aspects, &HashMap::new(), 1200.);
+            let boxes = arrange(mode, &ids, &sizes, &HashMap::new(), 1200., 100);
             assert_eq!(boxes.len(), 7);
             for (at, a) in boxes.iter().enumerate() {
                 assert!(boxes[at + 1..].iter().all(|b| !overlap(a, b)), "{mode:?}");
             }
         }
-        let grid = arrange(Mode::Grid, &ids, &aspects, &HashMap::new(), 1200.);
-        assert!(grid.iter().all(|spot| spot.w == spot.h), "a grid's cells are square");
+        let waterfall = arrange(Mode::Waterfall, &ids, &sizes, &HashMap::new(), 1200., 100);
+        assert!(waterfall[0].w > waterfall[2].w && waterfall[2].w > waterfall[1].w);
+        let grid = arrange(Mode::Grid, &ids, &sizes, &HashMap::new(), 1200., 100);
+        assert!(grid.iter().all(|spot| spot.w == spot.h && spot.w == grid[0].w), "a grid's cells are square");
     }
 
     #[test]
     fn a_free_board_keeps_its_spots_and_parks_the_rest_beside_them() {
         let ids = ids(3);
         let spots = HashMap::from([("i1".to_string(), Spot { x: 0., y: 10., w: 100., h: 100. })]);
-        let boxes = arrange(Mode::Free, &ids, &[1., 1., 1.], &spots, 1200.);
+        let sizes = [1, 0, 5].map(|rating| TileSize { aspect: 1., rating });
+        let boxes = arrange(Mode::Free, &ids, &sizes, &spots, 1200., 100);
         assert_eq!(boxes[1], spots["i1"]);
         assert!(boxes[0].x >= 164. && boxes[2].x >= 164., "parked to the right, past the gap");
         assert_eq!(boxes[0].y.min(boxes[2].y), 10., "tops aligned");
-        let none = arrange(Mode::Free, &ids, &[1., 1., 1.], &HashMap::new(), 1200.);
-        assert_eq!(none, arrange(Mode::Waterfall, &ids, &[1., 1., 1.], &HashMap::new(), 1200.));
+        let none = arrange(Mode::Free, &ids, &sizes, &HashMap::new(), 1200., 100);
+        assert_eq!(none, arrange(Mode::Waterfall, &ids, &[TileSize::unrated(1.); 3], &HashMap::new(), 1200., 100));
     }
 
     #[test]

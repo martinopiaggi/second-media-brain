@@ -7,7 +7,7 @@ use gpui::{
 };
 use second_media_brain::{
     catalog::Tile,
-    layout::{self, Arrangement, Direction, Layout, Rect},
+    layout::{self, Arrangement, Direction, Layout, Rect, TileSize},
     query::View,
     thumbs::Level,
 };
@@ -48,6 +48,7 @@ pub struct Grid {
     strip: f32,
     scroll: f32,
     target: Option<f32>,
+    zoom_origin: Option<Point<Pixels>>,
     tick: Instant,
     direction: f32,
     band: Option<Band>,
@@ -68,6 +69,7 @@ struct Shape {
     width: u32,
     layout: Layout,
     tile: u32,
+    rating_strength: u8,
     captions: bool,
 }
 
@@ -77,9 +79,9 @@ struct Plan {
     first: usize,
     last: usize,
     down: bool,
-    level: Level,
+    scale: f32,
     generation: u64,
-    revision: u64,
+    shape: Shape,
 }
 
 /// A rubber band, in content coordinates. What it touches joins what was selected before it started.
@@ -116,6 +118,7 @@ impl Grid {
             strip: 0.,
             scroll: 0.,
             target: None,
+            zoom_origin: None,
             tick: Instant::now(),
             direction: 1.,
             band: None,
@@ -213,7 +216,29 @@ impl Grid {
         }
     }
 
+    fn zoom_at(&mut self, position: Point<Pixels>, factor: f32, cx: &mut Context<Self>) {
+        if self.band.is_some() || self.grab.is_some() || self.press.is_some() {
+            return;
+        }
+        let _ = self.gallery.update(cx, |gallery, cx| {
+            let previous = gallery.prefs.tile;
+            gallery.set_tile_size(previous * factor, cx);
+            if gallery.prefs.tile != previous {
+                self.zoom_origin = Some(position);
+                self.target = None;
+            }
+        });
+    }
+
+    fn on_pinch(&mut self, event: &gpui::PinchEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.zoom_at(event.position, 1. + event.delta, cx);
+    }
+
     fn on_wheel(&mut self, event: &ScrollEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if command(&event.modifiers) {
+            self.zoom_at(event.position, super::TILE_ZOOM.powf(super::zoom_steps(event.delta)), cx);
+            return;
+        }
         match event.delta {
             ScrollDelta::Lines(lines) => self.glide_to(self.goal() - lines.y * LINE),
             ScrollDelta::Pixels(pixels) => self.jump_to(self.scroll - pixels.y.as_f32()),
@@ -397,16 +422,25 @@ impl Grid {
             revision: gallery.revision,
             width: width as u32,
             layout: prefs.layout,
-            tile: prefs.tile as u32,
+            tile: prefs.tile.round() as u32,
+            rating_strength: if prefs.layout == Layout::Masonry { prefs.waterfall_strength() } else { 0 },
             captions: prefs.captions,
         };
         let cards = subfolders(gallery);
         let strip = strip_height(cards.len(), width);
+        let zoom_origin = self.zoom_origin.take();
         if self.shape != Some(shape) {
             // Resizing tiles or opening a pane can move a scrolled grid by many screens. Keep a visible
             // selection (otherwise the first visible tile) in place, but never carry it across a query change.
             let anchor = self.shape.filter(|old| old.revision == shape.revision).and_then(|_| {
                 let top = self.scroll - PAD - self.strip;
+                if let Some(position) = zoom_origin {
+                    let point = self.content_point(position);
+                    if let Some(at) = self.arrangement.at(point) {
+                        let rect = self.arrangement.boxes[at];
+                        return Some((at, point.1 - top, (point.1 - rect.y) / rect.h));
+                    }
+                }
                 let mut visible = self.arrangement.within(top, top + self.viewport.1);
                 let first = visible.next()?;
                 let at = gallery
@@ -415,15 +449,17 @@ impl Grid {
                     .and_then(|id| gallery.place(id))
                     .and_then(|selected| visible.find(|&at| at == selected))
                     .unwrap_or(first);
-                Some((at, self.arrangement.boxes[at].y - top))
+                Some((at, self.arrangement.boxes[at].y - top, 0.))
             });
-            let aspects: Vec<f32> = gallery.shown.iter().map(|&at| layout::aspect(&gallery.tiles[at])).collect();
+            let sizes: Vec<_> = gallery.shown.iter().map(|&at| TileSize::from(&gallery.tiles[at])).collect();
             let caption = if prefs.captions { CAPTION } else { 0. };
-            self.arrangement = layout::arrange(&aspects, width, prefs.layout, prefs.tile, caption);
+            self.arrangement =
+                layout::arrange(&sizes, width, prefs.layout, shape.tile as f32, caption, shape.rating_strength);
             self.strip = strip;
-            if let Some((at, offset)) = anchor {
-                let y = self.arrangement.boxes[at].y + PAD + strip;
-                if self.scroll > 0. || y >= self.viewport.1 {
+            if let Some((at, offset, fraction)) = anchor {
+                let rect = self.arrangement.boxes[at];
+                let y = rect.y + rect.h * fraction + PAD + strip;
+                if zoom_origin.is_some() || self.scroll > 0. || y >= self.viewport.1 {
                     self.jump_to(y - offset);
                 }
             }
@@ -441,9 +477,9 @@ impl Grid {
             first: visible.first().copied().unwrap_or(0),
             last: visible.last().copied().unwrap_or(0),
             down,
-            level,
+            scale: self.scale,
             generation,
-            revision: gallery.revision,
+            shape,
         };
         let urgent = (self.plan != Some(plan)).then(|| {
             self.plan = Some(plan);
@@ -459,7 +495,13 @@ impl Grid {
                 .chain((0..gallery.tiles.len()).filter(|at| !shown.contains(at)))
                 .collect::<Vec<_>>()
         });
-        Frame { visible, cards, level, urgent, warm }
+        Frame { visible, cards, urgent, warm }
+    }
+
+    fn thumbnail<'a>(&self, gallery: &'a Gallery, at: usize) -> (&'a Tile, Level) {
+        let tile = &gallery.tiles[at];
+        let width = gallery.place(&tile.id).map_or(gallery.prefs.tile, |place| self.arrangement.boxes[place].w);
+        (tile, Level::for_width(width * self.scale))
     }
 
     /// The tiles whose thumbnails matter most, as indexes into the gallery's tiles: the folder covers, what is on
@@ -485,6 +527,10 @@ impl Grid {
         let captions = gallery.prefs.captions;
         let face_height = rect.h - if captions { CAPTION } else { 0. };
         let fit = if gallery.prefs.layout == Layout::Grid { ObjectFit::Contain } else { ObjectFit::Cover };
+        let compact = gallery.prefs.layout == Layout::Masonry
+            && gallery.prefs.size_by_rating
+            && matches!(tile.rating, 1 | 2)
+            && rect.w < 112.;
         let count = if selected { gallery.selection.len() } else { 1 };
         let weak = self.gallery.clone();
         let picture = match thumbs.picture(&tile.id) {
@@ -519,9 +565,10 @@ impl Grid {
                     .w_full()
                     .h(px(face_height))
                     .corner(10.)
+                    .when(compact, |face| face.overflow_hidden())
                     .bg(paint(RAISED))
                     .child(picture)
-                    .children(badges(tile))
+                    .children(badges(tile, compact))
                     .child(
                         div()
                             .absolute()
@@ -712,7 +759,6 @@ impl Grid {
 struct Frame {
     visible: Vec<usize>,
     cards: Vec<usize>,
-    level: Level,
     urgent: Option<Vec<usize>>,
     warm: Option<Vec<usize>>,
 }
@@ -730,10 +776,10 @@ impl Render for Grid {
                 thumbs.touch(&gallery.shown_tile(place).id);
             }
             if let Some(urgent) = &frame.urgent {
-                thumbs.plan(urgent.iter().map(|&at| &gallery.tiles[at]), frame.level);
+                thumbs.plan(urgent.iter().map(|&at| self.thumbnail(gallery, at)));
             }
             if let Some(warm) = &frame.warm {
-                thumbs.warm(warm.iter().map(|&at| &gallery.tiles[at]));
+                thumbs.warm(warm.iter().map(|&at| self.thumbnail(gallery, at)));
             }
         });
         self.edge_scroll(window, cx);
@@ -767,6 +813,7 @@ impl Render for Grid {
             .relative()
             .overflow_hidden()
             .on_scroll(cx.listener(Self::on_wheel))
+            .child(super::pinch_zoom(cx.listener(Self::on_pinch)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_left_down))
             .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_down))
             .children(cards)
@@ -808,7 +855,7 @@ fn band_rect(band: &Band) -> Rect {
     Rect { x: x0.min(x1), y: y0.min(y1), w: (x1 - x0).abs(), h: (y1 - y0).abs() }
 }
 
-fn badges(tile: &Tile) -> Vec<AnyElement> {
+fn badges(tile: &Tile, compact: bool) -> Vec<AnyElement> {
     let badge = |text: String| {
         div()
             .px(px(6.))
@@ -826,11 +873,14 @@ fn badges(tile: &Tile) -> Vec<AnyElement> {
         "gif" => Some("GIF".to_string()),
         _ => None,
     };
-    if let Some(kind) = kind {
+    if let Some(kind) = kind
+        && !compact
+    {
         corners.push(div().absolute().top(px(6.)).left(px(6.)).child(badge(kind)).into_any_element());
     }
     if tile.rating > 0 {
-        let stars = badge(format!("\u{2605} {}", tile.rating)).text_color(paint(STAR));
+        let label = if compact { "\u{2605}".repeat(tile.rating as usize) } else { format!("\u{2605} {}", tile.rating) };
+        let stars = badge(label).text_color(paint(STAR));
         corners.push(div().absolute().top(px(6.)).right(px(6.)).child(stars).into_any_element());
     }
     corners
@@ -1000,10 +1050,7 @@ const BENCH_JUMPS: u32 = 240;
 
 impl Bench {
     fn start(cx: &mut Context<Grid>) -> Option<Bench> {
-        if !std::env::var("SECOND_MEDIA_BRAIN_BENCH")
-            .or_else(|_| std::env::var("ABACUS_BENCH"))
-            .is_ok_and(|value| value == "scroll")
-        {
+        if !std::env::var("SECOND_MEDIA_BRAIN_BENCH").is_ok_and(|value| value == "scroll") {
             return None;
         }
         cx.spawn(async move |this, cx| {
@@ -1080,14 +1127,11 @@ impl Grid {
         };
         let top = self.scroll - PAD - self.strip;
         let visible: Vec<usize> = self.arrangement.within(top, top + self.viewport.1).collect();
-        let (urgent, level) = {
-            let gallery = gallery.read(cx);
-            (self.urgent(gallery, &visible, &[]), Level::for_width(gallery.prefs.tile * self.scale))
-        };
+        let urgent = self.urgent(gallery.read(cx), &visible, &[]);
         self.thumbs.update(cx, |thumbs, cx| {
             let gallery = gallery.read(cx);
             visible.iter().for_each(|&place| thumbs.touch(&gallery.shown_tile(place).id));
-            thumbs.plan(urgent.iter().map(|&at| &gallery.tiles[at]), level);
+            thumbs.plan(urgent.iter().map(|&at| self.thumbnail(gallery, at)));
         });
         let tally = match bench.phase {
             Phase::Glide => Some(&mut bench.glide),

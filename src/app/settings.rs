@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent, Subscription,
-    WeakEntity, Window, div, prelude::*, px,
+    AnyElement, Bounds, Context, Entity, FocusHandle, Focusable, FontWeight, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, Pixels, Subscription, WeakEntity, Window, div, prelude::*, px, relative,
 };
 use second_media_brain::appearance::{ACCENTS, Appearance, Change, Corners as Shape, Scheme, Theme, parse_hex, to_hex};
 
@@ -11,11 +11,12 @@ use super::{
     theme::*,
 };
 
-/// Settings, Appearance, as the web app has it: light, dark or the system's, a theme, OLED black, the corners and an
-/// accent. A change shows at once and is written to the library, so the web app and every device wear it too.
+/// The library's shared appearance and this device's display preferences.
 pub struct Settings {
     gallery: WeakEntity<Gallery>,
     accent: Entity<TextInput>,
+    rating_track: Bounds<Pixels>,
+    dragging_rating: bool,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -38,7 +39,13 @@ impl Settings {
                 this.on_accent(*event, window, cx)
             }),
         ];
-        Settings { gallery: gallery.downgrade(), accent, _subscriptions: subscriptions }
+        Settings {
+            gallery: gallery.downgrade(),
+            accent,
+            rating_track: Bounds::default(),
+            dragging_rating: false,
+            _subscriptions: subscriptions,
+        }
     }
 
     fn change(&self, change: Change, window: &mut Window, cx: &mut Context<Self>) {
@@ -74,6 +81,93 @@ impl Settings {
             let focus: FocusHandle = gallery.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         }
+    }
+
+    fn set_strength(&self, strength: u8, cx: &mut Context<Self>) {
+        let _ = self.gallery.update(cx, |gallery, cx| {
+            if gallery.prefs.waterfall_strength() == strength {
+                return;
+            }
+            gallery.prefs.size_by_rating = strength > 0;
+            if strength > 0 {
+                gallery.prefs.rating_strength = strength;
+            }
+            gallery.save_prefs();
+            cx.notify();
+        });
+    }
+
+    fn slide(&self, x: Pixels, cx: &mut Context<Self>) {
+        let fraction = (x - self.rating_track.left()) / self.rating_track.size.width.max(px(1.));
+        self.set_strength((fraction.clamp(0., 1.) * 4.).round() as u8 * 25, cx);
+    }
+
+    fn finish_slide(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.dragging_rating {
+            self.dragging_rating = false;
+            self.slide(event.position.x, cx);
+        }
+    }
+
+    fn rating_control(&self, gallery: &Gallery, cx: &Context<Self>) -> impl IntoElement + use<> {
+        let strength = gallery.prefs.waterfall_strength();
+        let toggle = if strength > 0 { 0 } else { gallery.prefs.rating_strength };
+        let progress = relative(f32::from(strength) / 100.);
+        div()
+            .flex()
+            .items_center()
+            .flex_shrink_0()
+            .gap(px(12.))
+            .child(
+                checkbox(
+                    "size-by-rating",
+                    "Size Waterfall images by stars",
+                    strength > 0,
+                    cx.listener(move |this, _, _, cx| this.set_strength(toggle, cx)),
+                )
+                .debug_selector(|| "size-by-rating".into()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .h(px(28.))
+                    .px(px(7.))
+                    .flex()
+                    .items_center()
+                    .cursor_pointer()
+                    .debug_selector(|| "rating-slider".into())
+                    .on_children_prepainted(cx.processor(|this, bounds: Vec<Bounds<Pixels>>, _, _| {
+                        this.rating_track = bounds[0];
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.dragging_rating = true;
+                            this.slide(event.position.x, cx);
+                        }),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .w_full()
+                            .h(px(4.))
+                            .corner(2.)
+                            .bg(paint(EDGE))
+                            .child(div().h_full().w(progress).corner(2.).bg(paint(ACCENT)))
+                            .child(
+                                div()
+                                    .absolute()
+                                    .left(progress)
+                                    .ml(px(-7.))
+                                    .top(px(-5.))
+                                    .size(px(14.))
+                                    .circular()
+                                    .bg(paint(if strength == 0 { DIM } else { ACCENT })),
+                            ),
+                    ),
+            )
+            .child(div().w(px(42.)).text_sm().text_color(paint(DIM)).child(format!("{strength}%")))
     }
 
     fn themes(&self, appearance: Appearance, dark: bool, cx: &Context<Self>) -> AnyElement {
@@ -178,7 +272,18 @@ impl Render for Settings {
             .max_h(gpui::relative(0.95))
             .overflow_y_scroll()
             .on_mouse_down(MouseButton::Left, |_: &MouseDownEvent, _, cx| cx.stop_propagation())
-            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Appearance"))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if this.dragging_rating {
+                    if event.pressed_button == Some(MouseButton::Left) {
+                        this.slide(event.position.x, cx);
+                    } else {
+                        this.dragging_rating = false;
+                    }
+                }
+            }))
+            .on_mouse_up(MouseButton::Left, cx.listener(Self::finish_slide))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::finish_slide))
+            .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).child("Settings"))
             .child(row("Mode", div().flex().child(segmented("scheme", schemes))))
             .child(row("Theme", self.themes(appearance, dark, cx)))
             .child(checkbox(
@@ -190,6 +295,7 @@ impl Render for Settings {
             .child(row("Corners", div().flex().child(segmented("corners", corners))))
             .child(row("Accent", self.accents(appearance, cx)))
             .child(heading("On this device").px_0())
+            .child(self.rating_control(gallery, cx))
             .child(
                 checkbox(
                     "frosted",

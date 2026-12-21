@@ -36,7 +36,7 @@ pub struct Toolbar {
 
 impl Toolbar {
     pub fn new(gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let search = cx.new(|cx| TextInput::search(window, cx));
+        let search = cx.new(|cx| TextInput::search("Search", window, cx));
         let subscriptions = [
             cx.observe_in(gallery, window, |this, gallery, window, cx| {
                 let text = gallery.read(cx).query.text.clone();

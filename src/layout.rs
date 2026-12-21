@@ -1,6 +1,6 @@
 use crate::catalog::Tile;
 
-/// How the grid arranges items; the same three the web app offers, computed the same way (web/src/lib/layout.ts).
+/// How the grid arranges items.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum Layout {
     #[serde(rename = "Waterfall")]
@@ -121,25 +121,54 @@ pub fn aspect(tile: &Tile) -> f32 {
     1.0
 }
 
-/// Boxes for items of the given aspects in a column `width` wide. `size` is the wanted tile width; `caption` the
-/// height of the text under each tile.
-pub fn arrange(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> Arrangement {
-    let (boxes, height) = place(aspects, width, mode, size, caption);
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TileSize {
+    pub aspect: f32,
+    pub rating: u8,
+}
+
+impl TileSize {
+    pub fn unrated(aspect: f32) -> Self {
+        Self { aspect, rating: 0 }
+    }
+
+    fn span(self, strength: u8) -> usize {
+        // Sixteenths of a column represent each 25% step exactly, even for the 3/4-width two-star tile.
+        let full = match self.rating {
+            1 => 8,
+            2 => 12,
+            4 => 24,
+            5 => 48,
+            _ => 16,
+        };
+        (16 + (full - 16) * i32::from(strength.min(100)) / 100) as usize
+    }
+}
+
+impl From<&Tile> for TileSize {
+    fn from(tile: &Tile) -> Self {
+        Self { aspect: aspect(tile), rating: if tile.is_visual() { tile.rating } else { 0 } }
+    }
+}
+
+/// `size` is the wanted tile width; `caption` the height of the text under each tile.
+pub fn arrange(items: &[TileSize], width: f32, mode: Layout, size: f32, caption: f32, strength: u8) -> Arrangement {
+    let (boxes, height) = place(items, width, mode, size, caption, strength);
     Arrangement::new(boxes, height)
 }
 
-fn place(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> (Vec<Rect>, f32) {
-    if width <= 0. || aspects.is_empty() {
+fn place(items: &[TileSize], width: f32, mode: Layout, size: f32, caption: f32, strength: u8) -> (Vec<Rect>, f32) {
+    if width <= 0. || items.is_empty() {
         return (Vec::new(), 0.);
     }
     if mode == Layout::Justified {
-        return justified(aspects, width, size, caption);
+        return justified(items, width, size, caption);
     }
     let columns = ((width + LAYOUT_GAP) / (size + LAYOUT_GAP)).round().max(1.) as usize;
     let column_width = (width - LAYOUT_GAP * (columns - 1) as f32) / columns as f32;
     if mode == Layout::Grid {
         let h = column_width + caption;
-        let boxes = (0..aspects.len())
+        let boxes = (0..items.len())
             .map(|i| Rect {
                 x: (i % columns) as f32 * (column_width + LAYOUT_GAP),
                 y: (i / columns) as f32 * (h + LAYOUT_GAP),
@@ -147,32 +176,45 @@ fn place(aspects: &[f32], width: f32, mode: Layout, size: f32, caption: f32) -> 
                 h,
             })
             .collect();
-        let rows = aspects.len().div_ceil(columns) as f32;
+        let rows = items.len().div_ceil(columns) as f32;
         return (boxes, rows * (h + LAYOUT_GAP) - LAYOUT_GAP);
     }
-    let mut heights = vec![0f32; columns];
-    let boxes = aspects
+    waterfall(items, columns, column_width, caption, strength)
+}
+
+fn waterfall(items: &[TileSize], columns: usize, column_width: f32, caption: f32, strength: u8) -> (Vec<Rect>, f32) {
+    // Use the coarsest subdivision that fits all the spans. Unrated collections need just one track per column.
+    let unit = [16, 8, 4, 2, 1]
+        .into_iter()
+        .find(|&unit| items.iter().all(|item| item.span(strength).is_multiple_of(unit)))
+        .unwrap();
+    let tracks = 16 / unit;
+    let pitch = (column_width + LAYOUT_GAP) / tracks as f32;
+    let mut heights = vec![0f32; columns * tracks];
+    let boxes = items
         .iter()
-        .map(|aspect| {
-            let mut column = 0;
-            for k in 1..columns {
-                if heights[k] < heights[column] - 1. {
-                    column = k;
+        .map(|item| {
+            let span = (item.span(strength) / unit).min(heights.len());
+            let (mut start, mut y) = (0, f32::INFINITY);
+            for (at, run) in heights.windows(span).enumerate() {
+                let top = run.iter().copied().fold(0., f32::max);
+                if top < y - 1. {
+                    (start, y) = (at, top);
                 }
             }
-            let h = (column_width * aspect).round() + caption;
-            let rect = Rect { x: column as f32 * (column_width + LAYOUT_GAP), y: heights[column], w: column_width, h };
-            heights[column] += h + LAYOUT_GAP;
-            rect
+            let w = if span == tracks { column_width } else { span as f32 * pitch - LAYOUT_GAP };
+            let h = (w * item.aspect).round() + caption;
+            heights[start..start + span].fill(y + h + LAYOUT_GAP);
+            Rect { x: start as f32 * pitch, y, w, h }
         })
         .collect();
     let height = heights.iter().copied().fold(0., f32::max) - LAYOUT_GAP;
     (boxes, height.max(0.))
 }
 
-fn justified(aspects: &[f32], width: f32, size: f32, caption: f32) -> (Vec<Rect>, f32) {
+fn justified(items: &[TileSize], width: f32, size: f32, caption: f32) -> (Vec<Rect>, f32) {
     let target = size * 0.8;
-    let mut boxes = vec![Rect { x: 0., y: 0., w: 0., h: 0. }; aspects.len()];
+    let mut boxes = vec![Rect { x: 0., y: 0., w: 0., h: 0. }; items.len()];
     let mut y = 0f32;
     let mut row: Vec<usize> = Vec::new();
     let mut ratio_sum = 0f32;
@@ -189,7 +231,7 @@ fn justified(aspects: &[f32], width: f32, size: f32, caption: f32) -> (Vec<Rect>
         }
         let mut x = 0f32;
         for (k, index) in row.iter().enumerate() {
-            let w = if stretch && k == row.len() - 1 { width - x } else { h / aspects[*index] };
+            let w = if stretch && k == row.len() - 1 { width - x } else { h / items[*index].aspect };
             boxes[*index] = Rect { x, y: *y, w, h: h + caption };
             x += w + LAYOUT_GAP;
         }
@@ -197,9 +239,9 @@ fn justified(aspects: &[f32], width: f32, size: f32, caption: f32) -> (Vec<Rect>
         row.clear();
         *ratio_sum = 0.;
     };
-    for (index, aspect) in aspects.iter().enumerate() {
+    for (index, item) in items.iter().enumerate() {
         row.push(index);
-        ratio_sum += 1. / aspect;
+        ratio_sum += 1. / item.aspect;
         if ratio_sum * target + LAYOUT_GAP * (row.len() - 1) as f32 >= width {
             flush(&mut row, &mut ratio_sum, &mut y, false);
         }
@@ -245,7 +287,8 @@ mod tests {
 
     #[test]
     fn masonry_drops_each_tile_into_the_shortest_column() {
-        let Arrangement { boxes, height, .. } = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.);
+        let items = [1., 2., 1., 1.].map(TileSize::unrated);
+        let Arrangement { boxes, height, .. } = arrange(&items, 212., Layout::Masonry, 100., 0., 100);
         assert_eq!(boxes.len(), 4);
         assert_eq!((boxes[0].x, boxes[0].y, boxes[0].h), (0., 0., 100.));
         assert_eq!((boxes[1].x, boxes[1].y, boxes[1].h), (112., 0., 200.));
@@ -255,15 +298,62 @@ mod tests {
     }
 
     #[test]
+    fn waterfall_scales_rated_images_but_not_captions() {
+        let items = [0, 1, 2, 3, 4, 5].map(|rating| TileSize { aspect: 0.5, rating });
+        let boxes = arrange(&items, 436., Layout::Masonry, 100., 26., 100).boxes;
+        assert_eq!(boxes[0].w, 100.);
+        assert_eq!(boxes[3].w, boxes[0].w);
+        assert!(boxes[1..].windows(2).all(|pair| pair[0].w < pair[1].w));
+        assert_eq!(boxes[5].w, 324.);
+        assert!(boxes.iter().all(|rect| rect.h == rect.w * 0.5 + 26.));
+        for mode in [Layout::Grid, Layout::Justified] {
+            let plain = [TileSize::unrated(0.5); 6];
+            assert_eq!(
+                arrange(&items, 436., mode, 100., 26., 100).boxes,
+                arrange(&plain, 436., mode, 100., 26., 100).boxes
+            );
+        }
+    }
+
+    #[test]
+    fn rating_strength_interpolates_between_uniform_and_full_spans() {
+        let items = [1, 2, 0, 3, 4, 5].map(|rating| TileSize { aspect: 1., rating });
+        for strength in [0, 25, 50, 75, 100] {
+            let layout = arrange(&items, 436., Layout::Masonry, 100., 0., strength);
+            for (rect, full) in layout.boxes.iter().zip([44., 72., 100., 100., 156., 324.]) {
+                assert_eq!(rect.w, 100. + (full - 100.) * f32::from(strength) / 100.);
+            }
+        }
+    }
+
+    #[test]
+    fn mixed_waterfall_spans_fit_without_overlap() {
+        let items: Vec<_> =
+            (0..80).map(|i| TileSize { aspect: 0.3 + (i % 7) as f32 * 0.4, rating: (i * 5 % 6) as u8 }).collect();
+        for width in [60., 212., 436., 765.] {
+            for strength in [0, 25, 50, 75, 100] {
+                let layout = arrange(&items, width, Layout::Masonry, 100., 26., strength);
+                for (i, rect) in layout.boxes.iter().enumerate() {
+                    assert!(rect.x >= 0. && rect.w > 0. && rect.x + rect.w <= width + 0.001);
+                    assert!(rect.bottom() <= layout.height);
+                    assert!(layout.boxes[..i].iter().all(|other| !rect.intersects(other)));
+                    assert_eq!(layout.at((rect.x + rect.w - 1., rect.bottom() - 1.)), Some(i));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn grid_rows_are_square_plus_caption() {
-        let Arrangement { boxes, height, .. } = arrange(&[1., 3., 0.5], 212., Layout::Grid, 100., 20.);
+        let items = [1., 3., 0.5].map(TileSize::unrated);
+        let Arrangement { boxes, height, .. } = arrange(&items, 212., Layout::Grid, 100., 20., 100);
         assert_eq!(boxes[2], Rect { x: 0., y: 132., w: 100., h: 120. });
         assert_eq!(height, 252.);
     }
 
     #[test]
     fn justified_rows_fill_the_width_except_the_last() {
-        let boxes = arrange(&[1., 1., 1., 1., 1.], 300., Layout::Justified, 125., 0.).boxes;
+        let boxes = arrange(&[TileSize::unrated(1.); 5], 300., Layout::Justified, 125., 0., 100).boxes;
         let first_row: Vec<_> = boxes.iter().filter(|rect| rect.y == 0.).collect();
         let right = first_row.iter().map(|rect| rect.x + rect.w).fold(0., f32::max);
         assert!((right - 300.).abs() < 0.01);
@@ -273,7 +363,7 @@ mod tests {
 
     #[test]
     fn arrows_move_across_and_down_the_columns() {
-        let boxes = arrange(&[1., 2., 1., 1.], 212., Layout::Masonry, 100., 0.).boxes;
+        let boxes = arrange(&[1., 2., 1., 1.].map(TileSize::unrated), 212., Layout::Masonry, 100., 0., 100).boxes;
         assert_eq!(neighbor(&boxes, 0, Direction::Down), Some(2));
         assert_eq!(neighbor(&boxes, 2, Direction::Up), Some(0));
         assert_eq!(neighbor(&boxes, 1, Direction::Down), Some(3));
@@ -284,9 +374,10 @@ mod tests {
 
     #[test]
     fn a_band_finds_exactly_the_boxes_a_full_pass_would() {
-        let aspects: Vec<f32> = (0..500).map(|i| 0.3 + ((i * 37) % 23) as f32 / 9.).collect();
+        let items: Vec<_> =
+            (0..500).map(|i| TileSize { aspect: 0.3 + ((i * 37) % 23) as f32 / 9., rating: (i % 6) as u8 }).collect();
         for mode in Layout::ALL {
-            let arrangement = arrange(&aspects, 1000., mode, 160., 30.);
+            let arrangement = arrange(&items, 1000., mode, 160., 30., 100);
             for top in [-50., 0., 333., 1234.5, arrangement.height - 10., arrangement.height + 100.] {
                 let bottom = top + 700.;
                 let fast: Vec<usize> = arrangement.within(top, bottom).collect();

@@ -178,9 +178,9 @@ impl Gallery {
                     action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
                     action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                     Entry::Separator,
-                    action("Appearance\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
+                    action("Settings\u{2026}", "", |this, window, cx| this.open_settings(window, cx)),
                     action("Browser extension\u{2026}", "", |this, _, cx| this.open_extension(cx)),
-                    action("Keyboard shortcuts", "?", |this, _, cx| this.show_help(cx)),
+                    action("Keyboard shortcuts", "?", |this, window, cx| this.show_help(window, cx)),
                 ];
                 if self.floating_count() > 0 {
                     entries.push(Entry::Separator);
@@ -219,8 +219,9 @@ impl Gallery {
             .collect();
         entries.push(Entry::Separator);
         entries.push(tick("Names under the tiles", self.prefs.captions, |this, _, cx| this.toggle_captions(cx)));
-        entries.push(again("Bigger tiles", "]", |this, _, cx| this.resize_tiles(1., cx)));
-        entries.push(again("Smaller tiles", "[", |this, _, cx| this.resize_tiles(-1., cx)));
+        entries.push(again("Zoom in", "Ctrl++", |this, _, cx| this.resize_tiles(1., cx)));
+        entries.push(again("Zoom out", "Ctrl+−", |this, _, cx| this.resize_tiles(-1., cx)));
+        entries.push(again("Reset zoom", "Ctrl+0", |this, _, cx| this.reset_tiles(cx)));
         entries
     }
 
@@ -658,79 +659,7 @@ impl Gallery {
                 .into_any_element(),
         )
     }
-
-    pub(super) fn help_layer(&self, cx: &mut Context<Self>) -> AnyElement {
-        scrim("help")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dismiss(cx);
-            }))
-            .child(
-                dialog(600.)
-                    .id("shortcuts")
-                    .max_h(gpui::relative(0.9))
-                    .overflow_y_scroll()
-                    .gap(px(5.))
-                    .child(div().text_lg().font_weight(FontWeight::SEMIBOLD).pb(px(6.)).child("Keyboard and mouse"))
-                    .children(SHORTCUTS.iter().map(|(keys, what)| {
-                        div()
-                            .flex()
-                            .flex_row()
-                            .gap(px(12.))
-                            .flex_shrink_0()
-                            .text_size(px(13.))
-                            .child(div().w(px(210.)).flex_shrink_0().text_color(paint(ACCENT_TEXT)).child(*keys))
-                            .child(div().flex_1().min_w_0().text_color(paint(TEXT)).child(*what))
-                    }))
-                    .child(
-                        div()
-                            .pt(px(8.))
-                            .text_xs()
-                            .text_color(paint(FAINT))
-                            .child("Click anywhere or press Esc to close"),
-                    ),
-            )
-            .into_any_element()
-    }
 }
-
-const SHORTCUTS: &[(&str, &str)] = &[
-    ("Space, double-click", "Preview the item; Space again closes it"),
-    ("Drag, scroll, double-click", "Pan, zoom at the pointer or toggle zoom in preview"),
-    ("+ / −, F, Ctrl+0", "In preview: zoom, fit and center, or show at 100%"),
-    ("K or a click, M", "In the preview of a video: play and pause, mute"),
-    ("Enter", "Open with the default app"),
-    ("Arrow keys", "Move between items; in the preview, the next one"),
-    ("Page Up, Page Down, Home, End", "Scroll the grid"),
-    ("Click, Ctrl+click, Shift+click", "Select one, add one, select a range"),
-    ("Drag on empty space", "Select everything the box touches"),
-    ("Ctrl+A, Esc", "Select all; close, or clear the selection"),
-    ("1 to 5, 0", "Rate, or clear the rating"),
-    ("Delete", "Move to the trash; in the trash, delete for good"),
-    ("Ctrl+C", "Copy the file paths"),
-    ("/ or Ctrl+F", "Search; #tag finds tags"),
-    ("Alt+R in search", "Toggle regular expressions, e.g. ^sketch.*[0-9]$"),
-    ("Ctrl+B", "Show or hide the sidebar"),
-    ("I", "Show or hide details for the selection, folder or trash"),
-    ("Ctrl+O", "Import files"),
-    ("Ctrl+V", "Paste media, files or links"),
-    ("[ and ]", "Tile size, or background opacity on a floating board"),
-    ("B", "A board of the selection, or of the folder"),
-    ("Shift+B", "The board in a window that floats over other apps, as a reference"),
-    ("Right-drag or middle-drag", "Pan the board from anywhere; scroll to zoom at the pointer"),
-    ("V, M, H, Z", "Board tools: select and move, marquee, hand, zoom"),
-    ("Shift / Ctrl + marquee", "Add to or subtract from the selection"),
-    ("Drag a selected corner", "Resize the image; hold Shift to keep its proportions"),
-    ("F, Home, Ctrl+0", "Frame the selection, fit all, or zoom to 100%"),
-    ("G, Alt-drag", "Toggle grid snapping or bypass it for one drag"),
-    ("Arrows, Shift+arrows", "Nudge selected images by 1 or 10 board units"),
-    ("Esc, Ctrl+Z, Ctrl+Shift+Z", "Cancel a drag, undo or redo a layout edit"),
-    ("Right-click", "Everything that can be done to what is under the pointer"),
-    ("Drag tiles", "Onto a folder, a tag or the trash; or out to another app"),
-    ("Drag a folder", "Onto another to nest it, onto Folders for the top level"),
-    ("Double-click a folder", "Rename it"),
-    ("\u{25b8} beside a folder", "Show or hide its subfolders"),
-    ("Drop files on the window", "Import them, into the open folder"),
-];
 
 pub fn kind_label(kind: &str) -> &'static str {
     match kind {

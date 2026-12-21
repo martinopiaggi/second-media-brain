@@ -6,7 +6,7 @@ use std::{
 
 use gpui::{
     Context, CursorStyle, Entity, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ObjectFit, Pixels, Point,
-    RenderImage, ScrollDelta, ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
+    RenderImage, ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgba,
 };
 use second_media_brain::{
     catalog::Tile,
@@ -309,12 +309,9 @@ impl Viewer {
     }
 
     fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        let steps = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32() / 40.,
-            ScrollDelta::Lines(delta) => delta.y.clamp(-1., 1.),
-        };
+        let steps = super::zoom_steps(event.delta);
         if steps != 0. {
-            self.zoom(Zoom::Factor(1.15_f32.powf(steps.clamp(-8., 8.))), Some(event.position), cx);
+            self.zoom(Zoom::Factor(1.15_f32.powf(steps)), Some(event.position), cx);
         }
     }
 
@@ -595,6 +592,9 @@ impl Render for Viewer {
                     .overflow_hidden()
                     .cursor(if self.drag.is_some() { CursorStyle::ClosedHand } else { CursorStyle::OpenHand })
                     .on_scroll(cx.listener(|viewer, event, _, cx| viewer.wheel(event, cx)))
+                    .child(super::pinch_zoom(cx.listener(|viewer, event: &gpui::PinchEvent, _, cx| {
+                        viewer.zoom(Zoom::Factor(1. + event.delta), Some(event.position), cx);
+                    })))
                     .on_any_mouse_down(cx.listener(|viewer, event, _, cx| viewer.press(event, cx)))
                     .children(placed.zip(image).map(|((x, y, w, h), image)| {
                         div()
@@ -656,6 +656,9 @@ mod tests {
             cx.simulate_keystrokes("f");
             assert_eq!(transform(cx), FIT);
         }
+        cx.simulate_event(gpui::PinchEvent { position: at, delta: 0.2, ..Default::default() });
+        assert!(transform(cx).scale > 1.);
+        cx.simulate_keystrokes("f");
         let plus = cx.debug_bounds("viewer-in").unwrap().center();
         cx.simulate_click(plus, Modifiers::none());
         assert!(transform(cx).scale > 1.);

@@ -1,97 +1,287 @@
-//! Elastic drag feedback. All distances here are in screen pixels: the camera, hit targets, snapping,
-//! history and the saved board continue to use the exact, undeformed rectangles.
+//! Screen-space only: hit testing, snapping, undo and the saved layout use the original rectangles.
 use std::{sync::Arc, time::Instant};
 
 use gpui::{
-    Bounds, ContentMask, Context, IntoElement, ObjectFit, Pixels, Point, RenderImage, Window, canvas, fill, outline,
-    point, prelude::*, px, size,
+    Bounds, Context, IntoElement, ObjectFit, Pixels, Point, RenderImage, Window, canvas, fill, outline, point,
+    prelude::*, px,
 };
+use image::{ImageBuffer, Rgba, imageops::sample_bilinear};
+use rayon::prelude::*;
+use second_media_brain::decode::Bgra;
 
-use super::Board;
-use crate::app::{read, theme::*};
+use super::{ACCENT, Board, RAISED, paint, read, to_image};
 
-#[derive(Default)]
-struct Spring {
-    offset: f32,
-    speed: f32,
-}
+type Vector = Point<f32>;
 
-impl Spring {
-    // Exact damped spring solution. Pointer events and display frames need not have the same frequency.
-    fn advance(&mut self, seconds: f32) {
-        let decay = 12.;
-        let frequency = 21.;
-        let (sin, cos) = (frequency * seconds).sin_cos();
-        let damping = (-decay * seconds).exp();
-        let x = self.offset;
-        let v = self.speed;
-        self.offset = damping * (x * cos + (v + decay * x) * sin / frequency);
-        self.speed = damping * (v * cos - (decay * v + (frequency * frequency + decay * decay) * x) * sin / frequency);
-    }
-
-    fn pull(&mut self, delta: f32) {
-        self.offset = (self.offset - 0.85 * delta).clamp(-56., 56.);
-    }
-
-    fn resting(&self) -> bool {
-        self.offset.abs() < 0.2 && self.speed.abs() < 4.
-    }
+#[derive(Clone, Copy, Default)]
+struct Node {
+    offset: Vector,
+    velocity: Vector,
+    pin: f32,
 }
 
 pub(super) struct Wobble {
-    x: Spring,
-    y: Spring,
+    nodes: [[Node; 4]; 4],
     time: Instant,
-    grip: (f32, f32),
-    vertical: bool,
+    sheet: Bounds<Pixels>,
+    grip: Vector,
     whole_window: bool,
 }
 
 impl Wobble {
+    fn new(sheet: Bounds<Pixels>, grab: Option<Point<Pixels>>, now: Instant) -> Self {
+        let grip = grab.map_or(point(0.5, 0.), |p| {
+            let at = p - sheet.origin;
+            point(at.x / sheet.size.width, at.y / sheet.size.height)
+        });
+        let mut nodes = [[Node::default(); 4]; 4];
+        for (y, row) in nodes.iter_mut().enumerate() {
+            for (x, node) in row.iter_mut().enumerate() {
+                let d = point(x as f32 / 3., y as f32 / 3.) - grip;
+                node.pin = (-10. * (d.x * d.x + d.y * d.y)).exp();
+            }
+        }
+        Self { nodes, time: now, sheet, grip, whole_window: grab.is_none() }
+    }
+
+    fn drag(&mut self, delta: Vector) {
+        for node in self.nodes.iter_mut().flatten() {
+            node.offset -= delta * (1. - node.pin);
+        }
+    }
+
     fn advance(&mut self, now: Instant) {
-        let seconds = now.duration_since(self.time).as_secs_f32();
+        let elapsed = now.duration_since(self.time).as_secs_f32();
         self.time = now;
-        self.x.advance(seconds);
-        self.y.advance(seconds);
+        if elapsed > 0.8 {
+            for node in self.nodes.iter_mut().flatten() {
+                node.offset = Vector::default();
+                node.velocity = Vector::default();
+            }
+            return;
+        }
+        let steps = (elapsed * 300.).ceil() as usize;
+        let dt = elapsed / steps.max(1) as f32;
+        for _ in 0..steps {
+            let prev = self.nodes;
+            for (y, row) in self.nodes.iter_mut().enumerate() {
+                for (x, node) in row.iter_mut().enumerate() {
+                    let mut force = -node.offset * (245. + 2600. * node.pin) - node.velocity * 16.;
+                    for other in [
+                        prev[y][x.saturating_sub(1)],
+                        prev[y][(x + 1).min(3)],
+                        prev[y.saturating_sub(1)][x],
+                        prev[(y + 1).min(3)][x],
+                    ] {
+                        force += (other.offset - node.offset) * 585. + (other.velocity - node.velocity) * 3.;
+                    }
+                    node.velocity += force * dt;
+                    node.offset += node.velocity * dt;
+                }
+            }
+        }
+    }
+
+    fn resting(&self) -> bool {
+        self.nodes
+            .iter()
+            .flatten()
+            .all(|n| n.offset.x.abs().max(n.offset.y.abs()) < 0.15 && n.velocity.x.abs().max(n.velocity.y.abs()) < 3.)
+    }
+
+    // One surface for the selection, not a separate wave repeated on every picture.
+    pub(super) fn surface(&self) -> Surface {
+        let mut surface = Surface {
+            points: self.nodes.map(|row| row.map(|n| n.offset)),
+            sheet: self.sheet,
+            whole_window: self.whole_window,
+            pad: 0.,
+        };
+        let anchor = surface.at(self.grip);
+        let mut peak = 0_f32;
+        for v in surface.points.iter_mut().flatten() {
+            *v -= anchor;
+            peak = peak.max(v.x.hypot(v.y));
+        }
+        let s = self.sheet.size;
+        let limit = (s.width.min(s.height).as_f32() * 0.19).clamp(0.1, 64.);
+        let scale = limit / limit.hypot(peak);
+        for v in surface.points.iter_mut().flatten() {
+            *v *= scale;
+            surface.pad = surface.pad.max(v.x.abs()).max(v.y.abs());
+        }
+        surface
     }
 }
 
+pub(super) struct Surface {
+    points: [[Vector; 4]; 4],
+    sheet: Bounds<Pixels>,
+    pub(super) whole_window: bool,
+    pad: f32,
+}
+
+impl Surface {
+    fn row(&self, y: f32) -> [Vector; 4] {
+        std::array::from_fn(|i| cubic(self.points.map(|row| row[i]), y))
+    }
+
+    fn at(&self, p: Vector) -> Vector {
+        cubic(self.row(p.y), p.x)
+    }
+
+    pub(super) fn picture(
+        &self,
+        rect: Bounds<Pixels>,
+        image: &Arc<RenderImage>,
+        selected: bool,
+        count: usize,
+        window: &Window,
+        keep: &mut Vec<Arc<RenderImage>>,
+    ) -> Option<impl IntoElement + use<>> {
+        let sheet = self.sheet;
+        let local = rect.origin - sheet.origin;
+        let (w, h) = (rect.size.width.as_f32(), rect.size.height.as_f32());
+        let (sw, sh) = (sheet.size.width.as_f32(), sheet.size.height.as_f32());
+        if self.pad < 0.18 || w < 1. || h < 1. || sw < 1. || sh < 1. {
+            return None;
+        }
+        let pos = |x, y| point((local.x.as_f32() + x) / sw, (local.y.as_f32() + y) / sh);
+
+        // GPUI only draws rectangular sprites. Bound the total texture work during a drag.
+        let margin = self.pad.ceil() + 1.;
+        let (pw, ph) = (w + 2. * margin, h + 2. * margin);
+        let scale = window.scale_factor().min((1_200_000. / (pw * ph * count.max(1) as f32)).sqrt());
+        let warp = count <= 12 && scale >= 0.5 && pw.max(ph) * scale <= 4096.;
+        let (sprite, shift, padding) = if warp {
+            let (width, height) = ((pw * scale).ceil() as u32, (ph * scale).ceil() as u32);
+            let size = image.size(0);
+            let src =
+                ImageBuffer::<Rgba<u8>, _>::from_raw(size.width.0 as u32, size.height.0 as u32, image.as_bytes(0)?)?;
+            let fit = ObjectFit::Cover.get_bounds(rect, size);
+            let crop = rect.origin - fit.origin;
+            let accent = paint(ACCENT).to_rgb();
+            let rim = [(accent.b * 255.) as u8, (accent.g * 255.) as u8, (accent.r * 255.) as u8, 255];
+            let mut pixels = vec![0; (width * height * 4) as usize];
+            pixels.par_chunks_mut(width as usize * 4).with_min_len(16).enumerate().for_each(|(j, row)| {
+                let y = (j as f32 + 0.5) * ph / height as f32 - margin;
+                let curve = self.row(pos(0., y).y);
+                for (i, pixel) in row.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                    let x = (i as f32 + 0.5) * pw / width as f32 - margin;
+                    let shift = cubic(curve, pos(x, y).x);
+                    let (u, v) = (x - shift.x, y - shift.y);
+                    let edge = u.min(w - u).min(v.min(h - v));
+                    let alpha = (edge * scale + 0.5).clamp(0., 1.);
+                    if alpha <= 0. {
+                        continue;
+                    }
+                    let color = if selected && edge < 2. - 0.5 / scale {
+                        rim
+                    } else {
+                        let tx = (u.clamp(0., w) + crop.x.as_f32()) / fit.size.width.as_f32();
+                        let ty = (v.clamp(0., h) + crop.y.as_f32()) / fit.size.height.as_f32();
+                        let mut color = sample_bilinear(&src, tx, ty).unwrap_or(Rgba([0; 4])).0;
+                        if selected && edge < 2. + 0.5 / scale {
+                            let weight = ((2. - edge) * scale + 0.5).clamp(0., 1.);
+                            for (c, border) in color.iter_mut().zip(rim) {
+                                *c = (border as f32 * weight + *c as f32 * (1. - weight)) as u8;
+                            }
+                        }
+                        color
+                    };
+                    pixel.copy_from_slice(&color);
+                    pixel[3] = (color[3] as f32 * alpha) as u8;
+                }
+            });
+            let sprite = to_image(Bgra { width, height, pixels })?;
+            keep.push(sprite.clone());
+            (sprite, Point::default(), px(margin))
+        } else {
+            let shift = self.at(pos(w * 0.5, h * 0.5));
+            (image.clone(), shift.map(px), px(0.))
+        };
+        Some(
+            canvas(
+                |_, _, _| {},
+                move |bounds, _, window, _| {
+                    let card = bounds.dilate(padding) + shift;
+                    let fit = if warp {
+                        card
+                    } else {
+                        window.paint_quad(fill(card, paint(RAISED)));
+                        ObjectFit::Cover.get_bounds(card, sprite.size(0))
+                    };
+                    let _ = window.paint_image(card, fit, Default::default(), sprite, 0, false);
+                    if selected && !warp {
+                        window.paint_quad(outline(card, paint(ACCENT), Default::default()).border_widths(px(2.)));
+                    }
+                },
+            )
+            .absolute()
+            .size_full(),
+        )
+    }
+}
+
+fn cubic([a, b, c, d]: [Vector; 4], t: f32) -> Vector {
+    let t = t.clamp(0., 1.);
+    let s = 1. - t;
+    a * (s * s * s) + b * (3. * s * s * t) + c * (3. * s * t * t) + d * (t * t * t)
+}
+
 impl Board {
-    pub(super) fn pull(&mut self, delta: (f32, f32), grip: (f32, f32), whole_window: bool, cx: &Context<Self>) {
-        if delta == (0., 0.) || !read(&self.gallery, cx).is_some_and(|g| g.prefs.wobbly_windows) {
+    pub(super) fn pull(&mut self, delta: Point<Pixels>, grab: Option<Point<Pixels>>, cx: &Context<Self>) {
+        if delta == Point::default() || !read(&self.gallery, cx).is_some_and(|g| g.prefs.wobbly_windows) {
             return;
         }
         let now = Instant::now();
-        let spring = self.wobble.get_or_insert_with(|| Wobble {
-            x: Spring::default(),
-            y: Spring::default(),
-            time: now,
-            grip,
-            vertical: false,
-            whole_window,
-        });
-        spring.advance(now);
-        spring.x.pull(delta.0);
-        spring.y.pull(delta.1);
-        // Hysteresis keeps a diagonal drag from alternating between horizontal and vertical bends.
-        let (x, y) = (spring.x.offset.abs(), spring.y.offset.abs());
-        spring.vertical = if spring.vertical { x < y * 1.35 } else { y > x * 1.35 };
-        spring.grip = grip;
-        spring.whole_window = whole_window;
+        if let Some(spring) = &mut self.wobble
+            && spring.whole_window == grab.is_none()
+        {
+            spring.advance(now);
+            if grab.is_some() {
+                spring.sheet.origin += delta;
+            }
+        } else {
+            let sheet = if grab.is_some() {
+                let (Some(view), Some(selection)) = (self.view, self.preview_selection()) else { return };
+                let Some(rect) = self
+                    .ids
+                    .iter()
+                    .zip(self.display_boxes())
+                    .filter(|(id, _)| selection.contains(*id))
+                    .map(|(_, spot)| spot.screen(view))
+                    .reduce(|a, b| a.union(&b))
+                else {
+                    return;
+                };
+                rect
+            } else {
+                Bounds::new(Point::default(), self.stage.size)
+            };
+            self.wobble = Some(Wobble::new(sheet, grab, now));
+        }
+        if let Some(spring) = &mut self.wobble {
+            spring.drag(delta.map(|d| d.as_f32()));
+        }
     }
 
-    /// Wayland layer windows have an app-managed position. Native windows may also report position changes.
     pub(in crate::app) fn window_moved(&mut self, delta: Point<Pixels>, cx: &mut Context<Self>) {
-        self.pull((delta.x.as_f32(), delta.y.as_f32()), (0.5, 0.), true, cx);
+        self.pull(delta, None, cx);
         if self.wobble.is_some() {
             cx.notify();
         }
     }
 
-    pub(super) fn advance_wobble(&mut self, enabled: bool, window: &Window) {
+    pub(super) fn advance_wobble(&mut self, enabled: bool, window: &mut Window) {
+        // Keep the preceding frame alive until the compositor has consumed it.
+        self.warped.swap(0, 1);
+        for sprite in self.warped[0].drain(..) {
+            let _ = window.drop_image(sprite);
+        }
         let Some(spring) = &mut self.wobble else { return };
         spring.advance(Instant::now());
-        if !enabled || (spring.x.resting() && spring.y.resting()) {
+        if !enabled || spring.resting() {
             self.wobble = None;
         } else {
             window.request_animation_frame();
@@ -99,130 +289,57 @@ impl Board {
     }
 }
 
-/// The dominant motion bends the sides of a card. Paint adjacent clipped bands of the same GPUI texture,
-/// not a CPU copy of the image. Smaller groups get finer bands. The grabbed point never slips away.
-#[derive(Clone, Copy)]
-pub(super) struct Bend {
-    vertical: bool,
-    pull: f32,
-    grip: f32,
-    across: f32,
-    stretch: f32,
-    bands: usize,
-}
-
-impl Wobble {
-    pub(super) fn bend(&self, selected: bool, count: usize) -> Option<Bend> {
-        if !self.whole_window && !selected {
-            return None;
-        }
-        let (x, y) = (self.x.offset, self.y.offset);
-        let vertical = self.vertical;
-        let (pull, side, grip, across) =
-            if vertical { (y, x, self.grip.1, self.grip.0) } else { (x, y, self.grip.0, self.grip.1) };
-        if pull.abs() < 0.25 {
-            return None;
-        }
-        Some(Bend {
-            vertical,
-            pull,
-            grip,
-            across,
-            stretch: side * (1. - 2. * across) * 0.55,
-            bands: (1024 / count.max(1)).clamp(4, 144),
-        })
-    }
-
-    pub(super) fn whole_window(&self) -> bool {
-        self.whole_window
-    }
-}
-
-impl Bend {
-    /// A smooth falloff in both directions from the point held by the pointer.
-    fn offset(&self, t: f32) -> f32 {
-        let d = (t - self.across).abs() / self.across.max(1. - self.across);
-        d * d * (3. - 2. * d)
-    }
-
-    pub(super) fn picture(self, image: Option<Arc<RenderImage>>, selected: bool) -> impl IntoElement {
-        canvas(
-            |_, _, _| {},
-            move |bounds, _, window, _| {
-                let (w, h) = (bounds.size.width.as_f32(), bounds.size.height.as_f32());
-                if w < 1. || h < 1. {
-                    return;
-                }
-                let (along, cross) = if self.vertical { (h, w) } else { (w, h) };
-                let pull = self.pull.clamp(-along * 0.22, along * 0.22);
-                let stretch = self.stretch.clamp(-cross * 0.13, cross * 0.13);
-                let length = pull * 0.45 * (1. - 2. * self.grip);
-                let start = -stretch * self.across;
-                let span = cross + stretch;
-                let bands = self.bands.min((span / 1.5).ceil() as usize).max(1);
-                let rect = |x, y, width, height| {
-                    let (x, y, width, height) =
-                        if self.vertical { (y, x, height, width) } else { (x, y, width, height) };
-                    Bounds::new(bounds.origin + point(px(x), px(y)), size(px(width), px(height)))
-                };
-                for i in 0..bands {
-                    let t = (i as f32 + 0.5) / bands as f32;
-                    let shift = pull * self.offset(t) - length * self.grip;
-                    let card = rect(shift, start, along + length, span);
-                    let mask = rect(shift, start + span * i as f32 / bands as f32, along + length, span / bands as f32);
-                    window.with_content_mask(Some(ContentMask { bounds: mask }), |window| {
-                        window.paint_quad(fill(card, paint(RAISED)));
-                        if let Some(image) = &image {
-                            let fitted = ObjectFit::Cover.get_bounds(card, image.size(0));
-                            let _ = window.paint_image(card, fitted, Default::default(), image.clone(), 0, false);
-                        }
-                        if selected {
-                            window.paint_quad(outline(card, paint(ACCENT), Default::default()).border_widths(px(2.)));
-                        }
-                    });
-                }
-            },
-        )
-        .absolute()
-        .size_full()
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::time::Duration;
 
-    #[test]
-    fn motion_lags_then_overshoots_and_stops_independently_of_frame_rate() {
-        let mut spring = Spring::default();
-        spring.pull(300.);
-        assert_eq!(spring.offset, -56.);
-        spring.advance(0.15);
-        assert!(spring.offset > 0.);
-        let mut faster = Spring::default();
-        faster.pull(300.);
-        for _ in 0..18 {
-            faster.advance(1. / 120.);
-        }
-        assert!((spring.offset - faster.offset).abs() < 0.001);
-        spring.advance(0.6);
-        assert!(spring.resting());
+    fn cloth() -> Wobble {
+        let sheet = Bounds::new(Point::default(), gpui::size(px(300.), px(200.)));
+        Wobble::new(sheet, Some(point(px(64.), px(40.))), Instant::now())
     }
 
     #[test]
-    fn deformation_pins_the_grab_and_bends_both_edges() {
-        let spring = Wobble {
-            x: Spring { offset: 22., speed: 0. },
-            y: Spring::default(),
-            time: Instant::now(),
-            grip: (0.5, 0.5),
-            vertical: false,
-            whole_window: false,
-        };
-        let bend = spring.bend(true, 1).unwrap();
-        assert_eq!(bend.offset(0.5), 0.);
-        assert_eq!(bend.offset(0.), 1.);
-        assert_eq!(bend.offset(1.), 1.);
-        assert!(spring.bend(false, 1).is_none());
+    fn drag_pins_the_grab_and_bends_both_axes_without_switching_direction() {
+        let mut w = cloth();
+        w.drag(point(32., -30.));
+        let surface = w.surface();
+        let anchor = surface.at(w.grip);
+        assert!(anchor.x.abs().max(anchor.y.abs()) < 0.001);
+        let corner = surface.at(point(1., 1.));
+        assert!(corner.x < -5. && corner.y > 5.);
+        w.drag(point(-4., -5.));
+        let next = w.surface().at(point(1., 1.));
+        assert!(next.x > corner.x && next.y > corner.y);
+    }
+
+    #[test]
+    fn motion_travels_through_the_sheet_overshoots_and_stops() {
+        let mut w = cloth();
+        let start = w.time;
+        w.drag(point(45., 0.));
+        w.advance(start + Duration::from_millis(50));
+        assert!(w.nodes[3][3].offset.x < w.nodes[1][1].offset.x);
+        w.advance(start + Duration::from_millis(175));
+        assert!(w.surface().at(point(1., 1.)).x > 0.);
+        w.advance(start + Duration::from_millis(760));
+        assert!(w.resting());
+    }
+
+    #[test]
+    fn frames_can_be_skipped_and_large_jumps_stay_bounded() {
+        let mut w = cloth();
+        let mut fast = cloth();
+        w.drag(point(3000., -2200.));
+        fast.drag(point(3000., -2200.));
+        let start = fast.time;
+        for i in 1..=12 {
+            fast.advance(start + Duration::from_millis(i * 10));
+        }
+        w.advance(w.time + Duration::from_millis(120));
+        let p = w.surface().at(point(1., 1.));
+        assert!(p.x.hypot(p.y) <= 38.01);
+        let diff = fast.surface().at(point(1., 1.)) - p;
+        assert!(diff.x.hypot(diff.y) < 0.5);
     }
 }

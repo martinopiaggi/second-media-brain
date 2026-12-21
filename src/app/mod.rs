@@ -10,6 +10,7 @@ mod overlay;
 mod prefs;
 mod root;
 mod settings;
+mod shortcuts;
 mod sidebar;
 mod system;
 mod theme;
@@ -66,7 +67,7 @@ const INSPECTOR: f32 = 300.;
 const INSET: f32 = 8.;
 const TOOLBAR: f32 = 52.;
 const STATUS: f32 = 34.;
-const TILE_STEP: f32 = 24.0;
+const TILE_ZOOM: f32 = 1.2;
 
 /// What the grid should do after the gallery changed: it owns the scroll position.
 pub enum GalleryEvent {
@@ -116,7 +117,7 @@ pub struct Gallery {
     confirm: Option<Confirm>,
     /// Settings, or another dialog over the window.
     dialog: Option<AnyView>,
-    help: bool,
+    zoom_save: Option<gpui::Task<()>>,
     /// The status line's message, and when it was last seen to change: it fades after a while.
     status_seen: SharedString,
     status_timer: Option<gpui::Task<()>>,
@@ -202,7 +203,7 @@ impl Gallery {
             picker: None,
             confirm: None,
             dialog: None,
-            help: false,
+            zoom_save: None,
             status_seen: SharedString::default(),
             status_timer: None,
             focus,
@@ -232,6 +233,9 @@ impl Gallery {
             let floating = weak
                 .update(cx, |gallery, cx| {
                     gallery.close_board(cx);
+                    if gallery.zoom_save.is_some() {
+                        gallery.save_prefs();
+                    }
                     gallery.floating.clone()
                 })
                 .unwrap_or_default();
@@ -428,6 +432,7 @@ impl Gallery {
     }
 
     fn save_prefs(&mut self) {
+        self.zoom_save = None;
         if let Err(err) = self.prefs.save() {
             self.status = format!("{err:#}").into();
         }
@@ -516,8 +521,24 @@ impl Gallery {
     }
 
     pub(super) fn resize_tiles(&mut self, steps: f32, cx: &mut Context<Self>) {
-        self.prefs.tile = (self.prefs.tile + steps * TILE_STEP).clamp(MIN_TILE, MAX_TILE);
-        self.save_prefs();
+        self.set_tile_size(self.prefs.tile * TILE_ZOOM.powf(steps), cx);
+    }
+
+    fn reset_tiles(&mut self, cx: &mut Context<Self>) {
+        self.set_tile_size(prefs::DEFAULT_TILE, cx);
+    }
+
+    fn set_tile_size(&mut self, size: f32, cx: &mut Context<Self>) {
+        let size = size.clamp(MIN_TILE, MAX_TILE);
+        if self.prefs.tile == size {
+            return;
+        }
+        self.prefs.tile = size;
+        // A pinch can produce dozens of updates per second. Save once the gesture settles.
+        self.zoom_save = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(std::time::Duration::from_millis(200)).await;
+            let _ = this.update(cx, |gallery, _| gallery.save_prefs());
+        }));
         cx.notify();
     }
 
@@ -1345,22 +1366,11 @@ impl Gallery {
         }
     }
 
-    pub(super) fn show_help(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
-        self.help = true;
-        cx.notify();
-    }
-
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
-        let open = self.menu.is_some()
-            || self.picker.is_some()
-            || self.help
-            || self.confirm.is_some()
-            || self.dialog.is_some();
+        let open = self.menu.is_some() || self.picker.is_some() || self.confirm.is_some() || self.dialog.is_some();
         self.menu = None;
         self.dialog = None;
         self.picker = None;
-        self.help = false;
         self.confirm = None;
         if open {
             cx.notify();
@@ -1398,10 +1408,15 @@ impl Gallery {
             }
             return;
         }
-        if self.menu.is_some() || self.picker.is_some() || self.help || self.dialog.is_some() {
-            if key == "escape" || key == "?" || (key == "/" && keystroke.modifiers.shift) {
+        let help = key == "?" || (key == "/" && keystroke.modifiers.shift);
+        if self.menu.is_some() || self.picker.is_some() || self.dialog.is_some() {
+            if key == "escape" || help {
                 self.dismiss(cx);
             }
+            return;
+        }
+        if help && !event.is_held {
+            self.show_help(window, cx);
             return;
         }
         if self.viewer.is_none()
@@ -1429,6 +1444,14 @@ impl Gallery {
             if let Some(zoom) = zoom {
                 viewer.update(cx, |viewer, cx| viewer.zoom(zoom, None, cx));
                 return;
+            }
+        }
+        if self.viewer.is_none() && self.board.is_none() && !keystroke.modifiers.alt {
+            match key {
+                "+" | "=" => return self.resize_tiles(1., cx),
+                "-" => return self.resize_tiles(-1., cx),
+                "0" if command => return self.reset_tiles(cx),
+                _ => {}
             }
         }
         if command {
@@ -1489,14 +1512,12 @@ impl Gallery {
             }
             "enter" => self.open_current(cx),
             "0" | "1" | "2" | "3" | "4" | "5" => self.rate(key.parse().unwrap_or(0), cx),
-            "?" => self.show_help(cx),
-            "/" if keystroke.modifiers.shift => self.show_help(cx),
             "/" => self.focus_search(window, cx),
             "i" if self.has_details() && !event.is_held => self.toggle_details(cx),
             "b" if keystroke.modifiers.shift => self.float_board(cx),
             "b" => self.toggle_board(cx),
-            "[" | "-" => self.resize_tiles(-1., cx),
-            "]" | "=" => self.resize_tiles(1., cx),
+            "[" if self.board.is_none() => self.resize_tiles(-1., cx),
+            "]" if self.board.is_none() => self.resize_tiles(1., cx),
             _ => {}
         }
     }
@@ -1552,7 +1573,7 @@ impl Gallery {
                         .flex()
                         .items_center()
                         .flex_shrink_0()
-                        .child(step("smaller", Icon::Minus, "Smaller tiles   [", -1.))
+                        .child(step("smaller", Icon::Minus, "Zoom out   Ctrl+−", -1.))
                         .child(
                             div()
                                 .id("reset-size")
@@ -1565,14 +1586,10 @@ impl Gallery {
                                 .corner(7.)
                                 .hover(|s| s.bg(paint(HOVER)).text_color(paint(TEXT)))
                                 .child(format!("{:.0} px", self.prefs.tile))
-                                .tooltip(hint("Reset tile size"))
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.prefs.tile = prefs::DEFAULT_TILE;
-                                    this.save_prefs();
-                                    cx.notify();
-                                })),
+                                .tooltip(hint("Reset zoom   Ctrl+0"))
+                                .on_click(cx.listener(|this, _, _, cx| this.reset_tiles(cx))),
                         )
-                        .child(step("bigger", Icon::Plus, "Larger tiles   ]", 1.)),
+                        .child(step("bigger", Icon::Plus, "Zoom in   Ctrl++", 1.)),
                 )
             })
     }
@@ -1595,7 +1612,6 @@ impl Render for Gallery {
             .map(|viewer| viewer.cached(StyleRefinement::default().absolute().top_0().left_0().size_full()));
         let picker = self.picker_layer(cx);
         let menu = self.menu_layer(window, cx);
-        let help = self.help.then(|| self.help_layer(cx));
         let confirm = self.confirm_layer(cx);
         let dialog = self.dialog.clone().map(|dialog| {
             scrim("dialog-scrim")
@@ -1650,7 +1666,6 @@ impl Render for Gallery {
             .children(dialog)
             .children(picker)
             .children(menu)
-            .children(help)
             .children(confirm)
     }
 }
@@ -1704,6 +1719,33 @@ pub(super) fn files_payload(files: Vec<PathBuf>) -> Option<gpui::ExternalDragPay
     (!files.is_empty()).then(|| {
         gpui::ExternalDragPayload::Files(gpui::FileDragPaths::new(files.into_iter().map(|path| (path, false))))
     })
+}
+
+// GPUI's on_pinch checks hover, which stays off after a keypress until the mouse moves.
+// Hit-test like the scroll wheel instead, including when a dialog covers the stage.
+fn pinch_zoom(listener: impl Fn(&gpui::PinchEvent, &mut Window, &mut App) + 'static) -> impl IntoElement {
+    gpui::canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, gpui::HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &gpui::PinchEvent, phase, window, cx| {
+                if phase == gpui::DispatchPhase::Bubble && event.delta != 0. && hitbox.should_handle_scroll(window) {
+                    listener(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
+
+fn zoom_steps(delta: gpui::ScrollDelta) -> f32 {
+    match delta {
+        gpui::ScrollDelta::Pixels(delta) => (delta.y.as_f32() / 40.).clamp(-8., 8.),
+        // Some desktops report three lines per notch.
+        gpui::ScrollDelta::Lines(delta) => delta.y.clamp(-1., 1.),
+    }
 }
 
 /// Control, or Command on a Mac.

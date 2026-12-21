@@ -434,12 +434,14 @@ impl Render for Sidebar {
                         Icon::Keyboard,
                         "Keyboard shortcuts   ?",
                         false,
-                        cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.show_help(cx))),
+                        cx.listener(|this, _, window, cx| {
+                            this.with_gallery(cx, |gallery, cx| gallery.show_help(window, cx))
+                        }),
                     ))
                     .child(tool(
-                        "appearance",
+                        "settings",
                         Icon::Settings,
-                        "Appearance",
+                        "Settings",
                         false,
                         cx.listener(|this, _, window, cx| {
                             this.with_gallery(cx, |gallery, cx| gallery.open_settings(window, cx))

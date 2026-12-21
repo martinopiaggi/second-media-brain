@@ -226,6 +226,11 @@ impl Board {
         if modifiers.alt {
             return None;
         }
+        match key {
+            "=" | "+" => return Some(Action::Zoom(1.2)),
+            "-" => return Some(Action::Zoom(1. / 1.2)),
+            _ => {}
+        }
         if command(modifiers) {
             return match key {
                 "a" => Some(Action::SelectAll),
@@ -245,8 +250,6 @@ impl Board {
             "g" if !event.is_held => Some(Action::Snap),
             "f" => Some(Action::Frame),
             "home" => Some(Action::Fit),
-            "=" | "+" => Some(Action::Zoom(1.2)),
-            "-" => Some(Action::Zoom(1. / 1.2)),
             "left" => Some(Action::Nudge(-n, 0., event.is_held)),
             "right" => Some(Action::Nudge(n, 0., event.is_held)),
             "up" => Some(Action::Nudge(0., -n, event.is_held)),
@@ -391,17 +394,9 @@ impl Board {
                         delta.1 = snap(if resize { spot.y + spot.h } else { spot.y }, delta.1);
                     }
                     if !resize {
-                        let local = gesture.start - self.stage.origin;
-                        let grip = |p: Pixels, camera: f64, start: f64, length: f64| {
-                            (((p.as_f32() as f64 - camera) / scale - start) / length.max(1.)).clamp(0., 1.) as f32
-                        };
-                        let grab = (
-                            grip(local.x, gesture.view.0, spot.x, spot.w),
-                            grip(local.y, gesture.view.1, spot.y, spot.h),
-                        );
-                        let dx = ((delta.0 - gesture.delta.0) * scale) as f32;
-                        let dy = ((delta.1 - gesture.delta.1) * scale) as f32;
-                        motion = Some(((dx, dy), grab));
+                        let screen = |(x, y): (f64, f64)| gpui::point(px((x * scale) as f32), px((y * scale) as f32));
+                        let grab = gesture.start - self.stage.origin + screen(delta);
+                        motion = Some((screen(delta) - screen(gesture.delta), grab));
                     }
                     if resize && gesture.modifiers.shift {
                         let (dw, dh) = (delta.0 / spot.w, delta.1 / spot.h);
@@ -415,7 +410,7 @@ impl Board {
             Motion::Pan | Motion::Zoom => {}
         }
         if let Some((delta, grab)) = motion {
-            self.pull(delta, grab, false, cx);
+            self.pull(delta, Some(grab), cx);
         }
         cx.notify();
     }
@@ -580,21 +575,13 @@ impl Board {
         self.changed = true;
     }
 
-    pub(super) fn wheel(&mut self, event: &ScrollEvent, cx: &mut Context<Self>) {
-        if self.gesture.is_some() {
+    pub(super) fn zoom_by(&mut self, position: Point<Pixels>, factor: f64, cx: &mut Context<Self>) {
+        if self.gesture.is_some() || factor == 1. {
             return;
         }
         let Some((_, _, scale)) = self.view else { return };
-        let steps = match event.delta {
-            ScrollDelta::Pixels(delta) => delta.y.as_f32() / 40.,
-            // Some desktops report three lines for one wheel notch. Keep a notch to one zoom step.
-            ScrollDelta::Lines(delta) => delta.y.clamp(-1., 1.),
-        };
-        if steps == 0. {
-            return;
-        }
         self.wobble = None;
-        self.zoom_at(event.position, scale * 1.1_f64.powf(steps.clamp(-8., 8.) as f64));
+        self.zoom_at(position, scale * factor);
         cx.notify();
     }
 }

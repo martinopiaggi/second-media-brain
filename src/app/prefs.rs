@@ -13,6 +13,8 @@ pub const MAX_TILE: f32 = 360.0;
 #[serde(default)]
 pub struct Prefs {
     pub tile: f32,
+    pub size_by_rating: bool,
+    pub rating_strength: u8,
     pub sort: SortKey,
     pub descending: bool,
     pub layout: Layout,
@@ -51,6 +53,8 @@ impl Default for Prefs {
     fn default() -> Self {
         Prefs {
             tile: DEFAULT_TILE,
+            size_by_rating: true,
+            rating_strength: 100,
             sort: SortKey::Created,
             descending: true,
             layout: Layout::Masonry,
@@ -69,7 +73,11 @@ impl Default for Prefs {
 /// apart, so running them never touches those of the app in use.
 pub fn data_dir() -> PathBuf {
     if cfg!(test) {
-        return std::env::temp_dir().join(format!("second-media-brain-test-{}", std::process::id()));
+        return std::env::temp_dir().join(format!(
+            "second-media-brain-test-{}-{:?}",
+            std::process::id(),
+            std::thread::current().id()
+        ));
     }
     let home_data = if cfg!(target_os = "macos") { "Library/Application Support" } else { ".local/share" };
     let base = std::env::var_os("LOCALAPPDATA")
@@ -81,6 +89,10 @@ pub fn data_dir() -> PathBuf {
 }
 
 impl Prefs {
+    pub fn waterfall_strength(&self) -> u8 {
+        if self.size_by_rating { self.rating_strength } else { 0 }
+    }
+
     fn path() -> PathBuf {
         data_dir().join("desktop.json")
     }
@@ -90,6 +102,7 @@ impl Prefs {
         let Ok(text) = std::fs::read_to_string(Self::path()) else { return Prefs::default() };
         let mut prefs: Prefs = serde_json::from_str(&text).unwrap_or_default();
         prefs.tile = prefs.tile.clamp(MIN_TILE, MAX_TILE);
+        prefs.rating_strength = prefs.rating_strength.clamp(1, 100);
         prefs.float.opacity = prefs.float.opacity.clamp(0., 1.);
         prefs
     }
@@ -124,6 +137,7 @@ mod tests {
         assert!(prefs.tags_open);
         assert!(prefs.frosted);
         assert!(prefs.wobbly_windows);
+        assert_eq!(prefs.waterfall_strength(), 100);
         assert_eq!(prefs.library, Some(PathBuf::from("C:\\lib")));
         assert_eq!(prefs.float, Float::default(), "a floating board starts with a clear background and on top");
     }

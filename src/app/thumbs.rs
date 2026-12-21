@@ -25,9 +25,8 @@ pub struct Thumbs {
     micro: HashMap<String, Arc<RenderImage>>,
     failed: HashSet<String>,
     queued: HashSet<(String, Level)>,
-    urgent: Vec<String>,
-    wanted: HashSet<String>,
-    level: Level,
+    urgent: Vec<(String, Level)>,
+    wanted: HashMap<String, Level>,
     bytes: usize,
     budget: usize,
     frame: u64,
@@ -59,10 +58,16 @@ impl Thumbs {
         let root = if cfg!(test) { super::data_dir().join("thumbs") } else { Cache::default_root() };
         let cache = Cache::new(root);
         let (sender, mut receiver) = mpsc::unbounded::<Loaded>();
-        let loader = Loader::start(cache.clone(), move |loaded| {
-            // Only fails once the window is gone, when nobody wants the thumbnail any more.
-            let _ = sender.unbounded_send(loaded);
-        });
+        // Even dropping the last sender on a worker thread wakes GPUI's single-threaded test scheduler.
+        let loader = if cfg!(test) {
+            None
+        } else {
+            Loader::start(cache.clone(), move |loaded| {
+                let _ = sender.unbounded_send(loaded);
+            })
+            .map_err(|err| cx.emit(ThumbsEvent::Failed(format!("Thumbnails can't be made: {err}"))))
+            .ok()
+        };
         let receive = cx.spawn(async move |this, cx| {
             while let Some(first) = receiver.next().await {
                 let mut batch = vec![first];
@@ -74,15 +79,6 @@ impl Thumbs {
                 }
             }
         });
-        let loader = match loader {
-            // Tests run on GPUI's deterministic scheduler, which answers from threads of their own would upset.
-            Ok(_) if cfg!(test) => None,
-            Ok(loader) => Some(loader),
-            Err(err) => {
-                cx.emit(ThumbsEvent::Failed(format!("Thumbnails can't be made: {err}")));
-                None
-            }
-        };
         let mut thumbs = Thumbs {
             pack: cache.pack_path(library),
             cache,
@@ -92,8 +88,7 @@ impl Thumbs {
             failed: HashSet::new(),
             queued: HashSet::new(),
             urgent: Vec::new(),
-            wanted: HashSet::new(),
-            level: Level::Small,
+            wanted: HashMap::new(),
             bytes: 0,
             budget: memory_budget(),
             frame: 0,
@@ -147,21 +142,20 @@ impl Thumbs {
 
     /// What should be sharp next, most wanted first: it replaces the previous plan, so tiles that scrolled away
     /// stop costing anything.
-    pub fn plan<'a>(&mut self, order: impl IntoIterator<Item = &'a Tile>, level: Level) {
-        self.level = level;
-        let mut ids = Vec::new();
+    pub fn plan<'a>(&mut self, order: impl IntoIterator<Item = (&'a Tile, Level)>) {
+        let mut requests = Vec::new();
         let mut jobs = Vec::new();
-        for tile in order {
+        for (tile, level) in order {
             if self.failed.contains(&tile.id) || self.sharp.get(&tile.id).is_some_and(|sharp| sharp.level == level) {
                 continue;
             }
             let Some(source) = source(tile) else { continue };
-            ids.push(tile.id.clone());
+            requests.push((tile.id.clone(), level));
             jobs.push(Job { id: tile.id.clone(), source, level });
         }
-        if ids != self.urgent {
-            self.wanted = ids.iter().cloned().collect();
-            self.urgent = ids;
+        if requests != self.urgent {
+            self.wanted = requests.iter().cloned().collect();
+            self.urgent = requests;
             if let Some(loader) = &self.loader {
                 loader.prioritize(jobs);
             }
@@ -169,11 +163,10 @@ impl Thumbs {
     }
 
     /// Queues every item once, behind whatever is urgent: previews for all, sharp thumbnails while they fit.
-    pub fn warm<'a>(&mut self, tiles: impl IntoIterator<Item = &'a Tile>) {
-        let level = self.level;
+    pub fn warm<'a>(&mut self, tiles: impl IntoIterator<Item = (&'a Tile, Level)>) {
         let mut jobs = Vec::new();
-        for tile in tiles {
-            if self.failed.contains(&tile.id) || self.sharp.get(&tile.id).is_some_and(|sharp| sharp.level == level) {
+        for (tile, level) in tiles {
+            if self.failed.contains(&tile.id) || self.sharp.contains_key(&tile.id) {
                 continue;
             }
             let Some(source) = source(tile) else { continue };
@@ -235,8 +228,9 @@ impl Thumbs {
                         self.unsaved = true;
                     }
                     let current = self.sharp.get(&loaded.id).map(|sharp| sharp.level);
-                    let better = current.is_none() || (loaded.level == self.level && current != Some(self.level));
-                    let fits = self.wanted.contains(&loaded.id) || self.bytes + pictures.sharp.bytes() <= self.budget;
+                    let wanted = self.wanted.get(&loaded.id).copied();
+                    let better = current.is_none() || (wanted == Some(loaded.level) && current != wanted);
+                    let fits = wanted.is_some() || self.bytes + pictures.sharp.bytes() <= self.budget;
                     if better && fits {
                         self.insert_sharp(loaded.id, pictures.sharp, loaded.level);
                     }
@@ -275,7 +269,7 @@ impl Thumbs {
         let mut candidates: Vec<(u64, String)> = self
             .sharp
             .iter()
-            .filter(|(id, sharp)| sharp.used < recent && !self.wanted.contains(*id))
+            .filter(|(id, sharp)| sharp.used < recent && !self.wanted.contains_key(*id))
             .map(|(id, sharp)| (sharp.used, id.clone()))
             .collect();
         candidates.sort_unstable();
