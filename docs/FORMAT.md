@@ -12,6 +12,40 @@ Item and folder records have permanent unique `id` strings (1–80 ASCII letters
 
 Use single, portable filename components up to 250 UTF-8 bytes before the `.json` suffix. Avoid reserved device names, trailing spaces or periods, control characters, `<>:"/\|?*`, `.sync-conflict-` and names differing only in case or Unicode normalization. Never overwrite another original. Use `name (2).ext`, `name (3).ext`, etc. for collisions. Publish media before the JSON; replace edited JSON atomically. Keep sync-conflict copies for manual review. Use one writer per record. Atomic replacement prevents torn JSON, not simultaneous edits; a batch of files is not a transaction.
 
+## Item JSON
+
+For `files/Frame.jpg`, the smallest complete record is `metadata/items/Frame.jpg.json` with these seven required keys:
+
+```json
+{
+  "id": "frame_01",
+  "file": "Frame.jpg",
+  "name": "Engine room",
+  "type": "image",
+  "source": "upload",
+  "created": "2026-12-25T10:00:00.000Z",
+  "updated": "2026-12-25T10:00:00.000Z"
+}
+```
+
+These optional keys can go in the same object:
+
+```json
+{
+  "notes": "I like how the light catches the cat's ear.",
+  "tags": ["lighting", "reference"],
+  "fields": {
+    "caption": "An orange cat peers through a metal grille.",
+    "subjects": ["cat", "grille"],
+    "Lens (mm)": 35
+  }
+}
+```
+
+`notes` is the editable **Add a note** text. Only `tags` populate the tag sidebar and match `#` searches. `description` is optional source text, not the editable note.
+
+`fields` is optional and has no required keys. Use any labels and JSON values. The inspector displays them separately; plain and regex searches include their values. `caption` and `subjects` are examples, not special fields. Edit these in the item JSON. Never replace an existing record with the minimal example: preserve its ID and all unrelated fields.
+
 ## Selection export (version 1)
 
 An export is a review snapshot, not another library. `manifest.json` contains `version: 1`, `context` (`gallery`, `preview` or `board`) and an ordered `items` array. The desktop captures IDs and positions when export starts, then checks each record against disk as it generates the sheets. A missing, re-assigned or newly trashed record aborts the export. An unavailable original keeps its numbered slot with `preview: false`.

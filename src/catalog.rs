@@ -25,6 +25,7 @@ pub struct Tile {
     pub rating: u8,
     pub tags: Vec<String>,
     pub notes: String,
+    pub fields: Vec<(String, String)>,
     pub author: String,
     /// A post's text or a page's description.
     pub text: String,
@@ -41,6 +42,14 @@ pub struct Tile {
 
 impl Tile {
     pub fn from_item(item: Item, file: Option<PathBuf>, thumb: Option<PathBuf>) -> Tile {
+        let fields = item
+            .extra
+            .get("fields")
+            .and_then(|v| v.as_object())
+            .into_iter()
+            .flatten()
+            .map(|(key, value)| (key.clone(), field_text(value)))
+            .collect();
         let about = about(&[
             item.text.as_deref(),
             item.description.as_deref(),
@@ -63,6 +72,7 @@ impl Tile {
             rating: item.rating,
             tags: item.tags,
             notes: item.notes.unwrap_or_default(),
+            fields,
             author: item.author.or(item.author_handle).unwrap_or_default(),
             text: item.text.or(item.description).unwrap_or_default(),
             about,
@@ -169,6 +179,14 @@ impl ThumbIndex {
 
     fn find(&self, name: &str) -> Option<PathBuf> {
         self.names.contains(std::ffi::OsStr::new(name)).then(|| self.dir.join(name))
+    }
+}
+
+fn field_text(value: &serde_json::Value) -> String {
+    match value {
+        serde_json::Value::String(text) => text.clone(),
+        serde_json::Value::Array(values) => values.iter().map(field_text).collect::<Vec<_>>().join(", "),
+        _ => value.to_string(),
     }
 }
 

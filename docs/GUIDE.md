@@ -57,7 +57,7 @@ Tag and folder membership edits apply additions and removals to the latest recor
 - **Import:** drop files into the gallery or press **Ctrl+O**. **Ctrl+V** accepts copied files, images, direct media links and X posts. The [browser extension](../extension/README.md) saves media into the open library.
 - **Organize:** drag items onto a folder or tag. Drag a folder onto another to nest it, or onto **Folders** to move it to the top level. Double-click a folder to rename it.
 - **Select:** use **Ctrl+click** to toggle items, **Shift+click** for a range, or drag a box. **I** toggles the inspector. Edit multiple items together, assign **1–5** stars or press **0** to clear ratings.
-- **Search:** press **/** and type a name, note or tag. Use `#tag` to match tags only. **Alt+R** toggles regular expressions. For example, `^sketch [0-9]+\.(jpg|png)$` matches numbered sketches.
+- **Search:** press **/** and type a name, note, tag or [custom field value](FORMAT.md#item-json). Use `#tag` to match tags only. **Alt+R** toggles regular expressions. For example, `^sketch [0-9]+\.(jpg|png)$` matches numbered sketches.
 - **Colour:** choose a swatch in **Filter**, enter a value such as `#1e88e5`, or click a colour in the inspector. **Alt+click** copies its code.
 - **Layout:** choose Grid, Justified or Waterfall. Waterfall can give higher-rated images more space. Adjust the strength in **Settings → On this device**. Zoom with **Ctrl+scroll**, a pinch or **+** and **−**. **Ctrl+0** resets the tile size.
 - **Preview:** press **Space** or double-click. Use the arrows to step through items, drag to pan, scroll to zoom and press **F** to fit. For video, **K** toggles playback and **M** toggles sound.

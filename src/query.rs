@@ -293,6 +293,7 @@ impl Word {
             Word::Pattern(pattern) => {
                 let fields = [tile.name.as_str(), &tile.notes, &tile.ext, &tile.text, &tile.author];
                 fields.into_iter().chain(tile.tags.iter().map(String::as_str))
+                    .chain(tile.fields.iter().map(|(_, value)| value.as_str()))
                     .chain(tile.url.as_deref())
                     .filter(|s| !s.is_empty())
                     .any(|s| pattern.is_match(s))
@@ -304,6 +305,7 @@ impl Word {
             Word::Text(text) => {
                 tile.name.to_lowercase().contains(text)
                     || tile.notes.to_lowercase().contains(text)
+                    || tile.fields.iter().any(|(_, value)| value.to_lowercase().contains(text))
                     || tile.about.contains(text)
                     || tile.ext == *text
                     || tile.tags.iter().any(|tag| tag.to_lowercase().contains(text))
@@ -420,6 +422,29 @@ mod tests {
         assert_eq!(query("#sunf"), ["c"]);
         assert_eq!(query("png"), ["d"]);
         assert_eq!(query("sun day"), ["b"]);
+    }
+
+    #[test]
+    fn custom_fields_are_searchable_without_becoming_notes_or_tags() {
+        let mut item = crate::catalog::tests::item("frame", 1);
+        item.notes = Some("Personal comment".into());
+        item.tags = vec!["lighting".into()];
+        item.extra.insert(
+            "fields".into(),
+            serde_json::json!({
+                "caption": "Orange cat behind a grille", "subjects": ["tabby", "metal"], "Lens (mm)": 35
+            }),
+        );
+        let tiles = [Tile::from_item(item, None, None)];
+        let found = |text: &str, regex| {
+            let query = Query { text: text.into(), regex, ..Query::default() };
+            !matching(&tiles, &HashSet::new(), &query).is_empty()
+        };
+        assert_eq!(tiles[0].notes, "Personal comment");
+        assert!(found("tabby grille comment 35", false));
+        assert!(found("^orange cat", true));
+        assert!(found("#lighting", false));
+        assert!(!found("#tabby", false));
     }
 
     #[test]

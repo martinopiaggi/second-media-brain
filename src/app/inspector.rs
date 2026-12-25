@@ -289,6 +289,14 @@ impl Inspector {
             .when(!tile.tags.is_empty(), |panel| panel.child(self.tag_chips(&tile.tags, cx)))
             .child(self.tag.clone())
             .child(self.notes.clone())
+            .children(tile.fields.iter().map(|(key, value)| {
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .child(heading(key.clone()).px_0())
+                    .child(div().text_sm().text_color(paint(ROW)).child(value.clone()))
+            }))
             .when(!gallery.folders.is_empty(), |panel| {
                 panel.child(heading("Folders").px_0()).child(self.folder_toggles(
                     gallery,
