@@ -66,6 +66,69 @@ class LibrarySkill(unittest.TestCase):
         self.assertEqual((page["total"], page["skipped"]), (1, 0))
         self.assertIsNone(page["results"][0]["file"])
 
+    def changes(self, *rows):
+        path = self.root / "changes.json"
+        path.write_text(json.dumps({"version": 1, "items": rows}), encoding="utf-8")
+        return ["--changes", path]
+
+    def test_preview_apply_and_repeat(self):
+        self.record("A", rating=4, folders=["x"], tags=["Light"], description="source", extra={"x": 1})
+        source = self.root / "files/A.jpg"
+        source.write_bytes(b"original")
+        path = self.items / "A.jpg.json"
+        before = path.read_bytes()
+        args = self.changes({"number": 1, "id": "A", "file": "A.jpg", "notes": "Café at dusk.",
+                             "tags": ["light", " café ", "CAFÉ"]})
+        self.assertEqual(self.run_helper(*args), {"matched": 1, "changes": 1, "written": 0})
+        self.assertEqual(path.read_bytes(), before)
+        self.assertEqual(self.run_helper(*args, "--apply")["written"], 1)
+        saved = path.read_bytes()
+        result = json.loads(saved)
+        self.assertRegex(result.pop("updated"), r"T\d\d:\d\d:\d\d\.\d{3}Z$")
+        self.assertEqual(result, dict(json.loads(before), notes="Café at dusk.", tags=["Light", "café"]))
+        self.assertEqual(self.run_helper(*args, "--apply")["written"], 0)
+        self.assertEqual(path.read_bytes(), saved)
+        self.assertEqual(source.read_bytes(), b"original")
+        self.assertEqual(list(self.items.iterdir()), [path])
+
+    def test_batch_preflight_rejects_conflicts_before_writing(self):
+        self.record("A")
+        self.record("B", notes="private")
+        self.record("C", trashed="2026-04-04T00:00:00.000Z")
+        self.record("D")
+        for name in ("A", "B", "C"):
+            (self.root / "files" / (name + ".jpg")).touch()
+        first = {"id": "A", "file": "A.jpg", "notes": "New note"}
+        second = {"id": "B", "file": "B.jpg", "tags": ["daylight"]}
+        before = {p: p.read_bytes() for p in self.items.iterdir()}
+        for bad in (first, dict(second, notes="Different"), dict(second, file="../B.jpg"),
+                    dict(second, rating=1), dict(second, tags=[None]), dict(second, id="C", file="C.jpg"),
+                    dict(second, id="D", file="D.jpg"), dict(second, id="missing")):
+            with self.subTest(bad=bad):
+                self.run_helper(*self.changes(first, bad), "--apply", success=False)
+        self.run_helper("--apply", success=False)
+        self.run_helper(*self.changes(first), "--apply", "--limit", "1", success=False)
+        self.assertEqual(before, {p: p.read_bytes() for p in self.items.iterdir()})
+        self.assertEqual(self.run_helper(*self.changes(second), "--apply")["written"], 1)
+        self.assertEqual(json.loads((self.items / "B.jpg.json").read_bytes())["notes"], "private")
+
+    def test_edits_reject_links_and_duplicate_ids(self):
+        self.record("A")
+        source = self.root / "files/A.jpg"
+        target = self.items / "A.jpg.json"
+        before = target.read_bytes()
+        args = self.changes({"id": "A", "file": "A.jpg", "tags": ["night"]})
+        try:
+            source.symlink_to(target)
+        except OSError as error:
+            self.skipTest(str(error))
+        self.run_helper(*args, "--apply", success=False)
+        source.unlink()
+        source.touch()
+        self.record("B", id="A")
+        self.assertIn("Duplicate ID", self.run_helper(*args, "--apply", success=False))
+        self.assertEqual(target.read_bytes(), before)
+
     def test_folder_record_and_bounds(self):
         folders = self.root / "metadata/folders"
         folders.mkdir()

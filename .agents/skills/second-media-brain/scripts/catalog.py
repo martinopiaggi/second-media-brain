@@ -1,8 +1,11 @@
 import argparse
+from datetime import datetime, timezone
 import json
 from pathlib import Path
 import re
+import stat
 import sys
+import tempfile
 
 
 def records(root, folders):
@@ -71,22 +74,116 @@ def lookup(args):
     return {"total": total, "skipped": skipped, "results": results}
 
 
+def merge_changes(item, change):
+    if change.get("file") != item["file"]:
+        raise ValueError(f"Filename mismatch: {item['id']}")
+    if set(change) - {"number", "id", "file", "notes", "tags"} or not {"notes", "tags"} & change.keys():
+        raise ValueError("Only notes and tags can be edited")
+    updated = item.copy()
+    if "notes" in change:
+        note = change["notes"]
+        if not isinstance(note, str) or not note.strip():
+            raise ValueError("Expected a non-empty note")
+        if item.get("notes") not in (None, "", note):
+            raise ValueError(f"Existing note differs: {item['id']}")
+        updated["notes"] = note
+    tags = change.get("tags", [])
+    if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
+        raise ValueError("Expected a list of non-empty tags")
+    merged = list(item.get("tags", []))
+    seen = {tag.casefold() for tag in merged}
+    for tag in tags:
+        tag = tag.strip()
+        if tag.casefold() not in seen:
+            merged.append(tag)
+            seen.add(tag.casefold())
+    if merged:
+        updated["tags"] = merged
+    return updated
+
+
+def replace_record(path, original, updated):
+    updated["updated"] = datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
+    data = (json.dumps(updated, ensure_ascii=False, indent=2, allow_nan=False) + "\n").encode()
+    if path.resolve() != path or not path.is_file():
+        raise ValueError(f"Record unavailable: {original['id']}")
+    handle = tempfile.NamedTemporaryFile(dir=path.parent, delete=False)
+    temp = Path(handle.name)
+    try:
+        with handle:
+            handle.write(data)
+        temp.chmod(stat.S_IMODE(path.lstat().st_mode))
+        if path.resolve() != path or json.loads(path.read_bytes()) != original:
+            raise ValueError(f"Record changed during edit: {original['id']}")
+        temp.replace(path)
+        if path.read_bytes() != data:
+            raise ValueError(f"Could not verify edit: {original['id']}")
+    finally:
+        temp.unlink(missing_ok=True)
+
+
+def edit_items(args):
+    root = args.library.resolve(strict=True)
+    batch = json.loads(args.changes.read_text(encoding="utf-8"))
+    if not isinstance(batch, dict) or batch.get("version") != 1 or not isinstance(batch.get("items"), list):
+        raise ValueError("Expected version 1 changes with an items array")
+    pending = {}
+    for change in batch["items"]:
+        key = change.get("id") if isinstance(change, dict) else None
+        if not isinstance(key, str) or not key or key in pending:
+            raise ValueError("Missing or duplicate change ID")
+        pending[key] = change
+    if not pending:
+        raise ValueError("No changes supplied")
+
+    plan = []
+    for pair in records(root, False):
+        if pair is None:
+            raise ValueError("Invalid library record; check the library before editing")
+        path, item = pair
+        change = pending.pop(item["id"], None)
+        if change is None:
+            continue
+        source = root / "files" / path.stem
+        if source.resolve() != source or not source.is_file():
+            raise ValueError(f"Original unavailable: {item['id']}")
+        updated = merge_changes(item, change)
+        if updated != item:
+            plan.append((path, item, updated))
+    if pending:
+        raise ValueError(f"Missing or unavailable item: {next(iter(pending))}")
+    if args.apply:
+        for path, item, updated in plan:
+            replace_record(path, item, updated)
+    return {"matched": len(batch["items"]), "changes": len(plan), "written": len(plan) if args.apply else 0}
+
+
 def main():
-    parser = argparse.ArgumentParser(description="List a page of Second Media Brain records without writing any files.")
+    parser = argparse.ArgumentParser(description="List records or save notes and tags.", allow_abbrev=False)
     parser.add_argument("library", type=Path)
     parser.add_argument("--folders", action="store_true", help="List folders instead of items")
     parser.add_argument("--id", help="Exact item or folder ID")
     parser.add_argument("--folder-id", help="Direct members of this folder")
     parser.add_argument("--tag", help="Exact tag, ignoring case")
-    parser.add_argument("--limit", type=int, default=24)
-    parser.add_argument("--offset", type=int, default=0)
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--offset", type=int)
+    parser.add_argument("--changes", type=Path, help="Preview a JSON batch of notes and tags")
+    parser.add_argument("--apply", action="store_true", help="Write the supplied changes after validation")
     args = parser.parse_args()
-    if args.folders and (args.folder_id or args.tag):
-        parser.error("--folder-id and --tag apply only to items")
-    if not 1 <= args.limit <= 100 or args.offset < 0:
-        parser.error("use --limit 1..100 and --offset >= 0")
+    if args.changes:
+        if args.folders or any(v is not None for v in (args.id, args.folder_id, args.tag, args.limit, args.offset)):
+            parser.error("--changes cannot be combined with lookup options")
+    else:
+        if args.apply:
+            parser.error("--apply requires --changes")
+        if args.folders and (args.folder_id or args.tag):
+            parser.error("--folder-id and --tag apply only to items")
+        args.limit = 24 if args.limit is None else args.limit
+        args.offset = args.offset or 0
+        if not 1 <= args.limit <= 100 or args.offset < 0:
+            parser.error("use --limit 1..100 and --offset >= 0")
     try:
-        print(json.dumps(lookup(args)))
+        print(json.dumps(edit_items(args) if args.changes else lookup(args)))
     except (OSError, ValueError) as error:
         sys.exit(str(error))
 

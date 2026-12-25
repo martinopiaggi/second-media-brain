@@ -71,7 +71,10 @@ Tag and folder membership edits apply additions and removals to the latest recor
 
 **Agent Skill.** Pi discovers [`.agents/skills/second-media-brain/`](../.agents/skills/second-media-brain/) in this project. Use `/reload` in an existing session. For another compatible client or project, copy the **whole** skill directory into its skills folder. The optional library helper requires Python 3.9+ and no packages. The Skill provides instructions, not a filesystem sandbox. To limit access, grant the agent only the export folder, not the library. Hosted models may receive any media you give them.
 
-Example: `/skill:second-media-brain Compare the lighting in /path/to/Selection-abc123. Cite the printed numbers and suggest tags without making changes.`
+- **Review:** `/skill:second-media-brain Compare the lighting in /path/to/Selection-abc123. Cite the printed numbers and suggest tags.`
+- **Save:** `/skill:second-media-brain Inspect the images in the Lighting folder of /path/to/library. Save a visual description in each empty note and add relevant tags.`
+
+An export alone never changes the library. When asked to save, the skill can [preview and apply a batch](../.agents/skills/second-media-brain/references/library.md#save-a-batch) to the specified library. It fills **Add a note** and merges tags without replacing existing notes or editing originals. Close other writers and back up `metadata/` before a bulk edit.
 
 ## Boards
 
