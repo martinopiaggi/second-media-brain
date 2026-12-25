@@ -444,6 +444,7 @@ pub fn create_library(dir: &Path) -> anyhow::Result<PathBuf> {
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     }
     fs::write(root.join("FORMAT.md"), include_str!("../docs/FORMAT.md"))?;
+    fs::write(root.join("AGENTS.md"), include_str!("../docs/library-agents.md"))?;
     Ok(root)
 }
 
@@ -808,6 +809,7 @@ mod tests {
         let empty = dir.path().join("empty");
         assert_eq!(create_library(&empty).unwrap(), empty);
         assert_eq!(fs::read_to_string(empty.join("FORMAT.md")).unwrap(), include_str!("../docs/FORMAT.md"));
+        assert_eq!(fs::read_to_string(empty.join("AGENTS.md")).unwrap(), include_str!("../docs/library-agents.md"));
         assert_eq!(catalog::load(&empty, None).unwrap().tiles.len(), 0);
         assert_eq!(create_library(&empty).unwrap(), empty, "a library is opened as it is");
 
