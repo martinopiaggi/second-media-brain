@@ -16,10 +16,14 @@ app="$stage/$name.app"
 icons="$stage/Brain.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 
-cargo build --locked --release --bin "$bin" --target x86_64-apple-darwin --target aarch64-apple-darwin
-exe="$app/Contents/MacOS/$bin"
-lipo -create "$CARGO_TARGET_DIR"/{x86_64,aarch64}-apple-darwin/release/"$bin" -output "$exe"
-lipo "$exe" -verify_arch x86_64 arm64
+cargo build --locked --release --bins --target x86_64-apple-darwin --target aarch64-apple-darwin
+for program in "$bin" smb; do
+    exe="$app/Contents/MacOS/$program"
+    lipo -create "$CARGO_TARGET_DIR"/{x86_64,aarch64}-apple-darwin/release/"$program" -output "$exe"
+    lipo "$exe" -verify_arch x86_64 arm64
+done
+codesign --force --sign - "$app/Contents/MacOS/smb"
+"$app/Contents/MacOS/smb" --help
 
 for size in 16 32 128 256 512; do
     sips -z "$size" "$size" assets/icons/brain-1024.png --out "$icons/icon_${size}x${size}.png" >/dev/null
@@ -43,7 +47,7 @@ plutil -insert NSHighResolutionCapable -bool YES "$plist"
 plutil -lint "$plist"
 
 codesign --force --sign - "$app"
-codesign --verify --strict --all-architectures "$app"
+codesign --verify --deep --strict --all-architectures "$app"
 archive=Second-Media-Brain-macOS-universal.zip
 ditto -c -k --keepParent "$app" "$stage/$archive"
 mv "$stage/$archive" "$out/$archive"

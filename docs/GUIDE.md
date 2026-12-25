@@ -8,7 +8,7 @@ Use Rust 1.95 or later. Run `cargo run --release --locked` from the repository r
 
 ### Linux
 
-The app supports X11 and Wayland. Install `pkg-config` and the libmpv development package before building to enable video playback. Install FFmpeg for video thumbnails.
+The app supports X11 and Wayland. Install `pkg-config` and the libmpv development package before building to enable video playback. Install FFmpeg for video thumbnails. On Arch Linux x86-64 install the release package with `sudo pacman -U ./second-media-brain-*.pkg.tar.zst`. To package locally run `bash packaging/build-arch.sh` as a regular user with `base-devel`, Rust and the dependencies in `packaging/arch/PKGBUILD`.
 
 ### macOS
 
@@ -31,7 +31,7 @@ Build the x64 installer (or pass `-Arch arm64` after the script name) with the .
 powershell -File packaging/build-installer.ps1
 ```
 
-Open the MSI in `target\installer\`. It installs for the current user and adds a Start menu shortcut. Uninstalling leaves your library and preferences in place. Playback uses Windows Media Engine.
+Open the MSI in `target\installer\` or extract the portable zip beside it. Both include `smb.exe`. Install the matching Rust target (`rustup target add aarch64-pc-windows-msvc` for ARM64) and Visual Studio C++ tools for that architecture before building. It installs for the current user and adds a Start menu shortcut. Uninstalling leaves your library and preferences in place. Playback uses Windows Media Engine.
 
 ## Libraries
 

@@ -1,0 +1,18 @@
+pkgname=second-media-brain
+pkgver=0.1.0
+pkgrel=${BUILD_NUMBER:-1}
+pkgdesc="Local media library and reference boards"
+arch=(x86_64)
+license=(custom)
+depends=(gcc-libs glibc mpv ffmpeg libxcb libxkbcommon-x11 fontconfig wayland vulkan-icd-loader)
+options=(!debug !strip)
+
+package() {
+    local root="$startdir/../.."
+    for bin in second-media-brain smb; do
+        install -Dm755 "$root/target/release/$bin" "$pkgdir/usr/bin/$bin"
+    done
+    install -Dm644 "$root/assets/icons/brain-128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/second-media-brain.png"
+    install -Dm644 "$startdir/second-media-brain.desktop" "$pkgdir/usr/share/applications/second-media-brain.desktop"
+    install -Dm644 "$root/docs/FORMAT.md" "$pkgdir/usr/share/doc/$pkgname/FORMAT.md"
+}
