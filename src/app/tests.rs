@@ -102,6 +102,232 @@ fn a_library_opens_in_the_gallery(cx: &mut TestAppContext) {
     gallery.read_with(cx, |gallery, _| assert!(gallery.selection.is_empty()));
 }
 
+fn tick_metadata(cx: &mut VisualTestContext) {
+    cx.run_until_parked();
+    cx.executor().advance_clock(std::time::Duration::from_millis(450));
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn external_changes_refresh_search_without_losing_selection(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let library = Library::open(dir.path());
+    gallery.update(cx, |g, cx| {
+        g.set_search("lighting".into(), cx);
+        g.select_only("item0", cx);
+    });
+    tick_metadata(cx);
+    let mut record = library.read_item("Alpha 1.jpg").unwrap();
+    record.tags.push("lighting".into());
+    library.update_item(&record).unwrap();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+    loop {
+        tick_metadata(cx);
+        if gallery.read_with(cx, |g, _| g.shown.len() == 1) {
+            break;
+        }
+        assert!(std::time::Instant::now() < deadline, "native metadata watcher missed an atomic edit");
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    gallery.read_with(cx, |g, _| {
+        assert_eq!(g.single().unwrap().tags, ["lighting"]);
+        assert_eq!(g.query.text, "lighting");
+    });
+    library.remove_item(&record.file).unwrap();
+    library.create_item(&item("New", 3)).unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    tick_metadata(cx);
+    gallery.read_with(cx, |g, _| {
+        assert!(g.selection.is_empty());
+        assert!(g.tile("item0").is_none());
+        assert_eq!(g.tile("item2").unwrap().name, "New");
+        assert_eq!(g.query.text, "lighting");
+    });
+}
+
+#[gpui::test]
+fn external_notes_survive_deselection_by_reload_or_delete(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta"]);
+    let library = Library::open(dir.path());
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    for (file, external_trash) in [("Alpha 1.jpg", true), ("Beta 2.jpg", false)] {
+        let mut item = library.read_item(file).unwrap();
+        gallery.update(cx, |g, cx| g.select_only(&item.id, cx));
+        cx.run_until_parked();
+        item.name = "Remote title".into();
+        item.notes = Some("Remote text".into());
+        item.trashed = external_trash.then_some(Millis(456));
+        library.update_item(&item).unwrap();
+        if external_trash {
+            cx.simulate_keystrokes("ctrl-r");
+            tick_metadata(cx);
+        } else {
+            cx.simulate_keystrokes("delete");
+            cx.run_until_parked();
+        }
+        let saved = library.read_item(file).unwrap();
+        assert_eq!(saved.name, item.name);
+        assert_eq!(saved.notes, item.notes);
+        assert!(saved.trashed.is_some());
+        assert!(library.conflicts().unwrap().is_empty());
+    }
+}
+
+#[gpui::test]
+fn empty_trash_only_deletes_the_confirmed_set(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha", "Beta"]);
+    let library = Library::open(dir.path());
+    let trash = |file| {
+        let mut item = library.read_item(file).unwrap();
+        item.trashed = Some(Millis(456));
+        library.update_item(&item).unwrap();
+    };
+    trash("Alpha 1.jpg");
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |g, cx| g.ask_empty_trash(cx));
+    trash("Beta 2.jpg");
+    gallery.update(cx, |g, cx| g.reload_metadata(cx));
+    tick_metadata(cx);
+    gallery.read_with(cx, |g, _| assert_eq!(g.stats.trash, 2));
+    cx.simulate_keystrokes("enter");
+    assert_eq!(library.items().unwrap(), ["Beta 2.jpg"]);
+}
+
+#[gpui::test]
+fn reload_retains_the_last_good_catalog_and_recovers(cx: &mut TestAppContext) {
+    let dir = library(&["Alpha"]);
+    let library = Library::open(dir.path());
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let path = dir.path().join("metadata/items/Alpha 1.jpg.json");
+    std::fs::write(&path, "{").unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    tick_metadata(cx);
+    assert_eq!(names(&gallery, cx), ["Alpha"]);
+    gallery.read_with(cx, |g, _| assert!(g.status.contains("Couldn't reload metadata")));
+    assert_eq!(std::fs::read_to_string(path).unwrap(), "{");
+    library.update_item(&Item { name: "Edited".into(), ..item("Alpha", 1) }).unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    tick_metadata(cx);
+    assert_eq!(names(&gallery, cx), ["Edited"]);
+}
+
+#[gpui::test]
+fn reload_follows_folder_membership_and_open_layouts(cx: &mut TestAppContext) {
+    use second_media_brain::{query::View, store::Store};
+    let dir = pictures(&["Alpha", "Beta"]);
+    let store = Store::open(dir.path());
+    let folder = store.create_folder("Lighting", None).unwrap();
+    let library = Library::open(dir.path());
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update(cx, |g, cx| {
+        g.set_view(View::Folder(folder.id.clone()), cx);
+        g.toggle_board(cx);
+    });
+    let mut saved = board_snapshot(&gallery, cx);
+    saved.mode = "grid".into();
+    library.write_board("Lighting", &saved).unwrap();
+    let mut record = library.read_item("Alpha 1.jpg").unwrap();
+    record.folders.push(folder.id);
+    library.update_item(&record).unwrap();
+    cx.simulate_keystrokes("ctrl-r");
+    tick_metadata(cx);
+    gallery.read_with(cx, |g, cx| {
+        let board = g.board.as_ref().unwrap().read(cx);
+        assert_eq!(board.ids(), ["picture0"]);
+        assert_eq!(board.mode(), super::board::Mode::Grid);
+    });
+    cx.simulate_keystrokes("escape");
+    assert_eq!(library.read_board("Lighting").unwrap(), saved);
+}
+
+#[gpui::test]
+fn export_captures_the_board_selection_not_the_folder_or_later_clicks(cx: &mut TestAppContext) {
+    let dir = color_pictures(&[("Red", [255, 0, 0]), ("Blue", [0, 0, 255]), ("Private", [0, 255, 0])]);
+    let out = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    let mut red = library.read_item("Red.png").unwrap();
+    red.notes = Some("a private note".into());
+    red.url = Some("https://example.org/private".into());
+    red.extra.insert("hidden".into(), true.into());
+    library.update_item(&red).unwrap();
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a b");
+    gallery.update(cx, |g, cx| g.set_selection(["item0".into(), "item1".into()].into(), cx));
+    cx.simulate_keystrokes("ctrl-e");
+    assert!(cx.did_prompt_for_paths());
+    gallery.update(cx, |g, cx| g.select_only("item2", cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    cx.run_until_parked();
+    let path = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
+    let text = std::fs::read_to_string(path.join("manifest.json")).unwrap();
+    let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(manifest["context"], "board");
+    assert_eq!(manifest["items"].as_array().unwrap().len(), 2);
+    for key in ["item2", "Private", "private", "hidden", "Red.png", "url", "notes"] {
+        assert!(!text.contains(key), "leaked {key}");
+    }
+    let first = &manifest["items"][0];
+    assert_eq!(first["number"], 1);
+    assert_eq!(first["id"], "item1");
+    assert!(first["spot"]["w"].as_f64().unwrap() > 0.);
+    assert_eq!(first["preview"], true);
+    let picture = image::open(path.join(first["sheet"].as_str().unwrap())).unwrap().into_rgb8();
+    assert!(picture.get_pixel(picture.width() / 4, 168)[2] > 240);
+    assert!(picture.get_pixel(3 * picture.width() / 4, 168)[0] > 240);
+    assert_eq!(library.read_item("Red.png").unwrap(), red);
+    assert!(library.boards().unwrap().is_empty());
+}
+
+#[gpui::test]
+fn export_rejects_library_destinations_and_newly_trashed_items(cx: &mut TestAppContext) {
+    let dir = color_pictures(&[("Red", [255, 0, 0])]);
+    let out = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-e");
+    cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("files")]));
+    cx.run_until_parked();
+    gallery.read_with(cx, |g, _| assert!(g.status.contains("outside the library")));
+    assert_eq!(std::fs::read_dir(dir.path().join("files")).unwrap().count(), 1);
+    cx.simulate_keystrokes("ctrl-e");
+    let mut red = library.read_item("Red.png").unwrap();
+    red.trashed = Some(Millis(456));
+    library.update_item(&red).unwrap();
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    cx.run_until_parked();
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
+    gallery.read_with(cx, |g, _| assert!(g.status.contains("selection changed")));
+}
+
+#[gpui::test]
+fn paginated_sheets_keep_numbers_when_originals_are_missing(cx: &mut TestAppContext) {
+    let dir = pictures(&["Unsynced"; 17]);
+    let out = tempfile::tempdir().unwrap();
+    let (_root, cx) = open(&dir, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-e");
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    cx.run_until_parked();
+    let path = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(path.join("manifest.json")).unwrap()).unwrap();
+    let last = &manifest["items"][16];
+    assert_eq!(last["number"], 17);
+    assert_eq!(last["preview"], false);
+    assert_eq!(last["sheet"], "sheet-002.jpg");
+    for name in ["sheet-001.jpg", "sheet-002.jpg"] {
+        let sheet = image::open(path.join(name)).unwrap().into_rgb8();
+        assert!(sheet.rows().skip(328).take(32).flatten().any(|pixel| pixel[0] > 225));
+    }
+}
+
 #[gpui::test]
 fn delete_keeps_the_grid_slot_until_the_view_is_empty(cx: &mut TestAppContext) {
     let dir = library(&["Photo A", "Photo B", "Hidden", "Photo C", "Photo D"]);

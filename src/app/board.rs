@@ -152,6 +152,7 @@ pub struct Board {
     wobble: Option<wobble::Wobble>,
     warped: [Vec<Arc<RenderImage>>; 2],
     changed: bool,
+    pub(super) persisted: Option<SavedBoard>,
     planned: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -168,14 +169,6 @@ impl Board {
         place: Place,
         cx: &mut Context<Self>,
     ) -> Self {
-        let saved = saved.unwrap_or_else(|| SavedBoard {
-            mode: if folder.is_some() { Mode::Free } else { Mode::Waterfall }.stored().into(),
-            view: None,
-            spots: BTreeMap::new(),
-            z_order: Vec::new(),
-            extra: Default::default(),
-        });
-        let spots = saved.spots.into_iter().collect();
         let mut subscriptions = vec![cx.observe(&thumbs, |_, _, cx| cx.notify())];
         // Boards are made while the gallery is busy making them, so it isn't read here: the first change compares.
         if let Some(entity) = gallery.upgrade() {
@@ -189,7 +182,7 @@ impl Board {
             images.extend(board.warped.iter_mut().flat_map(|frames| frames.drain(..)));
             board.thumbs.update(cx, |thumbs, _| images.into_iter().for_each(|image| thumbs.discard(image)));
         }));
-        Board {
+        let mut board = Board {
             gallery,
             thumbs,
             place,
@@ -199,18 +192,13 @@ impl Board {
             rating_strength: 100,
             originals: members.into_iter().filter_map(original).collect(),
             revision: 0,
-            mode: Mode::parse(&saved.mode),
-            spots,
-            z_order: saved.z_order,
-            view: saved
-                .view
-                .filter(|v| {
-                    place == Place::Gallery && v.s > 0. && v.s.is_finite() && v.x.is_finite() && v.y.is_finite()
-                })
-                .map(|v| (v.x, v.y, v.s.clamp(MIN_ZOOM, MAX_ZOOM))),
+            mode: Mode::Waterfall,
+            spots: HashMap::new(),
+            z_order: Vec::new(),
+            view: None,
             stage: Bounds::new(Point::default(), size(px(1200.), px(800.))),
             show_selection: true,
-            extra: saved.extra,
+            extra: Default::default(),
             details: HashMap::new(),
             detail_bytes: 0,
             decoding: 0,
@@ -222,8 +210,47 @@ impl Board {
             wobble: None,
             warped: Default::default(),
             changed: false,
+            persisted: None,
             planned: false,
             _subscriptions: subscriptions,
+        };
+        board.load_layout(saved);
+        board
+    }
+
+    pub(super) fn load_layout(&mut self, saved: Option<SavedBoard>) {
+        self.persisted = saved;
+        self.gesture = None;
+        self.wobble = None;
+        self.history = History::default();
+        self.changed = false;
+        if let Some(layout) = &self.persisted {
+            self.mode = Mode::parse(&layout.mode);
+            self.spots = layout.spots.iter().map(|(id, spot)| (id.clone(), *spot)).collect();
+            self.z_order.clone_from(&layout.z_order);
+            self.extra.clone_from(&layout.extra);
+            self.view = layout
+                .view
+                .filter(|v| {
+                    self.place == Place::Gallery && v.s > 0. && v.s.is_finite() && v.x.is_finite() && v.y.is_finite()
+                })
+                .map(|v| (v.x, v.y, v.s.clamp(MIN_ZOOM, MAX_ZOOM)));
+        } else {
+            self.mode = if self.folder.is_some() { Mode::Free } else { Mode::Waterfall };
+            self.spots.clear();
+            self.z_order.clear();
+            self.extra.clear();
+            self.view = None;
+        }
+    }
+
+    pub(super) fn move_to(&mut self, place: Place) {
+        self.place = place;
+        self.show_selection = true;
+        self.gesture = None;
+        self.wobble = None;
+        if place == Place::Window {
+            self.view = None;
         }
     }
 
@@ -276,7 +303,7 @@ impl Board {
         self.mode
     }
 
-    /// The board as it stands, to carry into another window: a board of picked items is saved nowhere else.
+    /// The layout as it stands, including parked images that have not yet been moved.
     pub fn snapshot(&self) -> SavedBoard {
         let mut spots: BTreeMap<_, _> = self.spots.iter().map(|(id, spot)| (id.clone(), *spot)).collect();
         if self.mode == Mode::Free && self.ids.iter().any(|id| !self.spots.contains_key(id)) {
@@ -298,16 +325,20 @@ impl Board {
         }
     }
 
-    /// The board to save, if it changed since it was last saved.
-    pub fn take_changes(&mut self) -> Option<(String, SavedBoard)> {
+    pub(super) fn flush(&mut self, gallery: &mut Gallery) {
+        let Some(id) = self.folder.as_deref() else { return };
         if !self.changed {
-            return None;
+            return;
+        }
+        let next = self.snapshot();
+        match gallery.store.write_board(id, self.persisted.as_ref(), &next) {
+            Ok(()) => self.persisted = Some(next),
+            Err(err) => gallery.status = format!("Couldn't save board: {err:#}").into(),
         }
         self.changed = false;
-        Some((self.folder.clone()?, self.snapshot()))
     }
 
-    fn boxes(&self) -> Vec<Spot> {
+    pub(super) fn boxes(&self) -> Vec<Spot> {
         arrange(
             self.mode,
             &self.ids,
@@ -325,9 +356,9 @@ impl Board {
     }
 
     fn save(&mut self, cx: &mut Context<Self>) {
-        if let Some((folder, board)) = self.take_changes() {
-            let _ = self.gallery.update(cx, |gallery, cx| {
-                gallery.save_board(&folder, &board);
+        if self.folder.is_some() && self.changed {
+            let _ = self.gallery.clone().update(cx, |gallery, cx| {
+                self.flush(gallery);
                 cx.notify();
             });
         }

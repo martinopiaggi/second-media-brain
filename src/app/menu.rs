@@ -47,7 +47,7 @@ pub struct Picker {
 
 pub enum Confirm {
     DeleteForever(Vec<String>),
-    EmptyTrash,
+    EmptyTrash(Vec<String>),
     DeleteFolder(String),
 }
 
@@ -174,6 +174,7 @@ impl Gallery {
                             cx.notify();
                         }
                     }),
+                    action("Reload metadata", "Ctrl+R", |this, _, cx| this.reload_metadata(cx)),
                     action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
                     action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                     Entry::Separator,
@@ -294,6 +295,7 @@ impl Gallery {
             }
             entries.push(action("Copy paths", "Ctrl+C", |this, _, cx| this.copy_paths(cx)));
         }
+        entries.push(action("Export contact sheets…", "Ctrl+E", |this, _, cx| this.export_selection(cx)));
         entries.push(Entry::Separator);
         entries.push(action("Add to folder\u{2026}", "", |this, _, cx| this.open_picker(false, cx)));
         entries.push(action("Move to folder\u{2026}", "", |this, _, cx| this.open_picker(true, cx)));
@@ -588,8 +590,8 @@ impl Gallery {
                 "Their files are removed from disk. This can't be undone.",
                 "Delete forever",
             ),
-            Confirm::EmptyTrash => (
-                format!("Empty the trash ({})?", plural(self.stats.trash)),
+            Confirm::EmptyTrash(ids) => (
+                format!("Empty the trash ({})?", plural(ids.len())),
                 "Their files are removed from disk. This can't be undone.",
                 "Empty trash",
             ),

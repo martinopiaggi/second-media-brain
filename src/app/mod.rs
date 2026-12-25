@@ -1,5 +1,6 @@
 mod board;
 mod colors;
+mod export;
 mod extension;
 mod grid;
 mod imports;
@@ -17,6 +18,7 @@ mod theme;
 mod thumbs;
 mod toolbar;
 mod viewer;
+mod watch;
 
 use std::{
     collections::{HashMap, HashSet},
@@ -79,7 +81,7 @@ pub enum GalleryEvent {
 /// view it belongs to, so the rest of the window isn't drawn again for it.
 pub struct Gallery {
     store: Store,
-    inbox_watch: Option<gpui::Task<()>>,
+    metadata_watch: Option<watch::Watch>,
     pub(super) tiles: Vec<Tile>,
     index: HashMap<String, usize>,
     pub(super) folders: Vec<Folder>,
@@ -173,7 +175,7 @@ impl Gallery {
         let (appearance, problem) = stored_appearance(&store);
         let mut gallery = Gallery {
             store,
-            inbox_watch: None,
+            metadata_watch: None,
             tiles: catalog.tiles,
             index: HashMap::new(),
             folders: catalog.folders,
@@ -222,7 +224,7 @@ impl Gallery {
             _subscriptions: subscriptions,
         };
         gallery.refresh();
-        gallery.watch_inbox(cx);
+        gallery.watch_metadata(window, cx);
         gallery.save_prefs();
         gallery.wear(window);
         // Floating boards close with this window: while it is still open, they can save where they were.
@@ -670,21 +672,13 @@ impl Gallery {
         ids: &[String],
         field: Field,
         done: impl Into<SharedString>,
-        change: impl Fn(&mut Tile),
+        change: impl Fn(&mut Tile) + Sync,
     ) -> bool {
-        let changed: Vec<Tile> = ids
-            .iter()
-            .filter_map(|id| self.tile(id))
-            .map(|tile| {
-                let mut tile = tile.clone();
-                change(&mut tile);
-                tile
-            })
-            .collect();
-        let refs: Vec<&Tile> = changed.iter().collect();
-        if self.report(self.store.save(&refs, field), done).is_none() {
+        let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id)).collect();
+        let result = self.store.save(&tiles, field, change);
+        let Some(changed) = self.report(result, done) else {
             return false;
-        }
+        };
         for tile in changed {
             if let Some(&at) = self.index.get(&tile.id) {
                 self.tiles[at] = tile;
@@ -857,14 +851,15 @@ impl Gallery {
         cx.notify();
     }
 
+    fn ask_empty_trash(&mut self, cx: &mut Context<Self>) {
+        let ids = self.tiles.iter().filter(|tile| tile.trashed.is_some()).map(|tile| tile.id.clone()).collect();
+        self.ask(Confirm::EmptyTrash(ids), cx);
+    }
+
     fn run_confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else { return };
         match confirm {
-            Confirm::DeleteForever(ids) => self.delete_forever(ids, cx),
-            Confirm::EmptyTrash => {
-                let ids = self.tiles.iter().filter(|tile| tile.trashed.is_some()).map(|tile| tile.id.clone()).collect();
-                self.delete_forever(ids, cx);
-            }
+            Confirm::DeleteForever(ids) | Confirm::EmptyTrash(ids) => self.delete_forever(ids, cx),
             Confirm::DeleteFolder(id) => {
                 let ids: Vec<String> = match self.tree.find(&id) {
                     Some(at) => self.tree.subtree(at).into_iter().map(|at| self.folders[at].id.clone()).collect(),
@@ -889,7 +884,12 @@ impl Gallery {
     }
 
     fn delete_forever(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        let doomed: Vec<&Tile> = ids.iter().filter_map(|id| self.tile(id)).collect();
+        let doomed: Vec<&Tile> =
+            ids.iter().filter_map(|id| self.tile(id)).filter(|tile| tile.trashed.is_some()).collect();
+        if doomed.len() != ids.len() {
+            self.status = "The trash changed; select the items again".into();
+            return;
+        }
         let count = doomed.len();
         let result = self.store.delete_forever(&doomed, self.thumbs.read(cx).cache());
         if self.report(result, format!("Deleted {} for good", plural(count))).is_some() {
@@ -931,8 +931,10 @@ impl Gallery {
     pub(super) fn rename_folder(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
         self.renaming = None;
         let name = name.trim();
-        if !name.is_empty() && self.folder(id).is_some_and(|folder| folder.name != name) {
-            let renamed = self.store.rename_folder(id, name);
+        if !name.is_empty()
+            && let Some(before) = self.folder(id).filter(|folder| folder.name != name)
+        {
+            let renamed = self.store.rename_folder(before, name);
             if let Some(name) = self.report(renamed, "Folder renamed")
                 && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
             {
@@ -944,11 +946,11 @@ impl Gallery {
 
     /// Nests the folder in `parent`, or brings it to the top level.
     pub(super) fn move_folder(&mut self, id: &str, parent: Option<String>, cx: &mut Context<Self>) {
-        let current = self.folder(id).and_then(|folder| folder.parent.clone());
-        if current == parent || parent.as_deref() == Some(id) {
+        let Some(before) = self.folder(id) else { return };
+        if before.parent == parent || parent.as_deref() == Some(id) {
             return;
         }
-        if self.report(self.store.set_folder_parent(id, parent.as_deref()), "Folder moved").is_some() {
+        if self.report(self.store.set_folder_parent(before, parent.as_deref()), "Folder moved").is_some() {
             if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
                 folder.parent = parent.clone();
             }
@@ -962,7 +964,8 @@ impl Gallery {
     }
 
     pub(super) fn set_folder_color(&mut self, id: &str, color: Option<&str>, cx: &mut Context<Self>) {
-        if self.report(self.store.set_folder_color(id, color), "Colour saved").is_some()
+        let Some(before) = self.folder(id) else { return };
+        if self.report(self.store.set_folder_color(before, color), "Colour saved").is_some()
             && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
         {
             folder.color = color.map(str::to_string);
@@ -1033,7 +1036,6 @@ impl Gallery {
         self.close_viewer(cx);
         self.thumbs.update(cx, |thumbs, cx| thumbs.switch(&catalog.library, cx));
         self.store = Store::open(&catalog.library);
-        self.watch_inbox(cx);
         self.prefs.library = Some(catalog.library.clone());
         self.save_prefs();
         self.status = format!("Opened {}", catalog.library.display()).into();
@@ -1042,6 +1044,7 @@ impl Gallery {
         if let Some(problem) = problem {
             self.status = problem.into();
         }
+        self.watch_metadata(window, cx);
         self.wear(window);
         self.tiles = catalog.tiles;
         self.folders = catalog.folders;
@@ -1187,18 +1190,20 @@ impl Gallery {
 
     /// Moves the board on screen, or a new one, into a window of its own that floats over other programs.
     pub(super) fn float_board(&mut self, cx: &mut Context<Self>) {
-        let next = match &self.board {
+        let board = match self.board.take() {
             Some(board) => {
-                let board = board.read(cx);
-                let folder = board.folder().map(str::to_owned);
-                let members = self.visual_tiles(board.ids());
-                let saved = board.snapshot();
-                Some(self.make_board(Place::Window, folder, members, Some(saved), cx))
+                self.board_events = None;
+                board.update(cx, |board, _| {
+                    board.flush(self);
+                    board.move_to(Place::Window);
+                });
+                board
             }
-            None => self.board_for_view(Place::Window, cx),
+            None => {
+                let Some(board) = self.board_for_view(Place::Window, cx) else { return };
+                board
+            }
         };
-        let Some(board) = next else { return };
-        self.close_board(cx);
         let view = board.read(cx);
         let title: SharedString = match view.folder().and_then(|id| self.folder(id)) {
             Some(folder) => folder.name.clone().into(),
@@ -1225,20 +1230,14 @@ impl Gallery {
     }
 
     /// Takes a floating board back into this window, as it was left.
-    pub(super) fn dock_board(
-        &mut self,
-        folder: Option<String>,
-        ids: Vec<String>,
-        saved: second_media_brain_core::Board,
-        cx: &mut Context<Self>,
-    ) {
-        if let Some(folder) = &folder
+    pub(super) fn dock_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) {
+        if let Some(folder) = board.read(cx).folder().map(str::to_owned)
             && self.query.view != View::Folder(folder.clone())
         {
-            self.set_view(View::Folder(folder.clone()), cx);
+            self.set_view(View::Folder(folder), cx);
         }
         self.close_board(cx);
-        let board = self.make_board(Place::Gallery, folder, self.visual_tiles(&ids), Some(saved), cx);
+        board.update(cx, |board, _| board.move_to(Place::Gallery));
         self.attach_board(board, cx);
     }
 
@@ -1290,16 +1289,8 @@ impl Gallery {
     fn close_board(&mut self, cx: &mut Context<Self>) {
         self.board_events = None;
         let Some(board) = self.board.take() else { return };
-        if let Some((folder, saved)) = board.update(cx, |board, _| board.take_changes()) {
-            self.save_board(&folder, &saved);
-        }
+        board.update(cx, |board, _| board.flush(self));
         cx.notify();
-    }
-
-    pub(super) fn save_board(&mut self, folder: &str, board: &second_media_brain_core::Board) {
-        if let Err(err) = self.store.write_board(folder, board) {
-            self.status = format!("Couldn't save the board: {err:#}").into();
-        }
     }
 
     // Files.
@@ -1468,6 +1459,8 @@ impl Gallery {
                 "b" if self.viewer.is_none() && !event.is_held => self.toggle_sidebar(cx),
                 "a" if self.viewer.is_none() => self.select_all(cx),
                 "c" => self.copy_paths(cx),
+                "e" if !event.is_held => self.export_selection(cx),
+                "r" if !event.is_held => self.reload_metadata(cx),
                 "t" if keystroke.modifiers.shift && !self.floating.is_empty() => self.take_clicks_back(cx),
                 "o" => self.import_dialog(cx),
                 "v" => self.paste(cx),

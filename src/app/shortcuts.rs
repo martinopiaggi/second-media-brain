@@ -156,6 +156,8 @@ const SHORTCUTS: &[(&str, &str)] = &[
     ("1, 2, 3, 4, 5, 0", "Rate with stars or clear the rating"),
     ("Delete", "Move to the trash; in the trash, delete for good"),
     ("Ctrl+C", "Copy the file paths"),
+    ("Ctrl+E", "Export numbered contact sheets and a selection manifest"),
+    ("Ctrl+R", "Reload library metadata from disk"),
     ("/ or Ctrl+F", "Search; #tag finds tags"),
     ("Alt+R in search", "Toggle regular expressions, e.g. ^sketch.*[0-9]$"),
     ("Ctrl+B", "Show or hide the sidebar"),

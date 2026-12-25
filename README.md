@@ -22,6 +22,8 @@ Create a library in an empty folder or open an existing one. Drop in a few image
 | Search names, notes and tags | **/** |
 | Preview a selection | **Space** |
 | Rate an item or clear its rating | **1–5** or **0** |
+| Export numbered contact sheets and selection metadata | **Ctrl+E** |
+| Reload metadata from disk | **Ctrl+R** |
 | Find any shortcut | **?** |
 
 On macOS, use **Command** instead of **Ctrl**.
@@ -29,5 +31,7 @@ On macOS, use **Command** instead of **Ctrl**.
 ## Your library
 
 Originals live in `files/`. Each has a matching JSON record in `metadata/items/`. Folders and boards reference those originals without copying them. To move or back up a library, copy the whole folder.
+
+For a visual review, [export the selection](docs/GUIDE.md#visual-review) and share only the resulting folder. The optional [read-only Agent Skill](.agents/skills/second-media-brain/SKILL.md) also understands saved libraries. No account, model, or MCP server is required to export.
 
 [Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Project background](https://martino.im)

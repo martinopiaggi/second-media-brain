@@ -1,6 +1,6 @@
 # Desktop guide
 
-[Installation](#installation) · [Libraries](#libraries) · [Gallery](#gallery) · [Boards](#boards) · [Settings](#settings)
+[Installation](#installation) · [Libraries](#libraries) · [Gallery](#gallery) · [Visual review](#visual-review) · [Boards](#boards) · [Settings](#settings)
 
 ## Installation
 
@@ -46,6 +46,12 @@ The second command checks the catalogue without opening a window. With no path, 
 
 A file named `Dune.jpg` lives at `files/Dune.jpg`. Its title, tags, rating and notes live in `metadata/items/Dune.jpg.json`. Changing the title leaves the original filename intact. Importing the same name and contents twice keeps one copy. Different contents get a suffix such as `Dune (2).jpg`. See [Library format](FORMAT.md) for the full layout.
 
+### External edits
+
+While a library is open, the app watches `metadata/` for changes to items, folders, open layouts and appearance. It keeps your filters and surviving selections. Changes wait while you edit a name or note. On network drives or if file notifications fail, use **Second Media Brain → Reload metadata** (**Ctrl+R**). A failed read leaves the last good view in place. Correct the file named in the error and reload.
+
+Tag and folder membership edits apply additions and removals to the latest record. If the same title, note, folder name or layout changed elsewhere, the disk version wins and the app saves a `.sync-conflict-` copy of your draft beside the record for manual review. Stale ratings and trash changes are rejected. This isn't a multi-writer database: avoid simultaneous writes to the same record and close the app for bulk rewrites. See [Library format](FORMAT.md).
+
 ## Gallery
 
 - **Import:** drop files into the gallery or press **Ctrl+O**. **Ctrl+V** accepts copied files, images, direct media links and X posts. The [browser extension](../extension/README.md) saves media into the open library.
@@ -56,6 +62,16 @@ A file named `Dune.jpg` lives at `files/Dune.jpg`. Its title, tags, rating and n
 - **Layout:** choose Grid, Justified or Waterfall. Waterfall can give higher-rated images more space. Adjust the strength in **Settings → On this device**. Zoom with **Ctrl+scroll**, a pinch or **+** and **−**. **Ctrl+0** resets the tile size.
 - **Preview:** press **Space** or double-click. Use the arrows to step through items, drag to pan, scroll to zoom and press **F** to fit. For video, **K** toggles playback and **M** toggles sound.
 - **Trash:** **Delete** moves selected items to Trash. From Trash, restore them or delete them permanently.
+
+## Visual review
+
+1. Select images, GIFs or videos in the gallery or on a docked board. **Ctrl+E** exports those items, or just the current item in preview. You can also right-click the selection and choose **Export contact sheets…**.
+2. Choose a destination **outside the library**. The app creates a fresh `Selection-…` folder there and reveals it when done. Nothing is uploaded. You can delete this folder without affecting the library.
+3. Review the numbered JPEG sheets and `manifest.json` before sharing. They include thumbnails, titles (which may be filenames), tags, ratings, types and stable IDs, not original files, notes, URLs, library paths or search text. A board export includes the layout mode and selected rectangles, even on a temporary board. Video and GIF previews are single frames. A cross means no preview was available.
+
+**Agent Skill.** Pi discovers [`.agents/skills/second-media-brain/`](../.agents/skills/second-media-brain/) in this project. Use `/reload` in an existing session. For another compatible client or project, copy the **whole** skill directory into its skills folder. The optional library helper requires Python 3.9+ and no packages. The Skill provides instructions, not a filesystem sandbox. To limit access, grant the agent only the export folder, not the library. Hosted models may receive any media you give them.
+
+Example: `/skill:second-media-brain Compare the lighting in /path/to/Selection-abc123. Cite the printed numbers and suggest tags without making changes.`
 
 ## Boards
 

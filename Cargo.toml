@@ -16,6 +16,7 @@ gpui = { package = "gpui-pre", version = "=0.3.14" }
 gpui_platform = { package = "gpui-pre-platform", version = "=0.3.14", features = ["font-kit"] }
 image = { version = "0.25.1", default-features = false, features = ["gif", "jpeg", "png", "webp"] }
 memchr = "2"
+notify = "8.2"
 percent-encoding = "2.3"
 rayon = "1.12"
 regex = "1.13"

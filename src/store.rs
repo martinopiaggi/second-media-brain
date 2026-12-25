@@ -19,7 +19,7 @@ use crate::{
 pub const FOLDER_COLORS: [&str; 8] =
     ["#ff6b6b", "#ff9f43", "#feca57", "#1dd1a1", "#48dbfb", "#5b8cff", "#a55eea", "#ff6bcb"];
 
-/// Which part of an item an edit changed: the store writes that part from the tile it is given.
+/// Only this field may change; all other fields come from the latest disk record.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Field {
     Name,
@@ -73,6 +73,16 @@ pub struct Store {
     library: Library,
 }
 
+fn merge_membership(disk: &mut Vec<String>, before: &[String], after: &[String], same: fn(&str, &str) -> bool) {
+    let contains = |list: &[String], value: &str| list.iter().any(|entry| same(entry, value));
+    disk.retain(|entry| !contains(before, entry) || contains(after, entry));
+    for entry in after {
+        if !contains(before, entry) && !contains(disk, entry) {
+            disk.push(entry.clone());
+        }
+    }
+}
+
 impl Store {
     pub fn open(root: &Path) -> Store {
         Store { root: root.to_path_buf(), library: Library::open(root) }
@@ -92,30 +102,87 @@ impl Store {
         Ok(item)
     }
 
-    pub fn save(&self, tiles: &[&Tile], field: Field) -> anyhow::Result<()> {
-        tiles.par_iter().try_for_each(|tile| {
-            let mut item = self.record(tile)?;
-            match field {
-                Field::Name => item.name = tile.name.clone(),
-                Field::Notes => item.notes = (!tile.notes.is_empty()).then(|| tile.notes.clone()),
-                Field::Rating => item.rating = tile.rating.min(5),
-                Field::Tags => item.tags = tile.tags.clone(),
-                Field::Folders => {
-                    item.folders = tile.folders.clone();
-                    if let Some(Value::Object(dates)) = item.extra.get_mut("folderAdded") {
-                        dates.retain(|id, _| item.folders.contains(id));
+    fn keep_conflict(&self, section: &str, id: &str, draft: &impl serde::Serialize) -> anyhow::Result<PathBuf> {
+        use std::io::Write;
+        let dir = self.library.metadata_dir().join(section);
+        fs::create_dir_all(&dir)?;
+        let mut copy =
+            tempfile::Builder::new().prefix(&format!("{id}.sync-conflict-")).suffix(".json").tempfile_in(dir)?;
+        copy.write_all(&second_media_brain_core::to_json(draft)?)?;
+        copy.as_file().sync_all()?;
+        Ok(copy.keep()?.1)
+    }
+
+    pub fn save(&self, tiles: &[&Tile], field: Field, change: impl Fn(&mut Tile) + Sync) -> anyhow::Result<Vec<Tile>> {
+        // Check the whole selection before writing any file. A later I/O failure can still split a batch.
+        let prepared = tiles
+            .par_iter()
+            .map(|&before| -> anyhow::Result<_> {
+                let item = self.record(before)?;
+                let conflict = item.trashed.map(|stamp| stamp.0) != before.trashed
+                    || match field {
+                        Field::Name => item.name != before.name,
+                        Field::Notes => item.notes.as_deref().unwrap_or_default() != before.notes,
+                        Field::Rating => item.rating != before.rating,
+                        _ => false,
+                    };
+                let mut edited = before.clone();
+                change(&mut edited);
+                let mut next = item.clone();
+                match field {
+                    Field::Name => next.name = edited.name,
+                    Field::Notes => next.notes = (!edited.notes.is_empty()).then_some(edited.notes),
+                    Field::Rating => next.rating = edited.rating.min(5),
+                    Field::Tags => {
+                        merge_membership(&mut next.tags, &before.tags, &edited.tags, str::eq_ignore_ascii_case)
                     }
+                    Field::Folders => {
+                        merge_membership(&mut next.folders, &before.folders, &edited.folders, str::eq);
+                        if let Some(Value::Object(dates)) = next.extra.get_mut("folderAdded") {
+                            dates.retain(|id, _| next.folders.contains(id));
+                        }
+                    }
+                    Field::Trashed => next.trashed = edited.trashed.map(Millis),
                 }
-                Field::Trashed => item.trashed = tile.trashed.map(Millis),
-            }
-            item.updated = Millis::now();
-            Ok(self.library.update_item(&item)?)
-        })
+                if conflict {
+                    if matches!(field, Field::Name | Field::Notes) && next != item {
+                        let path = self.keep_conflict("items", &item.id, &next)?;
+                        bail!("{} changed on disk; your draft is in {}", item.file, path.display());
+                    }
+                    bail!("{} changed on disk; reload metadata before editing again", item.file);
+                }
+                Ok((before, item, next))
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
+        prepared
+            .into_par_iter()
+            .map(|(before, original, mut next)| {
+                if self.record(before)? != original {
+                    let path = self.keep_conflict("items", &original.id, &next)?;
+                    bail!("{} changed during the edit; your version is in {}", original.file, path.display());
+                }
+                next.updated = Millis::now();
+                self.library.update_item(&next)?;
+                Ok(Tile::from_item(next, before.file.clone(), before.thumb.clone()))
+            })
+            .collect()
     }
 
     pub fn delete_forever(&self, tiles: &[&Tile], cache: &Cache) -> anyhow::Result<()> {
-        let items = tiles.iter().map(|tile| self.record(tile)).collect::<anyhow::Result<Vec<_>>>()?;
+        let items = tiles
+            .iter()
+            .map(|tile| {
+                let item = self.record(tile)?;
+                if item.trashed.map(|stamp| stamp.0) != tile.trashed {
+                    bail!("{} changed on disk; reload before deleting", item.file);
+                }
+                Ok(item)
+            })
+            .collect::<anyhow::Result<Vec<_>>>()?;
         for item in items {
+            if self.library.read_item(&item.file)? != item {
+                bail!("{} changed during deletion; reload metadata", item.file);
+            }
             let path = self.library.media_path(&item.file)?;
             self.library.remove_item(&item.file)?;
             if let Err(err) = fs::remove_file(&path)
@@ -169,9 +236,14 @@ impl Store {
         Ok(parent)
     }
 
-    pub fn rename_folder(&self, id: &str, name: &str) -> anyhow::Result<String> {
-        let (old, mut folder) = self.folder(id)?;
+    pub fn rename_folder(&self, before: &Folder, name: &str) -> anyhow::Result<String> {
+        let (old, mut folder) = self.folder(&before.id)?;
+        let renamed = folder.name != before.name;
         folder.name = clean_name(name, 80);
+        if renamed {
+            let path = self.keep_conflict("folders", &folder.id, &folder)?;
+            bail!("Folder renamed on disk; your draft is in {}", path.display());
+        }
         let new = names::folder_stem(&self.library, &folder.name, Some(&old))?;
         if old == new {
             self.library.update_folder(&old, &folder)?;
@@ -190,30 +262,35 @@ impl Store {
         Ok(folder.name)
     }
 
-    pub fn set_folder_color(&self, id: &str, color: Option<&str>) -> anyhow::Result<()> {
+    pub fn set_folder_color(&self, before: &Folder, color: Option<&str>) -> anyhow::Result<()> {
         if let Some(color) = color
             && !FOLDER_COLORS.contains(&color)
         {
             bail!("{color} is not a folder colour");
         }
-        let (stem, mut folder) = self.folder(id)?;
+        let (stem, mut folder) = self.folder(&before.id)?;
+        if folder.color != before.color {
+            bail!("Folder colour changed on disk; reload metadata");
+        }
         folder.color = color.map(str::to_string);
         Ok(self.library.update_folder(&stem, &folder)?)
     }
 
     /// Puts the folder inside `parent`, or at the top level. Refuses to put a folder inside itself or its subfolders.
-    pub fn set_folder_parent(&self, id: &str, parent: Option<&str>) -> anyhow::Result<()> {
+    pub fn set_folder_parent(&self, before: &Folder, parent: Option<&str>) -> anyhow::Result<()> {
+        let id = &before.id;
         if let Some(parent) = parent {
             let folders = load_folders(&self.root)?;
-            let mut walk = Some(parent.to_string());
-            while let Some(current) = walk {
-                if current == id {
-                    bail!("a folder can't go inside itself");
-                }
-                walk = folders.iter().find(|folder| folder.id == current).and_then(|folder| folder.parent.clone());
+            let tree = crate::query::Tree::new(&folders);
+            let at = tree.find(parent).context("parent folder no longer exists")?;
+            if folders[at].id == *id || tree.ancestors(at).iter().any(|&i| folders[i].id == *id) {
+                bail!("a folder can't go inside itself");
             }
         }
         let (stem, mut folder) = self.folder(id)?;
+        if folder.parent != before.parent {
+            bail!("Folder moved on disk; reload metadata");
+        }
         folder.parent = parent.map(str::to_string);
         Ok(self.library.update_folder(&stem, &folder)?)
     }
@@ -254,8 +331,22 @@ impl Store {
         self.board_at(&self.folder(id)?.0)
     }
 
-    pub fn write_board(&self, id: &str, board: &Board) -> anyhow::Result<()> {
-        Ok(self.library.write_board(&self.folder(id)?.0, board)?)
+    pub fn write_board(&self, id: &str, before: Option<&Board>, board: &Board) -> anyhow::Result<()> {
+        let (stem, _) = self.folder(id)?;
+        let current = self.board_at(&stem)?;
+        if current.as_ref() == Some(board) {
+            return Ok(());
+        }
+        if current.as_ref() != before {
+            let path = self.keep_conflict("boards", id, board)?;
+            bail!("layout changed on disk; your version is in {}", path.display());
+        }
+        if before.is_none() {
+            self.library.create_board(&stem, board)?;
+        } else {
+            self.library.write_board(&stem, board)?;
+        }
+        Ok(())
     }
 
     pub fn import(&self, source: &Path, folder: Option<&str>) -> anyhow::Result<Option<Tile>> {
@@ -436,22 +527,105 @@ mod tests {
     }
 
     #[test]
+    fn edits_apply_only_the_local_delta_to_external_changes() {
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let mut disk = store.library.read_item("Alpha.jpg").unwrap();
+        disk.tags = vec!["keep".into(), "remove".into()];
+        disk.folders = vec!["a".into(), "b".into()];
+        store.library.update_item(&disk).unwrap();
+        let tile = Tile::from_item(disk.clone(), Some(store.library.media_path(&disk.file).unwrap()), None);
+        disk.notes = Some("other editor".into());
+        disk.tags = vec!["REMOVE".into(), "night".into()];
+        disk.folders = vec!["b".into(), "c".into()];
+        disk.extra.insert("ai".into(), serde_json::json!({"caption":"untouched"}));
+        disk.extra.insert("folderAdded".into(), serde_json::json!({"b":1,"c":2}));
+        store.library.update_item(&disk).unwrap();
+        let changed =
+            store.save(&[&tile], Field::Tags, |t| t.tags = vec!["keep".into(), "Night".into(), "new".into()]).unwrap();
+        assert_eq!(changed[0].tags, ["night", "new"]);
+        assert_eq!(changed[0].notes, "other editor");
+        store.save(&[&tile], Field::Folders, |t| t.folders = vec!["a".into(), "d".into()]).unwrap();
+        let saved = store.library.read_item(&disk.file).unwrap();
+        assert_eq!(saved.folders, ["c", "d"]);
+        assert_eq!(saved.tags, ["night", "new"]);
+        assert_eq!(saved.extra["folderAdded"], serde_json::json!({"c":2}));
+        assert_eq!(saved.extra["ai"], disk.extra["ai"]);
+    }
+
+    #[test]
+    fn a_stale_scalar_stops_the_batch_and_a_restore_stops_deletion() {
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let mut tiles = catalog::load(root.path(), None).unwrap().tiles;
+        let mut item = store.library.read_item("Alpha.jpg").unwrap();
+        item.rating = 3;
+        item.notes = Some("edited".into());
+        item.name = "renamed".into();
+        store.library.update_item(&item).unwrap();
+        for field in [Field::Rating, Field::Name, Field::Notes] {
+            let result = store.save(&[&tiles[0], &tiles[1]], field, |t| {
+                t.rating = 2;
+                t.name = "My title".into();
+                t.notes = "My draft".into();
+            });
+            assert!(result.is_err());
+        }
+        let drafts: Vec<Item> = store
+            .library
+            .conflicts()
+            .unwrap()
+            .iter()
+            .map(|path| serde_json::from_slice(&fs::read(path).unwrap()).unwrap())
+            .collect();
+        assert_eq!(drafts.len(), 2);
+        assert!(drafts.iter().any(|d| d.name == "My title" && d.notes == item.notes));
+        assert!(drafts.iter().any(|d| d.name == item.name && d.notes.as_deref() == Some("My draft")));
+        assert_eq!(store.library.read_item("Beta.jpg").unwrap().rating, 0);
+        let alpha = tiles.iter_mut().find(|t| t.id == item.id).unwrap();
+        alpha.trashed = Some(3);
+        assert!(store.delete_forever(&[alpha], &Cache::new(root.path().join("cache"))).is_err());
+        assert_eq!(store.library.read_item("Alpha.jpg").unwrap(), item);
+    }
+
+    #[test]
+    fn a_conflicting_layout_keeps_both_versions() {
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let folder = store.create_folder("Lighting", None).unwrap();
+        let external = Board {
+            mode: "grid".into(),
+            view: None,
+            spots: Default::default(),
+            z_order: vec![],
+            extra: Default::default(),
+        };
+        let local = Board { mode: "free".into(), ..external.clone() };
+        store.write_board(&folder.id, None, &external).unwrap();
+        assert!(store.write_board(&folder.id, None, &local).is_err());
+        assert_eq!(store.read_board(&folder.id).unwrap(), Some(external));
+        assert_eq!(store.library.boards().unwrap(), ["Lighting"]);
+        let copies = store.library.conflicts().unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(serde_json::from_slice::<Board>(&fs::read(&copies[0]).unwrap()).unwrap(), local);
+    }
+
+    #[test]
     fn edits_round_trip() {
         let dir = metadata_library();
         let root = dir.path();
         let store = Store::open(root);
         let cache = Cache::new(root.join("cache"));
-        let mut tiles = catalog::load(root, None).unwrap().tiles;
-        for tile in &mut tiles {
-            tile.rating = 4;
-            tile.tags = normalize_tags(&["Red".into(), " red ".into(), "blue".into()]);
-        }
+        let tiles = catalog::load(root, None).unwrap().tiles;
         let refs: Vec<&Tile> = tiles.iter().collect();
-        store.save(&refs, Field::Rating).unwrap();
-        store.save(&refs, Field::Tags).unwrap();
+        store.save(&refs, Field::Rating, |tile| tile.rating = 4).unwrap();
+        store
+            .save(&refs, Field::Tags, |tile| {
+                tile.tags = normalize_tags(&["Red".into(), " red ".into(), "blue".into()]);
+            })
+            .unwrap();
         let folder = store.create_folder("Ideas", None).unwrap();
-        tiles[0].folders = vec![folder.id.clone()];
-        store.save(&[&tiles[0]], Field::Folders).unwrap();
+        store.save(&[&tiles[0]], Field::Folders, |tile| tile.folders = vec![folder.id.clone()]).unwrap();
 
         let reloaded = catalog::load(root, None).unwrap();
         assert!(reloaded.tiles.iter().all(|tile| tile.rating == 4 && tile.tags == ["Red", "blue"]));
@@ -481,9 +655,7 @@ mod tests {
         assert_eq!(imported.folders, std::slice::from_ref(&folder.id));
         assert!(second_media_brain_core::is_valid_id(&imported.id));
 
-        let mut trashed = imported.clone();
-        trashed.trashed = Some(5);
-        store.save(&[&trashed], Field::Trashed).unwrap();
+        let trashed = store.save(&[&imported], Field::Trashed, |tile| tile.trashed = Some(5)).unwrap().remove(0);
         let reloaded = catalog::load(root, None).unwrap();
         assert_eq!(reloaded.tiles.iter().find(|tile| tile.id == imported.id).unwrap().trashed, Some(5));
 
@@ -493,11 +665,11 @@ mod tests {
         assert!(!root.join("metadata/items/drop.png.json").exists());
 
         let child = store.create_folder("Child", Some(&folder.id)).unwrap();
-        assert_eq!(store.rename_folder(&child.id, "  Kid / one ").unwrap(), "Kid one");
-        store.set_folder_color(&child.id, Some("#ff6b6b")).unwrap();
-        assert!(store.set_folder_color(&child.id, Some("red; drop table")).is_err());
-        assert!(store.set_folder_parent(&folder.id, Some(&child.id)).is_err());
-        store.set_folder_parent(&child.id, None).unwrap();
+        assert_eq!(store.rename_folder(&child, "  Kid / one ").unwrap(), "Kid one");
+        store.set_folder_color(&child, Some("#ff6b6b")).unwrap();
+        assert!(store.set_folder_color(&child, Some("red; drop table")).is_err());
+        assert!(store.set_folder_parent(&folder, Some(&child.id)).is_err());
+        store.set_folder_parent(&child, None).unwrap();
         let listed = load_folders(root).unwrap();
         let listed = listed.iter().find(|have| have.id == child.id).unwrap();
         assert_eq!(
@@ -512,10 +684,10 @@ mod tests {
             z_order: vec!["a".into()],
             extra: Default::default(),
         };
-        store.write_board(&folder.id, &board).unwrap();
+        store.write_board(&folder.id, None, &board).unwrap();
         assert_eq!(store.read_board(&folder.id).unwrap().unwrap().z_order, ["a"]);
         let other = store.create_folder("Cinema", None).unwrap();
-        store.rename_folder(&folder.id, "Cinema").unwrap();
+        store.rename_folder(&folder, "Cinema").unwrap();
         assert_eq!(store.read_board(&folder.id).unwrap(), Some(board));
         assert_eq!(store.read_board(&other.id).unwrap(), None);
         for kind in ["boards", "folders"] {
@@ -541,11 +713,10 @@ mod tests {
         let store = Store::open(root.path());
         let path = root.path().join("Città  100%.PNG");
         fs::write(&path, b"one").unwrap();
-        let mut first = store.import(&path, None).unwrap().unwrap();
+        let first = store.import(&path, None).unwrap().unwrap();
         let original = root.path().join("files/Città  100%.PNG");
         assert_eq!(first.file.as_ref(), Some(&original));
-        first.name = "Edited title".into();
-        store.save(&[&first], Field::Name).unwrap();
+        store.save(&[&first], Field::Name, |tile| tile.name = "Edited title".into()).unwrap();
         assert!(store.import(&path, None).unwrap().is_none());
         fs::write(&path, b"two").unwrap();
         let second = store.import(&path, None).unwrap().unwrap();
@@ -615,7 +786,7 @@ mod tests {
         let first = store.import(&path, None).unwrap().unwrap();
         store.delete_forever(&[&first], &cache).unwrap();
         let second = store.import(&path, None).unwrap().unwrap();
-        assert!(store.save(&[&first], Field::Rating).is_err());
+        assert!(store.save(&[&first], Field::Rating, |tile| tile.rating = 3).is_err());
         assert!(store.delete_forever(&[&first], &cache).is_err());
         assert!(second.file.unwrap().is_file());
         assert_eq!(store.library.read_item("drop.png").unwrap().id, second.id);

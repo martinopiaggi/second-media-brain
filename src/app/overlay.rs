@@ -27,7 +27,7 @@ const OPACITIES: [f32; 5] = [1., 0.75, 0.5, 0.25, 0.];
 /// window has no frame; its bar shows while the pointer is over it.
 pub struct Overlay {
     gallery: WeakEntity<Gallery>,
-    board: Entity<Board>,
+    pub(super) board: Entity<Board>,
     title: SharedString,
     look: Float,
     /// Clicks fall through the window to the program below. Never remembered: a board that started so would be hard
@@ -215,12 +215,9 @@ impl Overlay {
 
     /// Saves what moved on the board, and how the window was left for the next one.
     fn keep(&mut self, cx: &mut Context<Self>) {
-        let changes = self.board.update(cx, |board, _| board.take_changes());
         let look = self.look.clone();
         let _ = self.gallery.update(cx, |gallery, cx| {
-            if let Some((folder, board)) = changes {
-                gallery.save_board(&folder, &board);
-            }
+            self.board.update(cx, |board, _| board.flush(gallery));
             gallery.remember_float(look, cx);
         });
     }
@@ -243,11 +240,7 @@ impl Overlay {
     /// Puts the board back in the gallery's window, as it is now.
     pub(super) fn dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep(cx);
-        let (folder, ids, snapshot) = {
-            let board = self.board.read(cx);
-            (board.folder().map(str::to_string), board.ids().to_vec(), board.snapshot())
-        };
-        let _ = self.gallery.update(cx, |gallery, cx| gallery.dock_board(folder, ids, snapshot, cx));
+        let _ = self.gallery.update(cx, |gallery, cx| gallery.dock_board(self.board.clone(), cx));
         window.remove_window();
     }
 

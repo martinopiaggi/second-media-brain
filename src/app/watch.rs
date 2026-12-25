@@ -1,0 +1,311 @@
+use std::{
+    collections::HashSet,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use gpui::{AppContext, Context, Entity, Window};
+use notify::{RecursiveMode, Watcher};
+use second_media_brain::{
+    appearance::Appearance,
+    catalog::{self, Catalog, Tile},
+    query::View,
+    store::Store,
+};
+use second_media_brain_core::{Board as Layout, Library};
+
+use super::{Gallery, board::Board, overlay::Overlay};
+
+pub(super) struct Watch {
+    pending: Arc<Mutex<Batch>>,
+    _task: gpui::Task<()>,
+}
+
+#[derive(Default)]
+struct Batch {
+    manual: bool,
+    all: bool,
+    items: HashSet<String>,
+    layouts: bool,
+    settings: bool,
+}
+
+impl Batch {
+    fn empty(&self) -> bool {
+        !self.all && self.items.is_empty() && !self.layouts && !self.settings
+    }
+
+    fn add(&mut self, event: notify::Event) {
+        if event.need_rescan() || event.paths.is_empty() {
+            self.all = true;
+        }
+        for path in event.paths {
+            let Some(name) = path.file_name().and_then(|s| s.to_str()) else { continue };
+            if matches!(name, "items" | "folders" | "boards" | "metadata") {
+                self.all = true;
+            }
+            let Some(stem) = name.strip_suffix(".json") else { continue };
+            if stem.contains(".sync-conflict-") {
+                continue;
+            }
+            match path.parent().and_then(Path::file_name).and_then(|s| s.to_str()) {
+                Some("items") => {
+                    self.items.insert(stem.to_owned());
+                }
+                Some("boards") => self.layouts = true,
+                Some("folders") => self.all = true,
+                Some("metadata") if name == "settings.json" => self.settings = true,
+                _ => {}
+            }
+        }
+    }
+
+    fn read(self, root: &Path, open: Vec<String>) -> anyhow::Result<Update> {
+        let mut update = Update::default();
+        let library = Library::open(root);
+        if !self.all {
+            for name in self.items {
+                let path = library.metadata_dir().join("items").join(format!("{name}.json"));
+                if !path.symlink_metadata().is_ok_and(|m| m.is_file()) {
+                    update.catalog = Some(catalog::load(root, None)?);
+                    update.items.clear();
+                    break;
+                }
+                let item = library.read_item(&name)?;
+                update.items.push(Tile::from_item(item, Some(library.media_path(&name)?), None));
+            }
+        } else {
+            update.catalog = Some(catalog::load(root, None)?);
+        }
+        let store = Store::open(root);
+        if self.all || self.settings {
+            update.appearance = Some(Appearance::from_stored(store.read_appearance()?.as_ref()));
+        }
+        for id in open {
+            let deleted = update.catalog.as_ref().is_some_and(|c| !c.folders.iter().any(|folder| folder.id == id));
+            update.layouts.push(if deleted { None } else { store.read_board(&id)? });
+        }
+        Ok(update)
+    }
+}
+
+#[derive(Default)]
+struct Update {
+    catalog: Option<Catalog>,
+    items: Vec<Tile>,
+    layouts: Vec<Option<Layout>>,
+    appearance: Option<Appearance>,
+}
+
+impl Gallery {
+    pub(super) fn watch_metadata(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let root = self.library_path();
+        let pending = Arc::new(Mutex::new(Batch::default()));
+        let changes = pending.clone();
+        let config = notify::Config::default().with_follow_symlinks(false);
+        let watcher = notify::RecommendedWatcher::new(
+            move |result: notify::Result<notify::Event>| {
+                let mut batch = changes.lock().unwrap();
+                match result {
+                    Ok(event) if event.kind.is_access() => {}
+                    Ok(event) => batch.add(event),
+                    Err(_) => batch.all = true,
+                }
+            },
+            config,
+        )
+        .and_then(|mut watcher| {
+            watcher.watch(&root.join("metadata"), RecursiveMode::Recursive)?;
+            Ok(watcher)
+        });
+        if let Err(err) = &watcher {
+            self.status = format!("Automatic reload unavailable ({err}); use Reload metadata").into();
+        }
+        // Cover edits made between the initial catalogue read and native watch registration.
+        pending.lock().unwrap().all = true;
+        let queued = pending.clone();
+        let task = cx.spawn_in(window, async move |this, cx| {
+            let _watcher = watcher;
+            let mut failed = false;
+            loop {
+                cx.background_executor().timer(Duration::from_millis(400)).await;
+                if queued.lock().unwrap().empty() {
+                    continue;
+                }
+                let state = this.update_in(cx, |gallery, window, cx| {
+                    if gallery.renaming.is_some() || gallery.inspector.read(cx).editing_metadata(window, cx) {
+                        return None;
+                    }
+                    let mut batch = std::mem::take(&mut *queued.lock().unwrap());
+                    batch.all |= failed;
+                    let boards = if batch.all || batch.layouts { gallery.open_layouts(cx) } else { Vec::new() };
+                    Some((batch, gallery.revision, gallery.appearance, boards))
+                });
+                let (batch, revision, appearance, boards) = match state {
+                    Err(_) => return,
+                    Ok(None) => continue,
+                    Ok(Some(state)) => state,
+                };
+                let manual = batch.manual;
+                let path = root.clone();
+                let ids = boards.iter().map(|(_, id, _)| id.clone()).collect();
+                let result = cx.background_spawn(async move { batch.read(&path, ids) }).await;
+                let applied = this.update_in(cx, |gallery, window, cx| {
+                    if gallery.store.root() != root {
+                        return;
+                    }
+                    if gallery.revision != revision
+                        || gallery.appearance != appearance
+                        || gallery.renaming.is_some()
+                        || gallery.inspector.read(cx).editing_metadata(window, cx)
+                    {
+                        gallery.rescan(manual);
+                        return;
+                    }
+                    let update = match result {
+                        Ok(update) => update,
+                        Err(err) => {
+                            failed = true;
+                            gallery.status = format!("Couldn't reload metadata: {err:#}").into();
+                            cx.notify();
+                            return;
+                        }
+                    };
+                    if !gallery.apply_items(update.catalog, update.items, cx) {
+                        gallery.rescan(manual);
+                        return;
+                    }
+                    if manual || failed {
+                        gallery.status = "Metadata reloaded".into();
+                        cx.notify();
+                    }
+                    failed = false;
+                    if let Some(appearance) = update.appearance
+                        && appearance != gallery.appearance
+                    {
+                        gallery.appearance = appearance;
+                        gallery.wear(window);
+                        cx.notify();
+                    }
+                    for ((board, _, before), layout) in boards.into_iter().zip(update.layouts) {
+                        if before == layout || board.read(cx).persisted != before {
+                            continue;
+                        }
+                        if board.read(cx).is_dragging() {
+                            gallery.rescan(false);
+                            continue;
+                        }
+                        board.update(cx, |board, cx| {
+                            board.flush(gallery);
+                            board.load_layout(layout);
+                            cx.notify();
+                        });
+                        cx.notify();
+                    }
+                });
+                if applied.is_err() {
+                    break;
+                }
+            }
+        });
+        self.metadata_watch = Some(Watch { pending, _task: task });
+    }
+
+    fn open_layouts(&self, cx: &mut Context<Self>) -> Vec<(Entity<Board>, String, Option<Layout>)> {
+        let mut boards: Vec<_> = self.board.iter().cloned().collect();
+        for window in &self.floating {
+            let _ = window.update(cx, |view, _, cx| {
+                if let Ok(overlay) = view.downcast::<Overlay>() {
+                    boards.push(overlay.read(cx).board.clone());
+                }
+            });
+        }
+        boards
+            .into_iter()
+            .filter_map(|entity| {
+                let board = entity.read(cx);
+                let id = board.folder()?.to_owned();
+                let before = board.persisted.clone();
+                Some((entity, id, before))
+            })
+            .collect()
+    }
+
+    fn rescan(&self, manual: bool) {
+        if let Some(watch) = &self.metadata_watch {
+            let mut batch = watch.pending.lock().unwrap();
+            batch.manual |= manual;
+            batch.all = true;
+        }
+    }
+
+    pub(super) fn reload_metadata(&mut self, cx: &mut Context<Self>) {
+        self.rescan(true);
+        self.status = "Reloading metadata…".into();
+        cx.notify();
+    }
+
+    // Item edits are common, including our own. Only rescan the catalogue for structural changes.
+    fn apply_items(&mut self, catalog: Option<Catalog>, mut items: Vec<Tile>, cx: &mut Context<Self>) -> bool {
+        let mut forgotten = Vec::new();
+        if let Some(mut catalog) = catalog {
+            for tile in &mut catalog.tiles {
+                tile.thumb = self.tile(&tile.id).and_then(|old| old.thumb.clone());
+            }
+            if self.tiles == catalog.tiles && self.folders == catalog.folders {
+                return true;
+            }
+            let ids: HashSet<_> = catalog.tiles.iter().map(|item| &item.id).collect();
+            forgotten.extend(self.tiles.iter().filter(|item| !ids.contains(&item.id)).map(|item| item.id.clone()));
+            if self.folders != catalog.folders && matches!(self.confirm, Some(super::Confirm::DeleteFolder(_))) {
+                self.confirm = None;
+                self.status = "Folders changed on disk; review them before deleting".into();
+            }
+            let received =
+                catalog.tiles.iter().filter(|t| t.source == "telegram" && !self.index.contains_key(&t.id)).count();
+            if received > 0 {
+                self.status = format!("Received {} from Telegram", super::theme::plural(received)).into();
+            }
+            self.tiles = catalog.tiles;
+            self.folders = catalog.folders;
+        } else {
+            for tile in &mut items {
+                let Some(old) = self.tile(&tile.id) else {
+                    return false;
+                };
+                if old.file != tile.file {
+                    return false;
+                }
+                tile.thumb.clone_from(&old.thumb);
+            }
+            if items.iter().all(|tile| self.tile(&tile.id) == Some(tile)) {
+                return true;
+            }
+            for tile in items {
+                let at = self.index[&tile.id];
+                self.tiles[at] = tile;
+            }
+        }
+        if !forgotten.is_empty() {
+            self.thumbs.update(cx, |thumbs, _| thumbs.forget(&forgotten));
+        }
+        self.refresh();
+        let trash = self.query.view == View::Trash;
+        self.selection.retain(|id| self.tiles[self.index[id]].trashed.is_some() == trash);
+        if self.anchor.as_ref().is_some_and(|id| !self.selection.contains(id)) {
+            self.anchor = None;
+        }
+        if let Some(viewer) = &self.viewer
+            && !self.selection.contains(viewer.read(cx).id())
+        {
+            self.close_viewer(cx);
+        }
+        if self.board.as_ref().and_then(|b| b.read(cx).folder()).is_some_and(|id| !self.folder_ids.contains(id)) {
+            self.close_board(cx);
+        }
+        self.index_colors(cx);
+        cx.notify();
+        true
+    }
+}

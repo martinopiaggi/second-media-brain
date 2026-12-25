@@ -28,13 +28,14 @@ pub struct Inspector {
     /// The item whose name and notes the fields hold.
     editing: Option<String>,
     editing_folder: Option<String>,
+    dirty: HashSet<Fields>,
     /// Whether the previewed item had a sharp thumbnail at the last look, to redraw only when it gets one.
     previewed: bool,
     details_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
 enum Fields {
     Name,
     Notes,
@@ -77,10 +78,15 @@ impl Inspector {
             folder_name,
             editing: None,
             editing_folder: None,
+            dirty: HashSet::new(),
             previewed: false,
             details_open: false,
             _subscriptions: subscriptions,
         }
+    }
+
+    pub(super) fn editing_metadata(&self, window: &Window, cx: &gpui::App) -> bool {
+        [&self.name, &self.notes, &self.folder_name].iter().any(|field| field.read(cx).is_focused(window))
     }
 
     fn input(&self, field: Fields) -> &Entity<TextInput> {
@@ -137,6 +143,9 @@ impl Inspector {
     }
 
     fn commit(&mut self, field: Fields, cx: &mut Context<Self>) {
+        if !self.dirty.remove(&field) {
+            return;
+        }
         let Some(gallery) = self.gallery.upgrade() else { return };
         let text = self.input(field).read(cx).text().to_string();
         match (field, self.editing.clone(), self.editing_folder.clone()) {
@@ -154,7 +163,12 @@ impl Inspector {
     fn on_input(&mut self, field: Fields, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gallery) = self.gallery.upgrade() else { return };
         match (field, event) {
-            (_, InputEvent::Edited) => return,
+            (_, InputEvent::Edited) => {
+                if field != Fields::Tag {
+                    self.dirty.insert(field);
+                }
+                return;
+            }
             (Fields::Tag, InputEvent::Submitted) => {
                 let tag = self.tag.read(cx).text().to_string();
                 self.tag.update(cx, |input, cx| input.set_text("", cx));
@@ -169,6 +183,7 @@ impl Inspector {
             }
             (_, InputEvent::Submitted | InputEvent::Blurred) => self.commit(field, cx),
             (_, InputEvent::Cancelled) => {
+                self.dirty.remove(&field);
                 self.editing.take();
                 self.editing_folder.take();
                 self.sync(window, cx);
@@ -519,7 +534,7 @@ impl Inspector {
                     "empty-trash",
                     "Empty trash",
                     cx.listener(|this, _, _, cx| {
-                        this.with_gallery(cx, |gallery, cx| gallery.ask(Confirm::EmptyTrash, cx));
+                        this.with_gallery(cx, |gallery, cx| gallery.ask_empty_trash(cx));
                     }),
                 ))
             })

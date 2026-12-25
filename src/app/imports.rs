@@ -39,50 +39,6 @@ impl Progress {
 }
 
 impl Gallery {
-    /// Acknowledgement removes the manifest after both the media and the JSON are in place.
-    pub(super) fn watch_inbox(&mut self, cx: &mut Context<Self>) {
-        self.inbox_watch = None;
-        let root = self.library_path();
-        let Some(inbox) = root.parent().map(|dir| dir.join("telegram-inbox")) else { return };
-        if !inbox.is_dir() {
-            return;
-        }
-        self.inbox_watch = Some(cx.spawn(async move |this, cx| {
-            let mut last = None;
-            loop {
-                cx.background_executor().timer(std::time::Duration::from_secs(5)).await;
-                let (dir, library) = (inbox.clone(), root.clone());
-                let changes = cx
-                    .background_executor()
-                    .spawn(async move {
-                        let stamp = dir.metadata().ok()?.modified().ok()?;
-                        if Some(stamp) == last {
-                            return None;
-                        }
-                        let mut tiles = second_media_brain::catalog::load(&library, None).ok()?.tiles;
-                        tiles.retain(|tile| tile.source == "telegram");
-                        Some((stamp, tiles))
-                    })
-                    .await;
-                let Some((stamp, mut tiles)) = changes else { continue };
-                last = Some(stamp);
-                if this
-                    .update(cx, |gallery, cx| {
-                        tiles.retain(|tile| !gallery.index.contains_key(&tile.id));
-                        if tiles.is_empty() || gallery.store.root() != root {
-                            return;
-                        }
-                        let status = format!("Received {} from Telegram", plural(tiles.len()));
-                        gallery.finish_import(tiles, status, cx);
-                    })
-                    .is_err()
-                {
-                    break;
-                }
-            }
-        }));
-    }
-
     /// Ctrl+V: copied files are imported, a copied picture becomes an item, and the pictures, GIFs and videos that
     /// links in copied text lead to are downloaded.
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
@@ -224,7 +180,7 @@ impl Gallery {
     pub(super) fn finish_import(&mut self, tiles: Vec<Tile>, status: String, cx: &mut Context<Self>) {
         self.status = status.into();
         if !tiles.is_empty() {
-            self.tiles.extend(tiles);
+            self.tiles.extend(tiles.into_iter().filter(|tile| !self.index.contains_key(&tile.id)));
             self.refresh();
             self.index_colors(cx);
         }
