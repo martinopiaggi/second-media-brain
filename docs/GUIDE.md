@@ -73,8 +73,11 @@ Tag and folder membership edits apply additions and removals to the latest recor
 
 - **Review:** `/skill:second-media-brain Compare the lighting in /path/to/Selection-abc123. Cite the printed numbers and suggest tags.`
 - **Save:** `/skill:second-media-brain Inspect the images in the Lighting folder of /path/to/library. Save a visual description in each empty note and add relevant tags.`
+- **Organize:** `/skill:second-media-brain In /path/to/library, add the images tagged night to the existing Lighting folder. Keep other memberships.`
 
-An export alone never changes the library. When asked to save, the skill can [preview and apply a batch](../.agents/skills/second-media-brain/references/library.md#save-a-batch) to the specified library. It fills **Add a note** and merges tags without replacing existing notes or editing originals. Close other writers and back up `metadata/` before a bulk edit.
+With filesystem access, agents can [edit JSON directly](../.agents/skills/second-media-brain/references/library.md#direct-edits), including custom fields, ratings, folder membership and saved board layouts. The optional Python helper can also [preview and apply notes and tags](../.agents/skills/second-media-brain/references/library.md#save-a-batch). Close other writers and back up `metadata/` before bulk edits.
+
+An export is a snapshot, not a live connection. Current selections, unsaved boards and window state aren't in the library. Use the app to export a selection or control the interface.
 
 ## Boards
 

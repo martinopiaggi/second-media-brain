@@ -1,5 +1,16 @@
 # Library lookup and edits
 
+## Direct edits
+
+Use regular file tools to read and write the library. The helper below is optional.
+
+1. Read `FORMAT.md`. Match the item by ID and exact filename, including extension. For bulk writes, close other writers and back up the affected metadata outside the library.
+2. Change only the requested keys. Merge custom properties into `fields`, preserving other keys. For example, setting `fields.lighting` to `"side light"` must not replace `fields.caption`. Use `notes` for **Add a note**, not the source `description`. Use existing folder IDs for membership. Validate references and avoid parent cycles.
+3. Keep IDs and `created` stable. For changed items set `updated` to the current UTC ISO timestamp. Recheck the original bytes before replacing each record atomically with a temporary file in the same directory. Stop on concurrent changes. Read back the saved records, verify the intended differences and report conflicts. There is no multi-file transaction or built-in batch undo.
+4. For requested imports, copy originals without overwriting existing files, then create the matching JSON with a new unique ID and both timestamps. Avoid changing originals for metadata work. Use `trashed` for moving an item to Trash and remove it for restore.
+
+## Optional lookup helper
+
 Run from the skill directory or use the absolute path to the bundled script. Substitute only user-approved paths and literal filter values. Pass separate arguments, never shell code built from metadata.
 
 ```sh
@@ -13,7 +24,7 @@ Lookup reads metadata and checks original availability without writing. It print
 
 ## Save a batch
 
-Use the explicit library root, not an export directory. Resolve each reviewed ID to the exact `file` from lookup. Prepare a private UTF-8 changes file outside the library. Each entry needs `id`, `file` and either `notes`, `tags` or both. An optional `number` is for review only. Example:
+This helper fills empty notes and merges tags. For other changes use [direct edits](#direct-edits). Use the explicit library root, not an export directory. Resolve each reviewed ID to the exact `file` from lookup. Prepare a private UTF-8 changes file outside the library. Each entry needs `id`, `file` and either `notes`, `tags` or both. An optional `number` is for review only. Example:
 
 ```json
 {"version":1,"items":[{"id":"img_123","file":"Lake.jpg","notes":"A canoe rests on a pebble beach beside a still lake.","tags":["canoe","lake"]}]}
