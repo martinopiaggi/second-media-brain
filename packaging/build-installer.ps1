@@ -1,10 +1,12 @@
-# Builds the release binary and packs it into target/installer/Second-Media-Brain-<version>-x64.msi.
+# Build the app for x64 or ARM64, with a portable archive and per-user installer.
 #
 #   powershell -File packaging/build-installer.ps1
 #
 # Needs the Rust toolchain and the .NET SDK. WiX is a
 # repo-local dotnet tool (.config/dotnet-tools.json), restored into the user's NuGet cache; nothing is installed
 # system-wide.
+param([ValidateSet('x64', 'arm64')][string]$Arch = 'x64')
+
 $ErrorActionPreference = 'Stop'
 $env:DOTNET_CLI_TELEMETRY_OPTOUT = '1'
 $env:DOTNET_NOLOGO = '1'
@@ -17,21 +19,28 @@ function Invoke-Native([scriptblock]$Command) {
 $root = Split-Path -Parent $PSScriptRoot
 Push-Location $root
 try {
-    Invoke-Native { cargo build --release --locked }
+    $target = if ($Arch -eq 'arm64') { 'aarch64-pc-windows-msvc' } else { 'x86_64-pc-windows-msvc' }
+    Invoke-Native { cargo build --release --locked --bin second-media-brain --target $target }
 
     $metadata = cargo metadata --no-deps --format-version 1 | ConvertFrom-Json
     $version = $metadata.packages | Where-Object name -eq 'second-media-brain' | ForEach-Object version
     if (-not $version) { throw 'Could not read the second-media-brain version from cargo metadata.' }
-    $exe = Join-Path $metadata.target_directory 'release/second-media-brain.exe'
+    $release = Join-Path $metadata.target_directory "$target/release"
+    $exe = Join-Path $release 'second-media-brain.exe'
+    $bytes = [IO.File]::ReadAllBytes($exe)
+    $machine = [BitConverter]::ToUInt16($bytes, [BitConverter]::ToInt32($bytes, 60) + 4)
+    $expected = if ($Arch -eq 'arm64') { 0xAA64 } else { 0x8664 }
+    if ($machine -ne $expected) { throw "Unexpected architecture: $exe" }
+    $installerDir = Join-Path $metadata.target_directory 'installer'
+    New-Item -ItemType Directory -Force $installerDir | Out-Null
+    Compress-Archive -Path $exe -DestinationPath "$installerDir/Second-Media-Brain-$Arch-portable.zip" -Force
 
     # The tool manifest names no package source, and a clean machine may have none configured.
     Invoke-Native { dotnet tool restore --add-source https://api.nuget.org/v3/index.json }
 
-    $installerDir = Join-Path $metadata.target_directory 'installer'
-    New-Item -ItemType Directory -Force $installerDir | Out-Null
-    $msi = Join-Path $installerDir "Second-Media-Brain-$version-x64.msi"
+    $msi = Join-Path $installerDir "Second-Media-Brain-$Arch.msi"
     Invoke-Native {
-        dotnet tool run wix build -arch x64 -o $msi `
+        dotnet tool run wix build -arch $Arch -o $msi `
             -d "Version=$version" `
             -d "ExePath=$exe" `
             -d "IconPath=$root/assets/icons/second-media-brain.ico" `

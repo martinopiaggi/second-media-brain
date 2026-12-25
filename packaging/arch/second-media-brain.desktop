@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Second Media Brain
+Comment=Browse local media and arrange reference boards
+Exec=second-media-brain
+Icon=second-media-brain
+Terminal=false
+Categories=Graphics;Photography;
+StartupWMClass=second-media-brain
