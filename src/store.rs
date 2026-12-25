@@ -7,6 +7,7 @@ use std::{
 
 use anyhow::{Context, bail};
 use rayon::prelude::*;
+pub use second_media_brain_core::kind_of;
 use second_media_brain_core::{Board, Folder as FolderRecord, Item, Library, Millis};
 use serde_json::{Map, Value};
 
@@ -396,6 +397,7 @@ impl Store {
             name: clean_name(&new.name, 120),
             kind: kind.to_string(),
             file,
+            compact: true,
             mime: new.mime,
             width: new.width.or(measured.map(|(width, _)| width)),
             height: new.height.or(measured.map(|(_, height)| height)),
@@ -453,15 +455,6 @@ fn is_empty(dir: &Path) -> anyhow::Result<bool> {
         Ok(mut entries) => Ok(entries.next().is_none()),
         Err(err) if err.kind() == io::ErrorKind::NotFound => Ok(true),
         Err(err) => Err(err).with_context(|| format!("reading {}", dir.display())),
-    }
-}
-
-pub fn kind_of(ext: &str) -> &'static str {
-    match ext {
-        "gif" => "gif",
-        "jpg" | "jpeg" | "png" | "webp" | "bmp" | "avif" | "heic" | "heif" | "tif" | "tiff" => "image",
-        "mp4" | "mov" | "webm" | "mkv" | "avi" | "m4v" => "video",
-        _ => "file",
     }
 }
 
@@ -525,6 +518,33 @@ mod tests {
         let path = dir.join("drop.png");
         image::RgbaImage::from_pixel(4, 2, image::Rgba([1, 2, 3, 255])).save(&path).unwrap();
         path
+    }
+
+    #[test]
+    fn editing_a_minimal_record_keeps_its_added_date_and_only_writes_edits() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path());
+        let items = store.library.metadata_dir().join("items");
+        fs::create_dir_all(&items).unwrap();
+        let path = items.join("Frame.2.JPG.json");
+        let added = "2021-01-01T00:00:00.000Z";
+        let record = serde_json::json!({"id": "frame", "created": added, "updated": added});
+        fs::write(&path, record.to_string()).unwrap();
+        let tile = catalog::load(root.path(), None).unwrap().tiles.remove(0);
+        assert_eq!((tile.name.as_str(), tile.kind.as_str()), ("Frame.2", "image"));
+        assert_eq!(tile.file, Some(root.path().join("files/Frame.2.JPG")));
+        let edited = store.save(&[&tile], Field::Notes, |t| t.notes = "Keep".into()).unwrap();
+        let saved: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+        assert_ne!(saved["updated"], added);
+        assert_eq!(
+            saved,
+            serde_json::json!({
+                "id": "frame", "created": added, "updated": saved["updated"], "notes": "Keep"
+            })
+        );
+        assert_eq!(edited, catalog::load(root.path(), None).unwrap().tiles);
+        store.save(&[&edited[0]], Field::Name, |t| t.name = "New title".into()).unwrap();
+        assert_eq!(store.library.read_item("Frame.2.JPG").unwrap().name, "New title");
     }
 
     #[test]
@@ -706,6 +726,23 @@ mod tests {
         let stored = store.read_appearance().unwrap().unwrap();
         assert_eq!(appearance::Appearance::from_stored(Some(&stored)).scheme, appearance::Scheme::Light);
         assert_eq!((stored["scheme"].as_str(), stored["accent"].as_str()), (Some("light"), Some("#010203")));
+    }
+
+    #[test]
+    fn imports_omit_redundant_keys_but_keep_measurements_and_source() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path());
+        let tile = store.import(&png(root.path()), None).unwrap().unwrap();
+        let path = root.path().join("metadata/items/drop.png.json");
+        let record: Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            record,
+            serde_json::json!({
+                "id": tile.id, "created": Millis(tile.created), "updated": Millis(tile.created),
+                "width": 4, "height": 2, "size": tile.size, "source": "upload"
+            })
+        );
+        assert_eq!(catalog::load(root.path(), None).unwrap().tiles, [tile]);
     }
 
     #[test]

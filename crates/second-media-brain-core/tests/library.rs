@@ -127,6 +127,37 @@ fn metadata_cannot_point_to_another_original() {
 }
 
 #[test]
+fn compact_records_require_both_dates_and_never_redirect_the_original() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    let items = dir.path().join("metadata/items");
+    fs::create_dir_all(&items).unwrap();
+    let path = items.join("loop.mp4.json");
+    let date = "2026-01-01T00:00:00.000Z";
+    let record = serde_json::json!({"id":"clip", "created":date, "updated":date});
+    for key in ["id", "created", "updated"] {
+        let mut incomplete = record.clone();
+        incomplete.as_object_mut().unwrap().remove(key);
+        fs::write(&path, incomplete.to_string()).unwrap();
+        assert!(library.read_item("loop.mp4").is_err(), "missing {key}");
+    }
+    for file in ["", "../loop.mp4", "other.mp4"] {
+        let mut wrong = record.clone();
+        wrong["file"] = file.into();
+        fs::write(&path, wrong.to_string()).unwrap();
+        assert!(library.read_item("loop.mp4").is_err(), "{file:?}");
+    }
+    fs::write(&path, record.to_string()).unwrap();
+    let mut clip = library.read_item("loop.mp4").unwrap();
+    assert_eq!(clip.kind, "video");
+    clip.kind = "gif".into();
+    clip.source = "x".into();
+    clip.extra.insert("future".into(), serde_json::json!({"nested": true}));
+    library.update_item(&clip).unwrap();
+    assert_eq!(library.read_item("loop.mp4").unwrap(), clip);
+}
+
+#[test]
 fn a_damaged_file_names_itself() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());

@@ -32,7 +32,7 @@ Each changed record gets a UTC `updated` timestamp, an atomic replacement and a 
 
 ## Record layout
 
-- `metadata/items/<filename>.json` describes `files/<filename>`, including the extension. `file` must exactly match the filename. `name` is only a display title. Use only regular files under the approved root. Skip symlinks, path traversal, `.sync-conflict-` copies and records with a `trashed` timestamp. Missing originals may still be syncing.
+- `metadata/items/<filename>.json` describes `files/<filename>`, including the extension. Only `id`, `created` and `updated` are required for an item. If present, `file` must exactly match the filename. Use the filename from lookup for changes even if the record omits `file`. `name` is only a display title. Use only regular files under the approved root. Skip symlinks, path traversal, `.sync-conflict-` copies and records with a `trashed` timestamp. Missing originals may still be syncing.
 - `id` is permanent. `folders` contains folder IDs; `tags` contains strings. `rating` ranges from 0 (unrated) to 5. Notes and source information are private; omit them unless needed and explicitly requested.
 - `metadata/folders/<label>.json` defines a folder. Resolve it by ID, not title. `parent` refers to another folder ID. Ask which one if multiple folders have the requested name.
 - `metadata/boards/<label>.json` uses the folder record's **exact filename** when present. Intersect `spots` and `zOrder` with current non-trashed members; stale positions are retained by design. Only use `spots` for `mode: free`. In `grid` or `masonry` mode the saved spots may be from an earlier arrangement. `view` is the camera. Temporary boards and current selections exist only in the app; request an export.

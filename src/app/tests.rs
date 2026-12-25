@@ -12,6 +12,7 @@ fn item(name: &str, created: i64) -> Item {
         name: name.into(),
         kind: "bookmark".into(),
         file: format!("{name} {created}.jpg"),
+        compact: false,
         mime: None,
         width: None,
         height: None,

@@ -7,7 +7,7 @@ use serde::{Serialize, de::DeserializeOwned};
 
 use crate::{
     atomic,
-    model::{Board, Folder, Item, Settings},
+    model::{Board, Folder, Item, ItemRecord, Settings},
 };
 
 #[derive(Debug, thiserror::Error)]
@@ -55,8 +55,9 @@ impl Library {
     }
 
     pub fn read_item(&self, file: &str) -> Result<Item> {
-        let item: Item = read(&self.path("items", file)?)?;
+        let mut item: Item = read(&self.path("items", file)?)?;
         valid_id(&item.id)?;
+        item.resolve(file);
         if item.file != file {
             return Err(Error::Mismatch(file.into()));
         }
@@ -65,12 +66,12 @@ impl Library {
 
     pub fn create_item(&self, item: &Item) -> Result<()> {
         valid_id(&item.id)?;
-        create(&self.path("items", &item.file)?, item)
+        create(&self.path("items", &item.file)?, &ItemRecord(item))
     }
 
     pub fn update_item(&self, item: &Item) -> Result<()> {
         valid_id(&item.id)?;
-        write(&self.path("items", &item.file)?, item)
+        write(&self.path("items", &item.file)?, &ItemRecord(item))
     }
 
     pub fn remove_item(&self, file: &str) -> Result<()> {

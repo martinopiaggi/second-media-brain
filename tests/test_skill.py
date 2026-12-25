@@ -19,7 +19,9 @@ class LibrarySkill(unittest.TestCase):
         (self.root / "files").mkdir()
 
     def record(self, name, **fields):
-        data = {"id": name, "file": name + ".jpg", "name": name, "type": "image", **fields}
+        date = "2021-01-01T00:00:00.000Z"
+        data = {"id": name, "file": name + ".jpg", "name": name, "type": "image",
+                "created": date, "updated": date, **fields}
         (self.items / (name + ".jpg.json")).write_text(json.dumps(data), encoding="utf-8")
 
     def run_helper(self, *args, success=True):
@@ -30,6 +32,22 @@ class LibrarySkill(unittest.TestCase):
         self.assertNotEqual(result.returncode, 0)
         self.assertEqual(result.stdout, "")
         return result.stderr
+
+    def test_minimal_record_keeps_its_added_date_and_uses_the_sidecar_filename(self):
+        record = {"id": "a", "created": "2022-01-01T00:00:00.000Z", "updated": "2022-01-01T00:00:00.000Z"}
+        path = self.items / "Frame.2.JPG.json"
+        path.write_text(json.dumps(record))
+        (self.root / "files/Frame.2.JPG").touch()
+        entry = self.run_helper()["results"][0]
+        self.assertEqual((entry["file"], entry["name"], entry["type"]), ("Frame.2.JPG", "Frame.2", "image"))
+        wrong = self.changes({"id": "a", "file": "other.jpg", "notes": "wrong"})
+        self.run_helper(*wrong, "--apply", success=False)
+        self.assertEqual(json.loads(path.read_bytes()), record)
+        args = self.changes({"id": "a", "file": entry["file"], "notes": "New note"})
+        self.assertEqual(self.run_helper(*args, "--apply")["written"], 1)
+        saved = json.loads(path.read_bytes())
+        self.assertNotEqual(saved["updated"], record["updated"])
+        self.assertEqual(saved, dict(record, updated=saved["updated"], notes="New note"))
 
     def test_scoped_read_only_page(self):
         self.record("A", tags=["Light"], folders=["x"])
@@ -46,10 +64,11 @@ class LibrarySkill(unittest.TestCase):
     def test_malformed_missing_conflicts_and_duplicates(self):
         self.record("a")
         self.record("escape", file="../secret")
+        self.record("no_date", created=None)
         self.record("a.sync-conflict-copy", id="a")
         (self.items / "partial.json").write_text("{")
         page = self.run_helper()
-        self.assertEqual((page["total"], page["skipped"]), (1, 2))
+        self.assertEqual((page["total"], page["skipped"]), (1, 3))
         self.assertIsNone(page["results"][0]["file"])
         self.record("other", id="a")
         self.assertIn("Duplicate ID", self.run_helper(success=False))
@@ -84,8 +103,10 @@ class LibrarySkill(unittest.TestCase):
         self.assertEqual(self.run_helper(*args, "--apply")["written"], 1)
         saved = path.read_bytes()
         result = json.loads(saved)
-        self.assertRegex(result.pop("updated"), r"T\d\d:\d\d:\d\d\.\d{3}Z$")
-        self.assertEqual(result, dict(json.loads(before), notes="Café at dusk.", tags=["Light", "café"]))
+        self.assertRegex(result["updated"], r"T\d\d:\d\d:\d\d\.\d{3}Z$")
+        original = json.loads(before)
+        self.assertNotEqual(result["updated"], original["updated"])
+        self.assertEqual(result, dict(original, updated=result["updated"], notes="Café at dusk.", tags=["Light", "café"]))
         self.assertEqual(self.run_helper(*args, "--apply")["written"], 0)
         self.assertEqual(path.read_bytes(), saved)
         self.assertEqual(source.read_bytes(), b"original")

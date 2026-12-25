@@ -209,6 +209,7 @@ pub(crate) mod tests {
             name: name.into(),
             kind: "image".into(),
             file: format!("{name}.jpg"),
+            compact: false,
             mime: None,
             width: None,
             height: None,

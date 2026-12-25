@@ -8,6 +8,17 @@ import sys
 import tempfile
 
 
+def media_type(filename):
+    ext = Path(filename).suffix.lower()
+    if ext == ".gif":
+        return "gif"
+    if ext in {".jpg", ".jpeg", ".png", ".webp", ".bmp", ".avif", ".heic", ".heif", ".tif", ".tiff"}:
+        return "image"
+    if ext in {".mp4", ".mov", ".webm", ".mkv", ".avi", ".m4v"}:
+        return "video"
+    return "file"
+
+
 def records(root, folders):
     directory = root / "metadata" / ("folders" if folders else "items")
     if directory.resolve() != directory:
@@ -20,13 +31,20 @@ def records(root, folders):
             continue
         try:
             record = json.loads(path.read_text(encoding="utf-8"))
-            if not isinstance(record, dict) or not isinstance(record.get("name"), str):
+            if not isinstance(record, dict) or not isinstance(record.get("name", ""), str):
                 raise ValueError
             key = record.get("id")
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", key):
                 raise ValueError
-            if not folders:
-                if record.get("file") != path.stem or "\\" in path.stem:
+            if folders:
+                if "name" not in record:
+                    raise ValueError
+            else:
+                for field in ("created", "updated"):
+                    stamp = record.get(field)
+                    if not isinstance(stamp, str) or datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is None:
+                        raise ValueError
+                if record.get("file", path.stem) != path.stem or "\\" in path.stem or path.stem in {".", ".."}:
                     raise ValueError
                 for field in ("tags", "folders"):
                     values = record.get(field, [])
@@ -62,20 +80,20 @@ def lookup(args):
         total += 1
         if total <= args.offset or len(results) >= args.limit:
             continue
-        result = {"id": item["id"], "name": item["name"]}
+        result = {"id": item["id"], "name": item.get("name") or Path(path.stem).stem}
         if args.folders:
             result.update(parent=item.get("parent"), record=path.name)
         else:
             source = root / "files" / path.stem
             available = source.is_file() and source.resolve() == source
-            result.update(type=item.get("type"), rating=item.get("rating", 0), tags=item.get("tags", []),
-                          file=path.stem if available else None)
+            result.update(type=item.get("type") or media_type(path.stem), rating=item.get("rating", 0),
+                          tags=item.get("tags", []), file=path.stem if available else None)
         results.append(result)
     return {"total": total, "skipped": skipped, "results": results}
 
 
-def merge_changes(item, change):
-    if change.get("file") != item["file"]:
+def merge_changes(item, change, filename):
+    if change.get("file") != filename:
         raise ValueError(f"Filename mismatch: {item['id']}")
     if set(change) - {"number", "id", "file", "notes", "tags"} or not {"notes", "tags"} & change.keys():
         raise ValueError("Only notes and tags can be edited")
@@ -147,7 +165,7 @@ def edit_items(args):
         source = root / "files" / path.stem
         if source.resolve() != source or not source.is_file():
             raise ValueError(f"Original unavailable: {item['id']}")
-        updated = merge_changes(item, change)
+        updated = merge_changes(item, change, path.stem)
         if updated != item:
             plan.append((path, item, updated))
     if pending:
