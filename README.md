@@ -32,6 +32,6 @@ On macOS, use **Command** instead of **Ctrl**.
 
 Originals live in `files/`. Each has a matching JSON record in `metadata/items/`. Folders and boards reference those originals without copying them. To move or back up a library, copy the whole folder.
 
-For a visual review, [export the selection](docs/GUIDE.md#visual-review) and share only the resulting folder. The optional [Agent Skill](.agents/skills/second-media-brain/SKILL.md) can also save visual descriptions as searchable notes and add tags when you give it access to a library and request edits. No account, model, or MCP server is required to export.
+For a visual review, [export the selection](docs/GUIDE.md#visual-review) and share only the resulting folder. The optional [Agent Skill](.agents/skills/second-media-brain/SKILL.md) can prepare [reviewable batches](docs/GUIDE.md#review-and-undo-changes) of searchable captions and subjects, separate from your own notes and tags. Use the desktop dialog or the bundled `smb` CLI to preview, apply or undo. No account, model, or MCP server is required to export.
 
 [Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Project background](https://martino.im)

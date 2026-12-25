@@ -1,4 +1,5 @@
 [package]
+default-run = "second-media-brain"
 name = "second-media-brain"
 version = "0.1.0"
 description = "Local media library and reference boards for images, GIFs and videos"

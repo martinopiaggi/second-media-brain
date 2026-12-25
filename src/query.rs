@@ -293,6 +293,7 @@ impl Word {
             Word::Pattern(pattern) => {
                 let fields = [tile.name.as_str(), &tile.notes, &tile.ext, &tile.text, &tile.author];
                 fields.into_iter().chain(tile.tags.iter().map(String::as_str))
+                    .chain(tile.fields.iter().map(|(_, value)| value.as_str()))
                     .chain(tile.url.as_deref())
                     .filter(|s| !s.is_empty())
                     .any(|s| pattern.is_match(s))
@@ -304,6 +305,7 @@ impl Word {
             Word::Text(text) => {
                 tile.name.to_lowercase().contains(text)
                     || tile.notes.to_lowercase().contains(text)
+                    || tile.fields.iter().any(|(_, value)| value.to_lowercase().contains(text))
                     || tile.about.contains(text)
                     || tile.ext == *text
                     || tile.tags.iter().any(|tag| tag.to_lowercase().contains(text))

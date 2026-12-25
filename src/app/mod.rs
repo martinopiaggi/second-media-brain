@@ -9,6 +9,7 @@ mod inspector;
 mod menu;
 mod overlay;
 mod prefs;
+mod review;
 mod root;
 mod settings;
 mod shortcuts;
@@ -118,6 +119,7 @@ pub struct Gallery {
     confirm: Option<Confirm>,
     /// Settings, or another dialog over the window.
     dialog: Option<AnyView>,
+    saving_batch: bool,
     zoom_save: Option<gpui::Task<()>>,
     /// The status line's message, and when it was last seen to change: it fades after a while.
     status_seen: SharedString,
@@ -204,6 +206,7 @@ impl Gallery {
             picker: None,
             confirm: None,
             dialog: None,
+            saving_batch: false,
             zoom_save: None,
             status_seen: SharedString::default(),
             status_timer: None,
@@ -1366,6 +1369,9 @@ impl Gallery {
     }
 
     fn dismiss(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.saving_batch {
+            return true;
+        }
         let open = self.menu.is_some() || self.picker.is_some() || self.confirm.is_some() || self.dialog.is_some();
         self.menu = None;
         self.dialog = None;

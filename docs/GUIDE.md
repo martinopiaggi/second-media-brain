@@ -25,7 +25,7 @@ Unzip the archive in `target/installer/` and drag **Second Media Brain.app** int
 
 ### Windows
 
-Build the x64 installer with the .NET SDK and the Visual Studio C++ build tools:
+Build the x64 installer (or pass `-Arch arm64` after the script name) with the .NET SDK and the Visual Studio C++ build tools:
 
 ```powershell
 powershell -File packaging/build-installer.ps1
@@ -72,9 +72,30 @@ Tag and folder membership edits apply additions and removals to the latest recor
 **Agent Skill.** Pi discovers [`.agents/skills/second-media-brain/`](../.agents/skills/second-media-brain/) in this project. Use `/reload` in an existing session. For another compatible client or project, copy the **whole** skill directory into its skills folder. The optional library helper requires Python 3.9+ and no packages. The Skill provides instructions, not a filesystem sandbox. To limit access, grant the agent only the export folder, not the library. Hosted models may receive any media you give them.
 
 - **Review:** `/skill:second-media-brain Compare the lighting in /path/to/Selection-abc123. Cite the printed numbers and suggest tags.`
-- **Save:** `/skill:second-media-brain Inspect the images in the Lighting folder of /path/to/library. Save a visual description in each empty note and add relevant tags.`
+- **Save:** `/skill:second-media-brain Inspect unclassified images in the Lighting folder of /path/to/library. Save searchable captions and subjects without changing my notes or tags.`
 
-An export alone never changes the library. When asked to save, the skill can [preview and apply a batch](../.agents/skills/second-media-brain/references/library.md#save-a-batch) to the specified library. It fills **Add a note** and merges tags without replacing existing notes or editing originals. Close other writers and back up `metadata/` before a bulk edit.
+### Review and undo changes
+
+The app does not generate captions or send anything to a model. A person or a vision agent can prepare a [changes file](FORMAT.md#changes-version-1). Choose **Second Media Brain → Review changes…** to see a random sample with before/after values, page through all edits or reshuffle. Discard closes the preview without modifying the proposal or library. Check warnings before applying: repeated, very short or generic captions and a large number of new terms are heuristics, not proof of quality. **Undo last batch…** previews a reversal, including for CLI edits.
+
+### Headless workflow
+
+Build with `cargo build --locked --release --bin smb`. Use the resulting `target/release/smb` (Windows: `smb.exe`; macOS bundle: `Contents/MacOS/smb`). Run from the library root or put `--library PATH` before the command. An explicit path takes priority over `SECOND_MEDIA_BRAIN_LIBRARY`, then the working directory. Close other writers and back up metadata before bulk edits.
+
+```sh
+smb init-guides
+smb audit
+smb review --unclassified --folder Lighting --since 7d --limit 64 --out /private/output
+smb apply changes.json --dry-run
+smb apply changes.json
+smb undo --dry-run
+```
+
+New libraries include `AGENTS.md` and `FORMAT.md`. `init-guides` installs missing guides without overwriting existing ones. Review selects active images newest first; `--folder` matches one exact folder name, `--folder-id` resolves ambiguity and `--since` uses import time (days, UTC date or ISO timestamp). Use `--offset` to page a fixed selection, not a shrinking queue. The output parent must exist outside the library. The manifest contains filenames; keep it private.
+
+`--unclassified` means missing or blank [caption field](FORMAT.md#custom-fields-and-vocabulary), not empty notes. Add `--skip-noted` to exclude images already annotated in personal notes. To move a former notes/tags batch into fields, use `smb separate ORIGINAL.json --dry-run` with that exact changes file. It refuses mismatches and occupied destinations. Nothing migrates automatically.
+
+`smb audit` shows term counts and suggests aliases. Review these yourself, add only the mappings you want to `metadata/vocabulary.json`, then preview `smb normalize --dry-run`. This includes personal tags. For apply, separate, normalize and undo, remove `--dry-run` to save. Warnings require explicit `--allow-warnings`. Repeat the preview to verify. Use `smb undo BATCH-ID` for a specific batch or `smb undo` for the latest outstanding batch. These operations are atomic per file, not across the whole library. See [the skill](../.agents/skills/second-media-brain/references/library.md#save-a-batch) for the review process.
 
 ## Boards
 

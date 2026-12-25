@@ -443,7 +443,7 @@ pub fn create_library(dir: &Path) -> anyhow::Result<PathBuf> {
     {
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
     }
-    fs::write(root.join("FORMAT.md"), include_str!("../docs/FORMAT.md"))?;
+    crate::batch::install_guides(&root)?;
     Ok(root)
 }
 

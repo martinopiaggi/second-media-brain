@@ -1,7 +1,7 @@
 ---
 name: second-media-brain
 description: Review Second Media Brain selections, contact sheets, local libraries and boards. Compare images, find references, suggest groupings, or save requested visual descriptions and tags to the library.
-compatibility: Uses local JSON and JPEGs. Visual judgments require image input. The library helper needs Python 3.9+ (standard library only).
+compatibility: Uses local JSON and JPEGs. Visual judgments require image input. Use the native smb CLI for batches; the optional lookup helper needs Python 3.9+ (standard library only).
 ---
 
 # Second Media Brain
@@ -18,12 +18,12 @@ Use the smallest source the user authorized. A selection export is **not** permi
 
 Read [Library lookup and edits](references/library.md) for the helper, filters and saved boards. Use an explicit library root. Filter locally before showing a small shortlist to a vision model. If the task needs the originals, verify access and resolve by ID, never by display name.
 
-## Save notes and tags when requested
+## Save metadata when requested
 
 A request to save or apply descriptions or tags to a specified library authorizes those edits. For comparisons, suggestions or export-only reviews, return proposals instead. If the target library or scope is unclear, ask before writing.
 
 1. Match the reviewed pixels to each item by permanent ID and exact filename. Never use filename guesses or generic placeholders. Skip unavailable previews unless you can inspect the authorized original.
-2. Put visual descriptions in `notes` (the inspector’s **Add a note** field), not `description`. Reuse existing tags where appropriate. Preserve original media, existing notes, source metadata and unrelated fields.
+2. Use the library’s configurable `fields` for captions and subjects by default. Keep `notes` (**Add a note**) and `tags` for personal input unless specifically requested. Never replace source `description`. Use `smb audit` to reuse terms; check aliases and field names in `metadata/vocabulary.json`. Preserve original media and unrelated fields.
 3. Follow [Save a batch](references/library.md#save-a-batch) to preview, apply and verify. Report actual writes, unchanged items and any conflicts. Never claim an export changed the library.
 
 ## Return reviewable results

@@ -247,6 +247,38 @@ fn reload_follows_folder_membership_and_open_layouts(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn review_discard_apply_search_and_undo(cx: &mut TestAppContext) {
+    let dir = color_pictures(&[("Red", [255, 0, 0]), ("Blue", [0, 0, 255])]);
+    let changes = dir.path().join("changes.json");
+    std::fs::write(&changes, r#"{"version":1,"items":[{"id":"item0","file":"Red.png","fields":{"caption":"Vermilion paint fills a rectangular frame.","subjects":["paint"]}}]}"#).unwrap();
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    let library = Library::open(dir.path());
+    for action in ["batch-discard", "batch-apply"] {
+        gallery.update(cx, |g, cx| g.review_changes(false, cx));
+        cx.simulate_path_prompt_response(|_| Some(vec![changes.clone()]));
+        cx.run_until_parked();
+        assert!(library.read_item("Red.png").unwrap().extra.is_empty());
+        click_on(cx, action);
+        tick_metadata(cx);
+    }
+    let item = library.read_item("Red.png").unwrap();
+    assert!(item.notes.is_none() && item.tags.is_empty());
+    assert_eq!(item.extra["fields"]["subjects"][0], "paint");
+    gallery.update(cx, |g, cx| {
+        g.set_search("vermilion".into(), cx);
+        assert_eq!(g.shown.len(), 1);
+        g.review_changes(true, cx);
+    });
+    cx.run_until_parked();
+    click_on(cx, "batch-apply");
+    tick_metadata(cx);
+    assert!(library.read_item("Red.png").unwrap().extra.is_empty());
+    gallery.read_with(cx, |g, _| assert!(g.shown.is_empty()));
+}
+
+#[gpui::test]
 fn export_captures_the_board_selection_not_the_folder_or_later_clicks(cx: &mut TestAppContext) {
     let dir = color_pictures(&[("Red", [255, 0, 0]), ("Blue", [0, 0, 255]), ("Private", [0, 255, 0])]);
     let out = tempfile::tempdir().unwrap();

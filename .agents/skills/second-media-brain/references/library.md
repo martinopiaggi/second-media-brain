@@ -13,22 +13,24 @@ Lookup reads metadata and checks original availability without writing. It print
 
 ## Save a batch
 
-Use the explicit library root, not an export directory. Resolve each reviewed ID to the exact `file` from lookup. Prepare a private UTF-8 changes file outside the library. Each entry needs `id`, `file` and either `notes`, `tags` or both. An optional `number` is for review only. Example:
+Use a trusted `smb` binary with the explicit library root. `smb --library PATH audit` shows term counts and possible aliases. For the requested scope, use `smb --library PATH review --unclassified --limit 64 --out /private/output`. Add `--folder NAME`, `--since 7d` or `--skip-noted` as appropriate. Inspect the numbered sheets yourself. Export does not classify images.
+
+Prepare a private UTF-8 changes file outside the library. Copy each exact ID, filename and, when available, `updated` from the manifest. Use the returned caption and subjects field names. Other keys in `fields` are user-defined. Example:
 
 ```json
-{"version":1,"items":[{"id":"img_123","file":"Lake.jpg","notes":"A canoe rests on a pebble beach beside a still lake.","tags":["canoe","lake"]}]}
+{"version":1,"items":[{"id":"img_123","file":"Lake.jpg","fields":{"caption":"A canoe rests on a pebble beach beside a still lake.","subjects":["canoe","lake"]}}]}
 ```
 
 Preview first. Check that `matched` and `changes` agree with the requested scope. For bulk edits, close other writers and back up `metadata/` outside the library before applying. Run the second command only for requested edits:
 
 ```sh
-python3 -I scripts/catalog.py '/path/to/library' --changes '/path/to/changes.json'
-python3 -I scripts/catalog.py '/path/to/library' --changes '/path/to/changes.json' --apply
+smb --library '/path/to/library' apply '/path/to/changes.json' --dry-run
+smb --library '/path/to/library' apply '/path/to/changes.json'
 ```
 
-The helper validates the batch before writing. It fills empty notes, adds tags without case-insensitive duplicates and preserves source `description` and unknown fields. A different existing note, duplicate ID, filename mismatch, missing original or unavailable item stops the batch. Resolve conflicts with the user; don't force an overwrite.
+Review samples against the pixels. Investigate duplicate, generic and vocabulary warnings; never bypass them automatically. The CLI fills empty fields, merges subjects and keeps personal notes and tags unless explicitly supplied. A different existing note, duplicate ID, filename mismatch, missing original or unavailable item stops the batch. Resolve conflicts with the user; don't force an overwrite.
 
-Each changed record gets a UTC `updated` timestamp, an atomic replacement and a read-back check. The batch is not a transaction: on error, earlier writes may have succeeded. Repeat the preview to verify `changes: 0` or identify remaining work. Use **Ctrl+R** in the app if the view is stale.
+Each changed record gets a UTC `updated` timestamp, an atomic replacement and a read-back check. The batch is not a transaction: on error, earlier writes may have succeeded. Repeat the preview to verify `changes: 0` or identify remaining work. Use **Ctrl+R** in the app if the view is stale. Verify a search and the inspector. Use `smb --library PATH undo ID --dry-run` before a requested reversal. The older Python `--changes` option is for notes and tags only and has no batch history; prefer the native CLI.
 
 ## Record layout
 

@@ -175,6 +175,8 @@ impl Gallery {
                         }
                     }),
                     action("Reload metadata", "Ctrl+R", |this, _, cx| this.reload_metadata(cx)),
+                    action("Review changes…", "", |this, _, cx| this.review_changes(false, cx)),
+                    action("Undo last batch…", "", |this, _, cx| this.review_changes(true, cx)),
                     action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
                     action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                     Entry::Separator,
