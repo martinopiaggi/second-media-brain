@@ -11,11 +11,12 @@
 For local packaging, install [cargo-about](https://github.com/EmbarkStudios/cargo-about) 0.9.3 and run from the project root:
 
 ```sh
+mkdir -p target
 cargo fetch --locked
 cargo about generate --frozen --fail -c packaging/about.toml packaging/notices.hbs -o target/NOTICE.txt
 ```
 
-Create `target/` first if necessary. Regenerate after dependency changes. The release workflow generates the file once for all desktop targets from the locked crates. It is installed beside the Windows executable, in the macOS app’s `Contents/Resources` and under `/usr/share/licenses/second-media-brain` on Arch. Check for missing copyright information in crates that ship without license texts. The extension and Agent Skill do not link the Rust dependencies.
+Regenerate after dependency changes. The release workflow generates the file once for all desktop targets from the locked crates. It is installed beside the Windows executable, in the macOS app’s `Contents/Resources` and under `/usr/share/licenses/second-media-brain` on Arch. Check for missing copyright information in crates that ship without license texts. The extension and Agent Skill do not link the Rust dependencies.
 
 ## Candidate builds
 

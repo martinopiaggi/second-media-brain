@@ -82,7 +82,7 @@ Tag and folder membership edits apply additions and removals to the latest recor
 
 ## Gallery
 
-Filtering or searching removes hidden items from the gallery selection. Ratings, exports and Trash apply to what remains selected. Boards have their own selection; preview actions target the current item. If saving an edit fails, correct the problem and retry, or press Escape in the field to discard the draft.
+Filtering or searching removes hidden items from the gallery selection. Ratings, exports and Trash apply to what remains selected. Boards have their own selection; preview actions target the current item. Large rating changes save in the background. You can browse while they finish; wait before editing items, closing the window or switching libraries. If saving text fails, correct the problem and retry, or press Escape in the field to discard the draft.
 
 - **Import:** drop files into the gallery or press **Ctrl+O**. **Ctrl+V** accepts copied files, images, direct media links and X posts. The [browser extension](../extension/README.md) saves media into the open library.
 - **Organize:** drag items onto a folder or tag. Drag a folder onto another to nest it, or onto **Folders** to move it to the top level. Double-click a folder to rename it.

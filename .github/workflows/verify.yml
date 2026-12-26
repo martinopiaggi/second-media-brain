@@ -18,6 +18,9 @@ jobs:
         with:
           fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
       - run: bash packaging/verify.sh scripts
   rust:
     name: Rust ${{ matrix.check }}

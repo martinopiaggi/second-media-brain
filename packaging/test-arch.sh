@@ -18,4 +18,5 @@ command -v xdg-open ffmpeg
 # A portal with a file chooser: the app's file and folder dialogs come from it.
 grep -l 'org.freedesktop.impl.portal.FileChooser' /usr/share/xdg-desktop-portal/portals/*.portal
 test -f /usr/share/applications/second-media-brain.desktop
+test -s /usr/share/licenses/second-media-brain/NOTICE.txt
 second-media-brain docs/library-format/example --check | grep '^catalog: 3 items '
