@@ -1,8 +1,8 @@
 use std::collections::HashSet;
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
-    Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
+    AnyElement, ClickEvent, ClipboardItem, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight,
+    MouseButton, MouseDownEvent, ObjectFit, Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
 };
 use second_media_brain::{
     catalog::Tile,
@@ -36,6 +36,8 @@ pub struct Inspector {
     pub(super) drafts: Drafts,
     previewed: Option<gpui::ImageId>,
     details_open: bool,
+    /// The tag whose × is held down, and the selection it was pressed for.
+    removing: Option<(String, HashSet<String>)>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -85,6 +87,7 @@ impl Inspector {
             drafts: Drafts::default(),
             previewed: None,
             details_open: false,
+            removing: None,
             _subscriptions: subscriptions,
         }
     }
@@ -610,24 +613,84 @@ impl Inspector {
         }
     }
 
+    /// A chip's name shows everything with that tag; only its × takes the tag off the selection.
     fn tag_chips(&self, tags: &[String], cx: &Context<Self>) -> Div {
+        let selected = read(&self.gallery, cx).map_or(0, |gallery| gallery.selection.len());
+        let from = if selected == 1 { "this item".to_string() } else { format!("{selected} selected items") };
         div().flex().flex_row().flex_wrap().gap(px(4.)).children(tags.iter().enumerate().map(|(index, tag)| {
-            let remove = tag.clone();
+            let (show, press, remove) = (tag.clone(), tag.clone(), tag.clone());
+            // Named by tag, not by place: a click must not end on the chip that took another's place.
+            let id = |part: &'static str| ElementId::from((ElementId::from(part), tag.clone()));
             div()
-                .id(("chip", index))
-                .px(px(7.))
-                .py(px(2.))
+                .flex()
+                .max_w_full()
                 .corner(10.)
                 .bg(paint(ACTIVE))
                 .text_xs()
-                .cursor_pointer()
-                .hover(|style| style.bg(paint(DANGER_SOFT)))
-                .tooltip(hint(format!("Remove #{tag}")))
-                .child(format!("{tag}  \u{00d7}"))
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    this.with_gallery(cx, |gallery, cx| gallery.remove_tag(&remove, cx));
-                }))
+                .child(
+                    div()
+                        .id(id("tag-show"))
+                        .debug_selector(move || format!("tag-show-{index}"))
+                        .min_w_0()
+                        .truncate()
+                        .pl(px(7.))
+                        .pr(px(4.))
+                        .py(px(2.))
+                        .corner(10.)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(fade(ACCENT, 0.24)))
+                        .tooltip(hint(format!("Show items tagged #{tag}")))
+                        .child(tag.clone())
+                        .on_click(cx.listener(move |this, _, window, cx| this.show_tag(&show, window, cx))),
+                )
+                .child(
+                    div()
+                        .id(id("tag-remove"))
+                        .debug_selector(move || format!("tag-remove-{index}"))
+                        .flex()
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .w(px(22.))
+                        .corner(10.)
+                        .cursor_pointer()
+                        .hover(|style| style.bg(paint(DANGER_SOFT)))
+                        .tooltip(hint(format!("Remove #{tag} from {from}")))
+                        .child(icon(Icon::Close, 13., TEXT))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                // Removing a tag moves the next × under the pointer: a double click must not take both.
+                                this.removing = read(&this.gallery, cx)
+                                    .filter(|_| event.click_count == 1)
+                                    .map(|gallery| (press.clone(), gallery.selection.clone()));
+                            }),
+                        )
+                        .on_click(cx.listener(move |this, _, window, cx| this.remove_pressed_tag(&remove, window, cx))),
+                )
         }))
+    }
+
+    fn show_tag(&self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        self.with_gallery(cx, |gallery, cx| {
+            gallery.set_view(View::Tag(tag.to_string()), cx);
+            // A board that can't be saved stays, and asks what to do first: leave everything as it was.
+            if !gallery.board_open() {
+                gallery.close_viewer(cx);
+            }
+        });
+        self.focus_gallery(window, cx);
+    }
+
+    /// Removes the tag, unless the selection changed while its × was held down.
+    fn remove_pressed_tag(&mut self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((pressed, selection)) = self.removing.take() else { return };
+        self.with_gallery(cx, |gallery, cx| {
+            if pressed == tag && gallery.selection == selection {
+                gallery.remove_tag(tag, cx);
+            }
+        });
+        self.focus_gallery(window, cx);
     }
 
     fn folder_toggles(&self, gallery: &Gallery, is_in: impl Fn(&str) -> bool, cx: &Context<Self>) -> Div {
@@ -727,3 +790,6 @@ impl Render for Inspector {
         )
     }
 }
+
+#[cfg(test)]
+mod tag_tests;
