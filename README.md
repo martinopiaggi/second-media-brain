@@ -8,6 +8,10 @@ A local library for images, GIFs and videos. Collect references, find them by co
 
 **Before upgrading:** quit the app everywhere and back up the entire library. Build 58 introduced compact item records that older readers such as Build 55 cannot open. Upgrade every device and any library tools before importing or syncing new items. To roll back, restore the backup as well as the old app.
 
+<p align="center">
+  <img src="docs/gallery.webp" width="864" alt="A library of original landscape illustrations with a selected image, colour palette, tags and folders">
+</p>
+
 Create a library in an empty folder or open an existing one. Drop in a few images, select them and press **B** to open a board. **Shift+B** floats it over other apps.
 
 | Task | Shortcut |
