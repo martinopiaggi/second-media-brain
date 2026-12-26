@@ -27,8 +27,7 @@ impl Gallery {
         if missing.is_empty() {
             return;
         }
-        let root = self.library_path();
-        let count = self.tiles.len();
+        let reading = self.colors.reading();
         self.indexing_colors = true;
         self.status = format!("Reading the colours of {}\u{2026}", plural(missing.len())).into();
         cx.notify();
@@ -38,7 +37,7 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             let made = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.store.root() != root {
+                if !this.colors.is_current(&reading) {
                     return;
                 }
                 this.indexing_colors = false;
@@ -54,7 +53,7 @@ impl Gallery {
                 if this.query.color.is_some() {
                     this.refresh();
                     cx.emit(GalleryEvent::ViewChanged);
-                    if succeeded && this.tiles.len() != count {
+                    if succeeded {
                         this.index_colors(cx);
                     }
                 }
@@ -64,13 +63,36 @@ impl Gallery {
         .detach();
     }
 
+    /// Reads the colours of every picture again, whether or not reading them worked before.
+    pub(super) fn retry_colors(&mut self, cx: &mut Context<Self>) {
+        self.colors.retry();
+        self.indexing_colors = false;
+        self.read_colors(cx);
+    }
+
+    /// Drops the colours of items that are gone or have another picture. Follow it with `read_colors`.
+    pub(super) fn forget_colors(&mut self, ids: &[String]) {
+        if !ids.is_empty() {
+            self.colors.forget(ids);
+            self.indexing_colors = false;
+        }
+    }
+
+    /// Reads the colours that are in use and not known: the selected item's, and every picture's to search by one.
+    pub(super) fn read_colors(&mut self, cx: &mut Context<Self>) {
+        if let Some(id) = self.single().map(|tile| tile.id.clone()) {
+            self.request_palette(&id, cx);
+        }
+        self.index_colors(cx);
+    }
+
     /// Reads the main colours of the item's picture in the background, the first time it is asked for.
     pub(super) fn request_palette(&mut self, id: &str, cx: &mut Context<Self>) {
         let Some(source) = self.tile(id).and_then(|tile| tile.picture_source()).map(Path::to_path_buf) else { return };
         if !self.colors.ask_palette(id) {
             return;
         }
-        let root = self.library_path();
+        let reading = self.colors.reading();
         let cache = self.thumbs.read(cx).cache().clone();
         let id = id.to_string();
         let task = cx.background_spawn({
@@ -81,7 +103,7 @@ impl Gallery {
             // A picture that can't be read has no colours to show; its thumbnail says so already.
             let swatches = task.await.unwrap_or_default();
             let _ = this.update(cx, |this, cx| {
-                if this.store.root() == root {
+                if this.colors.is_current(&reading) {
                     this.colors.add_palette(id, swatches);
                     cx.notify();
                 }
@@ -217,6 +239,64 @@ mod tests {
             let swatches = gallery.colors.palette("item0").expect("the inspector asked for them");
             assert_eq!(swatches.len(), 1);
             assert!(swatches[0].rgb.iter().zip(RED).all(|(got, want)| got.abs_diff(want) <= 3));
+        });
+    }
+
+    #[gpui::test]
+    fn reloading_reads_the_colours_of_an_original_that_arrived(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = color_pictures(&[("Tomato", RED), ("Late", RED)]);
+        let original = dir.path().join("files/Late.png");
+        let bytes = std::fs::read(&original).unwrap();
+        std::fs::remove_file(&original).unwrap();
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update(cx, |gallery, cx| {
+            gallery.select_only("item1", cx);
+            gallery.set_color(Some(RED), cx);
+        });
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            assert_eq!(names(gallery), ["Tomato"]);
+            assert_eq!(gallery.colors.palette("item1"), Some(&[][..]));
+        });
+
+        std::fs::write(&original, bytes).unwrap();
+        gallery.update(cx, |gallery, cx| {
+            gallery.reload_metadata(cx);
+            assert_eq!(names(gallery), ["Tomato"], "what is known stays meanwhile");
+        });
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            assert!(!gallery.indexing_colors);
+            assert_eq!(names(gallery).len(), 2);
+            assert_eq!(gallery.colors.palette("item1").map(<[_]>::len), Some(1));
+        });
+    }
+
+    #[gpui::test]
+    fn colours_being_read_for_another_library_or_an_earlier_reload_are_dropped(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let (red, blue) = (color_pictures(&[("Tomato", RED)]), color_pictures(&[("Sky", BLUE)]));
+        let load = |dir: &tempfile::TempDir| catalog::load(dir.path(), None).unwrap();
+        let first = load(&red);
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(first, window, cx));
+        // Everything is asked for before anything is answered.
+        gallery.update_in(cx, |gallery, window, cx| {
+            gallery.set_color(Some(RED), cx);
+            gallery.request_palette("item0", cx);
+            gallery.switch_library(load(&blue), window, cx);
+            gallery.set_color(Some(BLUE), cx);
+            gallery.request_palette("item0", cx);
+            gallery.reload_metadata(cx);
+            gallery.request_palette("item0", cx);
+        });
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            assert!(!gallery.indexing_colors);
+            assert_eq!(names(gallery), ["Sky"]);
+            let swatches = gallery.colors.palette("item0").unwrap();
+            assert!(swatches[0].rgb.iter().zip(BLUE).all(|(got, want)| got.abs_diff(want) <= 3));
         });
     }
 }

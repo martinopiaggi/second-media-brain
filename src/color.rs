@@ -3,7 +3,7 @@
 use std::{
     collections::{HashMap, HashSet},
     path::{Path, PathBuf},
-    sync::LazyLock,
+    sync::{Arc, LazyLock},
 };
 
 use rayon::prelude::*;
@@ -81,15 +81,50 @@ pub struct Swatch {
 }
 
 /// The colours of the items indexed so far, and which items were tried, so one whose picture can't be read isn't
-/// read again each time. Also the main colours of the items someone looked at: None while they are being read.
+/// read again each time. Also the main colours of the items someone looked at, and which were asked for.
 #[derive(Debug, Default)]
 pub struct Index {
     histograms: HashMap<String, Histogram>,
     tried: HashSet<String>,
-    palettes: HashMap<String, Option<Vec<Swatch>>>,
+    palettes: HashMap<String, Vec<Swatch>>,
+    asked: HashSet<String>,
+    reading: Reading,
 }
 
+/// What pictures are being read for. An index has another one once what is being read for it may be out of date.
+#[derive(Debug, Default, Clone)]
+pub struct Reading(Arc<()>);
+
 impl Index {
+    /// Take this when starting to read pictures, and add their colours only while it `is_current`.
+    pub fn reading(&self) -> Reading {
+        self.reading.clone()
+    }
+
+    pub fn is_current(&self, reading: &Reading) -> bool {
+        Arc::ptr_eq(&self.reading.0, &reading.0)
+    }
+
+    /// Every picture may be read again, as its file may have arrived or changed. The colours known stay until then.
+    pub fn retry(&mut self) {
+        self.tried.clear();
+        self.asked.clear();
+        self.reading = Reading::default();
+    }
+
+    /// Drops what is known of items that are gone or have another picture.
+    pub fn forget(&mut self, ids: &[String]) {
+        for id in ids {
+            self.histograms.remove(id);
+            self.tried.remove(id);
+            self.palettes.remove(id);
+            self.asked.remove(id);
+        }
+        // Palettes being read are dropped too, so they must be asked for again.
+        self.asked.retain(|id| self.palettes.contains_key(id));
+        self.reading = Reading::default();
+    }
+
     /// The items with a picture that haven't been tried yet, and their pictures.
     pub fn missing(&self, tiles: &[Tile]) -> Vec<(String, PathBuf)> {
         tiles
@@ -101,7 +136,10 @@ impl Index {
 
     /// Takes in what `index` made of `asked`.
     pub fn add(&mut self, asked: impl IntoIterator<Item = String>, made: Vec<(String, Histogram)>) {
-        self.tried.extend(asked);
+        for id in asked {
+            self.histograms.remove(&id);
+            self.tried.insert(id);
+        }
         self.histograms.extend(made);
     }
 
@@ -110,20 +148,16 @@ impl Index {
     }
 
     pub fn palette(&self, id: &str) -> Option<&[Swatch]> {
-        self.palettes.get(id)?.as_deref()
+        self.palettes.get(id).map(Vec::as_slice)
     }
 
     /// Notes that the item's main colours are being read. False when they were already asked for.
     pub fn ask_palette(&mut self, id: &str) -> bool {
-        if self.palettes.contains_key(id) {
-            return false;
-        }
-        self.palettes.insert(id.to_string(), None);
-        true
+        self.asked.insert(id.to_string())
     }
 
     pub fn add_palette(&mut self, id: String, swatches: Vec<Swatch>) {
-        self.palettes.insert(id, Some(swatches));
+        self.palettes.insert(id, swatches);
     }
 }
 
@@ -370,6 +404,44 @@ mod tests {
         assert_eq!(index.palette("a"), None, "still being read");
         index.add_palette("a".into(), vec![Swatch { rgb: [1, 2, 3], share: 1. }]);
         assert_eq!(index.palette("a").map(<[Swatch]>::len), Some(1));
+    }
+
+    #[test]
+    fn retrying_reads_every_picture_again_and_keeps_what_is_known_until_then() {
+        let mut tile = Tile::from_item(crate::catalog::tests::item("a", 1), None, None);
+        tile.file = Some("a.jpg".into());
+        let tiles = [tile];
+        let red = Histogram::from_bgra(&picture(&[([229, 57, 53], 10)]));
+        let mut index = Index::default();
+        let before = index.reading();
+        index.add(["a".to_string()], vec![("a".into(), red)]);
+        index.ask_palette("a");
+        index.add_palette("a".into(), vec![Swatch { rgb: [229, 57, 53], share: 1. }]);
+        index.retry();
+        assert!(!index.is_current(&before));
+        assert_eq!(index.missing(&tiles).len(), 1);
+        assert!(index.get("a").is_some() && index.palette("a").is_some());
+        assert!(index.ask_palette("a"));
+        index.add(["a".to_string()], Vec::new());
+        assert!(index.get("a").is_none(), "its picture can't be read any more");
+        assert!(!Index::default().is_current(&index.reading()), "another library's index is another one");
+    }
+
+    #[test]
+    fn forgetting_an_item_drops_its_colours_and_what_is_being_read() {
+        let mut index = Index::default();
+        let ids = ["gone", "kept"].map(String::from);
+        index.add(ids.clone(), ids.iter().map(|id| (id.clone(), Histogram::default())).collect());
+        ids.iter().for_each(|id| assert!(index.ask_palette(id)));
+        index.add_palette("gone".into(), Vec::new());
+        index.add_palette("kept".into(), Vec::new());
+        assert!(index.ask_palette("under way"));
+        let before = index.reading();
+        index.forget(&ids[..1]);
+        assert!(!index.is_current(&before));
+        assert!(index.get("gone").is_none() && index.palette("gone").is_none());
+        assert!(index.get("kept").is_some() && index.palette("kept").is_some());
+        assert!(index.ask_palette("gone") && index.ask_palette("under way") && !index.ask_palette("kept"));
     }
 
     #[test]

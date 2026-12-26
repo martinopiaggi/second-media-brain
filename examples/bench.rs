@@ -1,6 +1,6 @@
 use std::{
     path::PathBuf,
-    sync::{Mutex, mpsc},
+    sync::{Arc, Mutex, mpsc},
     time::{Duration, Instant},
 };
 
@@ -26,20 +26,23 @@ fn main() -> anyhow::Result<()> {
         started.elapsed().as_millis()
     );
 
+    let cache = Arc::new(Cache::new(Cache::default_root()).for_library(&library));
     let jobs: Vec<Job> = catalog
         .tiles
         .iter()
         .filter(|tile| tile.trashed.is_none())
         .filter_map(|tile| {
             let source = tile.thumb.clone().or_else(|| tile.file.clone())?;
-            Some(Job { id: tile.id.clone(), source, level: Level::Small })
+            Some(Job { id: tile.id.clone(), source, level: Level::Small, cache: cache.clone(), epoch: 0 })
         })
         .collect();
     let total = jobs.len();
     let (sender, receiver) = mpsc::channel();
     let sender = Mutex::new(sender);
-    let loader = Loader::start(Cache::new(Cache::default_root()), move |loaded| {
-        let _ = sender.lock().map(|sender| sender.send(loaded));
+    let loader = Loader::start(move |loaded| {
+        if let Ok(sender) = sender.lock() {
+            let _ = sender.send(loaded);
+        }
     })?;
     let started = Instant::now();
     loader.enqueue(jobs);

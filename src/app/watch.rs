@@ -250,8 +250,12 @@ impl Gallery {
         }
     }
 
+    /// Reads the metadata again. Originals and thumbnails are too, even if no metadata changed: a file that hadn't
+    /// arrived yet leaves no trace in it when it does.
     pub(super) fn reload_metadata(&mut self, cx: &mut Context<Self>) {
         self.rescan(true);
+        self.thumbs.update(cx, |thumbs, cx| thumbs.retry(cx));
+        self.retry_colors(cx);
         self.status = "Reloading metadata…".into();
         cx.notify();
     }
@@ -259,6 +263,7 @@ impl Gallery {
     // Item edits are common, including our own. Only rescan the catalogue for structural changes.
     fn apply_items(&mut self, catalog: Option<Catalog>, mut items: Vec<Tile>, cx: &mut Context<Self>) -> bool {
         let mut forgotten = Vec::new();
+        let mut replaced = Vec::new();
         if let Some(mut catalog) = catalog {
             for tile in &mut catalog.tiles {
                 tile.thumb = self.tile(&tile.id).and_then(|old| old.thumb.clone());
@@ -268,6 +273,7 @@ impl Gallery {
             }
             let ids: HashSet<_> = catalog.tiles.iter().map(|item| &item.id).collect();
             forgotten.extend(self.tiles.iter().filter(|item| !ids.contains(&item.id)).map(|item| item.id.clone()));
+            replaced.extend(catalog.tiles.iter().filter(|new| self.has_other_picture(new)).map(|tile| tile.id.clone()));
             if self.folders != catalog.folders && matches!(self.confirmation(), Some(super::Confirm::DeleteFolder(_))) {
                 self.confirm = None;
                 self.status = "Folders changed on disk; review them before deleting".into();
@@ -292,15 +298,22 @@ impl Gallery {
             if items.iter().all(|tile| self.tile(&tile.id) == Some(tile)) {
                 return true;
             }
+            replaced.extend(items.iter().filter(|new| self.has_other_picture(new)).map(|tile| tile.id.clone()));
             for tile in items {
                 let at = self.index[&tile.id];
                 self.tiles[at] = tile;
             }
         }
-        if !forgotten.is_empty() {
-            self.thumbs.update(cx, |thumbs, _| thumbs.forget(&forgotten));
-        }
+        self.forget_colors(&forgotten);
+        self.forget_colors(&replaced);
         self.refresh();
+        if !forgotten.is_empty() || !replaced.is_empty() {
+            self.thumbs.update(cx, |thumbs, cx| {
+                thumbs.forget(&forgotten);
+                thumbs.replace(replaced.iter().filter_map(|id| self.tile(id)));
+                cx.notify();
+            });
+        }
         let trash = self.query.view == View::Trash;
         self.selection.retain(|id| self.tiles[self.index[id]].trashed.is_some() == trash);
         if self.anchor.as_ref().is_some_and(|id| !self.selection.contains(id)) {
@@ -312,9 +325,60 @@ impl Gallery {
             self.close_viewer(cx);
         }
         self.close_deleted_boards(cx);
-        self.index_colors(cx);
+        self.read_colors(cx);
         cx.notify();
         true
+    }
+
+    /// Whether the item is known with another original: another file, or one recorded with another size.
+    fn has_other_picture(&self, new: &Tile) -> bool {
+        self.tile(&new.id).is_some_and(|old| old.picture_source() != new.picture_source() || old.size != new.size)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use second_media_brain::catalog;
+    use second_media_brain_core::Library;
+
+    use super::super::{Gallery, tests::color_pictures};
+
+    #[gpui::test]
+    fn an_item_with_another_original_gets_other_colours(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = color_pictures(&[("One", [229, 57, 53]), ("Two", [229, 57, 53])]);
+        let first = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(first, window, cx));
+        gallery.update(cx, |gallery, cx| gallery.select_only("item0", cx));
+        cx.run_until_parked();
+        let green =
+            |gallery: &Gallery| gallery.colors.palette("item0").and_then(|swatches| Some(swatches.first()?.rgb[1]));
+        gallery.read_with(cx, |gallery, _| assert!(green(gallery).unwrap() < 70));
+
+        // The same id with another file, then the same file recorded with another size.
+        let library = Library::open(dir.path());
+        let mut item = library.read_item("One.png").unwrap();
+        library.remove_item("One.png").unwrap();
+        item.file = "Other.png".into();
+        for (rgb, size) in [([20, 220, 20], 0), ([20, 140, 20], 9)] {
+            image::RgbImage::from_pixel(50, 30 + size as u32, image::Rgb(rgb))
+                .save(dir.path().join("files/Other.png"))
+                .unwrap();
+            item.size = size;
+            if size == 0 {
+                library.create_item(&item).unwrap()
+            } else {
+                library.update_item(&item).unwrap()
+            }
+            let changed = catalog::load(dir.path(), None).unwrap();
+            gallery.update(cx, |gallery, cx| {
+                assert!(gallery.apply_items(Some(changed), Vec::new(), cx));
+                assert_eq!(green(gallery), None, "the old picture's colours are gone at once");
+            });
+            cx.run_until_parked();
+            gallery.read_with(cx, |gallery, _| assert!(green(gallery).unwrap().abs_diff(rgb[1]) <= 3));
+        }
     }
 }
 
