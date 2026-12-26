@@ -10,6 +10,9 @@ use gpui::{
 use unicode_segmentation::UnicodeSegmentation;
 
 use super::theme::*;
+use history::{Edit, History, Snapshot};
+
+mod history;
 
 actions!(
     text_input,
@@ -29,6 +32,8 @@ actions!(
         Paste,
         Cut,
         Copy,
+        Undo,
+        Redo,
         Submit,
         Cancel
     ]
@@ -66,6 +71,9 @@ pub fn bindings() -> Vec<KeyBinding> {
         KeyBinding::new(primary!("v"), Paste, context),
         KeyBinding::new(primary!("x"), Cut, context),
         KeyBinding::new(primary!("c"), Copy, context),
+        KeyBinding::new(primary!("z"), Undo, context),
+        KeyBinding::new(primary!("shift-z"), Redo, context),
+        KeyBinding::new(primary!("y"), Redo, context),
         KeyBinding::new("enter", Submit, context),
         KeyBinding::new("escape", Cancel, context),
     ]
@@ -88,6 +96,7 @@ pub struct TextInput {
     selected: Range<usize>,
     reversed: bool,
     marked: Option<Range<usize>>,
+    history: History,
     line: Option<ShapedLine>,
     bounds: Option<Bounds<Pixels>>,
     /// How far the text is scrolled left to keep the cursor in sight.
@@ -120,6 +129,7 @@ impl TextInput {
             selected: 0..0,
             reversed: false,
             marked: None,
+            history: History::default(),
             line: None,
             bounds: None,
             scroll: px(0.),
@@ -136,16 +146,20 @@ impl TextInput {
         &self.text
     }
 
-    /// Replaces the text without reporting an edit: for showing what changed elsewhere.
+    /// Replaces the text without reporting an edit: for showing what changed elsewhere. What was typed before can't be
+    /// undone from here on, even when the text is the same: it may now be another item's.
     pub fn set_text(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let text = text.into();
+        self.history = History::default();
+        if self.marked.take().is_some() {
+            cx.notify();
+        }
         if text == self.text {
             return;
         }
         self.text = text;
         self.selected = self.text.len()..self.text.len();
         self.reversed = false;
-        self.marked = None;
         self.scroll = px(0.);
         cx.notify();
     }
@@ -255,30 +269,35 @@ impl TextInput {
         self.move_to(self.text.len(), cx);
     }
 
-    fn backspace(&mut self, _: &Backspace, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.previous_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+    fn backspace(&mut self, _: &Backspace, _: &mut Window, cx: &mut Context<Self>) {
+        self.erase_to(self.previous_boundary(self.cursor()), cx);
     }
 
-    fn delete(&mut self, _: &Delete, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.next_boundary(self.cursor()), cx);
-        }
-        self.replace_text_in_range(None, "", window, cx);
+    fn delete(&mut self, _: &Delete, _: &mut Window, cx: &mut Context<Self>) {
+        self.erase_to(self.next_boundary(self.cursor()), cx);
     }
 
-    fn delete_word_left(&mut self, _: &DeleteWordLeft, window: &mut Window, cx: &mut Context<Self>) {
-        if self.selected.is_empty() {
-            self.select_to(self.word_start(self.cursor()), cx);
+    fn delete_word_left(&mut self, _: &DeleteWordLeft, _: &mut Window, cx: &mut Context<Self>) {
+        if self.marked.is_none() && self.selected.is_empty() {
+            self.replace_whole(Some(self.word_start(self.cursor())..self.cursor()), "", cx);
+        } else {
+            self.replace_whole(None, "", cx);
         }
-        self.replace_text_in_range(None, "", window, cx);
     }
 
-    fn paste(&mut self, _: &Paste, window: &mut Window, cx: &mut Context<Self>) {
+    /// Removes the selection, or without one the character between the cursor and `offset`.
+    fn erase_to(&mut self, offset: usize, cx: &mut Context<Self>) {
+        if self.marked.is_some() || !self.selected.is_empty() {
+            return self.replace_whole(None, "", cx);
+        }
+        let range = offset.min(self.cursor())..offset.max(self.cursor());
+        self.replace(Some(range.clone()), "", cx);
+        self.history.commit(&self.text, Edit::Erased(range));
+    }
+
+    fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
-            self.replace_text_in_range(None, &text.replace(['\r', '\n'], " "), window, cx);
+            self.replace_whole(None, &text.replace(['\r', '\n'], " "), cx);
         }
     }
 
@@ -288,11 +307,35 @@ impl TextInput {
         }
     }
 
-    fn cut(&mut self, _: &Cut, window: &mut Window, cx: &mut Context<Self>) {
+    fn cut(&mut self, _: &Cut, _: &mut Window, cx: &mut Context<Self>) {
         if !self.selected.is_empty() {
             cx.write_to_clipboard(ClipboardItem::new_string(self.text[self.selected.clone()].to_string()));
-            self.replace_text_in_range(None, "", window, cx);
+            self.replace_whole(None, "", cx);
         }
+    }
+
+    fn undo(&mut self, _: &Undo, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.snapshot();
+        if let Some(before) = self.history.undo(now) {
+            self.restore(before, cx);
+        }
+    }
+
+    fn redo(&mut self, _: &Redo, _: &mut Window, cx: &mut Context<Self>) {
+        let now = self.snapshot();
+        if let Some(after) = self.history.redo(now) {
+            self.restore(after, cx);
+        }
+    }
+
+    fn snapshot(&self) -> Snapshot {
+        Snapshot { text: self.text.clone(), selected: self.selected.clone(), reversed: self.reversed }
+    }
+
+    fn restore(&mut self, snapshot: Snapshot, cx: &mut Context<Self>) {
+        Snapshot { text: self.text, selected: self.selected, reversed: self.reversed } = snapshot;
+        cx.emit(InputEvent::Edited);
+        cx.notify();
     }
 
     fn submit(&mut self, _: &Submit, _: &mut Window, cx: &mut Context<Self>) {
@@ -346,17 +389,30 @@ impl TextInput {
         line.closest_index_for_x(position.x - bounds.left() + self.scroll)
     }
 
-    fn replace(&mut self, range: Option<Range<usize>>, new: &str, cx: &mut Context<Self>) -> Range<usize> {
+    /// Replaces the range, or else the text being composed, or else the selection. Returns what was replaced and
+    /// where the new text is. The caller commits it to the history, unless it is still being composed.
+    fn replace(
+        &mut self,
+        range: Option<Range<usize>>,
+        new: &str,
+        cx: &mut Context<Self>,
+    ) -> (Range<usize>, Range<usize>) {
+        self.history.begin(self.snapshot());
         let marked = self.marked.take();
-        let range =
-            range.map(|range| self.range_from_utf16(&range)).or(marked).unwrap_or_else(|| self.selected.clone());
+        let range = range.or(marked).unwrap_or_else(|| self.selected.clone());
         self.text = format!("{}{new}{}", &self.text[..range.start], &self.text[range.end..]).into();
         let end = range.start + new.len();
         self.selected = end..end;
         self.reversed = false;
         cx.emit(InputEvent::Edited);
         cx.notify();
-        range.start..end
+        (range.clone(), range.start..end)
+    }
+
+    /// An edit that is undone by itself, whatever was typed around it.
+    fn replace_whole(&mut self, range: Option<Range<usize>>, new: &str, cx: &mut Context<Self>) {
+        self.replace(range, new, cx);
+        self.history.commit(&self.text, Edit::Whole);
     }
 
     fn offset_from_utf16(&self, offset: usize) -> usize {
@@ -418,6 +474,7 @@ impl EntityInputHandler for TextInput {
 
     fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.history.commit(&self.text, Edit::Whole);
         cx.notify();
     }
 
@@ -428,7 +485,11 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.replace(range, new, cx);
+        let composed = self.marked.is_some();
+        let range = range.map(|range| self.range_from_utf16(&range));
+        let (replaced, _) = self.replace(range, new, cx);
+        let edit = if composed || new.is_empty() { Edit::Whole } else { Edit::Typed(replaced) };
+        self.history.commit(&self.text, edit);
     }
 
     fn replace_and_mark_text_in_range(
@@ -439,7 +500,8 @@ impl EntityInputHandler for TextInput {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let inserted = self.replace(range, new, cx);
+        let range = range.map(|range| self.range_from_utf16(&range));
+        let (_, inserted) = self.replace(range, new, cx);
         if let Some(selected) = new_selected {
             let start = self.offset_to_utf16(inserted.start);
             let length = new.encode_utf16().count();
@@ -447,6 +509,9 @@ impl EntityInputHandler for TextInput {
                 self.range_from_utf16(&(start + selected.start.min(length)..start + selected.end.min(length)));
         }
         self.marked = (!inserted.is_empty()).then_some(inserted);
+        if self.marked.is_none() {
+            self.history.commit(&self.text, Edit::Whole);
+        }
     }
 
     fn bounds_for_range(
@@ -509,6 +574,8 @@ impl Render for TextInput {
             .on_action(cx.listener(Self::paste))
             .on_action(cx.listener(Self::cut))
             .on_action(cx.listener(Self::copy))
+            .on_action(cx.listener(Self::undo))
+            .on_action(cx.listener(Self::redo))
             .on_action(cx.listener(Self::submit))
             .on_action(cx.listener(Self::cancel))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
@@ -544,9 +611,8 @@ impl Render for TextInput {
                         "Clear search",
                         false,
                         cx.listener(|this, _, window, cx| {
-                            this.set_text("", cx);
+                            this.replace_whole(Some(0..this.text.len()), "", cx);
                             this.focus(window, cx);
-                            cx.emit(InputEvent::Edited);
                         }),
                     )
                     .h(px(22.))
@@ -702,7 +768,47 @@ impl Element for TextField {
 
 #[cfg(test)]
 mod tests {
+    use gpui::{Modifiers, TestAppContext, VisualTestContext};
+    use second_media_brain::catalog;
+    use second_media_brain_core::Library;
+
+    use super::super::{Gallery, tests::color_pictures};
     use super::*;
+
+    const UNDO: &str = primary!("z");
+    const REDO: &str = primary!("shift-z");
+
+    /// A focused field, in a window that sends it keystrokes.
+    fn field<'a>(text: &'static str, cx: &'a mut TestAppContext) -> (Entity<TextInput>, &'a mut VisualTestContext) {
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let (input, cx) = cx.add_window_view(|window, cx| {
+            let mut input = TextInput::search("", window, cx);
+            input.set_text(text, cx);
+            input
+        });
+        cx.update(|window, _| window.activate_window());
+        input.update_in(cx, |input, window, cx| {
+            input.focus(window, cx);
+            input.move_to(text.len(), cx);
+        });
+        cx.run_until_parked();
+        (input, cx)
+    }
+
+    /// The text, with the selection in brackets or a bar at the cursor.
+    fn shown(input: &Entity<TextInput>, cx: &mut VisualTestContext) -> String {
+        input.read_with(cx, |input, _| {
+            let Range { start, end } = input.selected;
+            let (before, selected, after) = (&input.text[..start], &input.text[start..end], &input.text[end..]);
+            if selected.is_empty() { format!("{before}|{after}") } else { format!("{before}[{selected}]{after}") }
+        })
+    }
+
+    #[track_caller]
+    fn press(input: &Entity<TextInput>, keys: &str, expected: &str, cx: &mut VisualTestContext) {
+        cx.simulate_keystrokes(keys);
+        assert_eq!(shown(input, cx), expected, "after {keys}");
+    }
 
     #[gpui::test]
     fn composing_and_committing_text_preserves_utf16_ranges(cx: &mut gpui::TestAppContext) {
@@ -718,5 +824,178 @@ mod tests {
             assert_eq!(input.marked_text_range(window, cx), None);
             assert_eq!(input.selected_text_range(false, window, cx).unwrap().range, 4..4);
         });
+    }
+
+    #[gpui::test]
+    fn typing_is_undone_by_word_and_redone_until_the_next_edit(cx: &mut TestAppContext) {
+        let (input, cx) = field("", cx);
+        press(&input, UNDO, "|", cx);
+        cx.simulate_input("warm red light");
+        press(&input, UNDO, "warm red |", cx);
+        press(&input, UNDO, "warm |", cx);
+        press(&input, REDO, "warm red |", cx);
+        press(&input, primary!("y"), "warm red light|", cx);
+        press(&input, REDO, "warm red light|", cx);
+        press(&input, UNDO, "warm red |", cx);
+        cx.simulate_input("sky");
+        press(&input, REDO, "warm red sky|", cx);
+        for expected in ["warm red |", "warm |", "|", "|"] {
+            press(&input, UNDO, expected, cx);
+        }
+    }
+
+    #[gpui::test]
+    fn undo_restores_the_selection_and_the_cursor(cx: &mut TestAppContext) {
+        let (input, cx) = field("warm light", cx);
+        cx.simulate_keystrokes("shift-left shift-left");
+        press(&input, "backspace", "warm lig|", cx);
+        press(&input, UNDO, "warm lig[ht]", cx);
+        input.read_with(cx, |input, _| assert!(input.reversed, "the selection still grows to the left"));
+        press(&input, "n", "warm lign|", cx);
+        press(&input, "g", "warm ligng|", cx);
+        press(&input, UNDO, "warm lig[ht]", cx);
+        press(&input, REDO, "warm ligng|", cx);
+        press(&input, "left left x", "warm ligx|ng", cx);
+        press(&input, UNDO, "warm lig|ng", cx);
+    }
+
+    #[gpui::test]
+    fn runs_of_deletions_are_undone_together_and_words_apart(cx: &mut TestAppContext) {
+        let (input, cx) = field("one two e\u{301}👩‍👩‍👧𝄞", cx);
+        press(&input, "backspace backspace backspace", "one two |", cx);
+        press(&input, UNDO, "one two e\u{301}👩‍👩‍👧𝄞|", cx);
+        press(&input, "left left delete delete", "one two e\u{301}|", cx);
+        press(&input, UNDO, "one two e\u{301}|👩‍👩‍👧𝄞", cx);
+        press(&input, REDO, "one two e\u{301}|", cx);
+        press(&input, primary!("backspace"), "one two |", cx);
+        press(&input, primary!("backspace"), "one |", cx);
+        press(&input, UNDO, "one two |", cx);
+        press(&input, UNDO, "one two e\u{301}|", cx);
+    }
+
+    #[gpui::test]
+    fn paste_cut_and_clearing_are_steps_of_their_own(cx: &mut TestAppContext) {
+        let (input, cx) = field("", cx);
+        cx.simulate_input("é");
+        cx.write_to_clipboard(ClipboardItem::new_string("東京\n𝄞".into()));
+        press(&input, primary!("v"), "é東京 𝄞|", cx);
+        press(&input, "x", "é東京 𝄞x|", cx);
+        press(&input, UNDO, "é東京 𝄞|", cx);
+        press(&input, UNDO, "é|", cx);
+        press(&input, REDO, "é東京 𝄞|", cx);
+        cx.simulate_keystrokes("shift-left");
+        press(&input, primary!("x"), "é東京 |", cx);
+        press(&input, UNDO, "é東京 [𝄞]", cx);
+        let clear = cx.debug_bounds("clear-search").unwrap().center();
+        cx.simulate_click(clear, Modifiers::default());
+        assert_eq!(shown(&input, cx), "|");
+        press(&input, UNDO, "é東京 [𝄞]", cx);
+    }
+
+    #[gpui::test]
+    fn a_composition_is_one_step_and_a_cancelled_one_none(cx: &mut TestAppContext) {
+        let (input, cx) = field("𝄞 old", cx);
+        cx.simulate_keystrokes("shift-left shift-left shift-left");
+        let compose = |text: &str, cx: &mut VisualTestContext| {
+            input.update_in(cx, |input, window, cx| input.replace_and_mark_text_in_range(None, text, None, window, cx));
+        };
+        compose("と", cx);
+        compose("とう", cx);
+        press(&input, UNDO, "𝄞 とう|", cx);
+        input.update_in(cx, |input, window, cx| {
+            assert_eq!(input.marked_text_range(window, cx), Some(3..5), "the input method still owns the text");
+            input.replace_text_in_range(None, "東", window, cx);
+            input.unmark_text(window, cx);
+        });
+        press(&input, "x", "𝄞 東x|", cx);
+        press(&input, UNDO, "𝄞 東|", cx);
+        press(&input, UNDO, "𝄞 [old]", cx);
+        press(&input, REDO, "𝄞 東|", cx);
+
+        // Left as it is, as a click elsewhere does.
+        compose("京", cx);
+        input.update_in(cx, |input, window, cx| input.unmark_text(window, cx));
+        press(&input, UNDO, "𝄞 東|", cx);
+        compose("k", cx);
+        compose("", cx);
+        press(&input, REDO, "𝄞 東京|", cx);
+        press(&input, UNDO, "𝄞 東|", cx);
+        press(&input, UNDO, "𝄞 [old]", cx);
+    }
+
+    #[gpui::test]
+    fn showing_a_text_forgets_what_was_typed_even_when_it_is_the_same(cx: &mut TestAppContext) {
+        let (input, cx) = field("", cx);
+        cx.simulate_input("private");
+        cx.simulate_keystrokes(UNDO);
+        cx.simulate_input("mine");
+        input.update(cx, |input, cx| input.set_text("mine", cx));
+        press(&input, UNDO, "mine|", cx);
+        press(&input, REDO, "mine|", cx);
+
+        input.update_in(cx, |input, window, cx| {
+            input.replace_and_mark_text_in_range(None, "とう", None, window, cx);
+            input.set_text("mineとう", cx);
+            assert_eq!(input.marked_text_range(window, cx), None);
+        });
+        press(&input, "x", "mineとうx|", cx);
+        press(&input, UNDO, "mineとう|", cx);
+        press(&input, UNDO, "mineとう|", cx);
+    }
+
+    #[gpui::test]
+    fn undo_edits_the_draft_and_never_brings_back_another_items_text(cx: &mut TestAppContext) {
+        let dir = color_pictures(&[("Red", [230, 12, 16]), ("Blue", [21, 78, 201])]);
+        let library = Library::open(dir.path());
+        cx.update(|cx| cx.bind_keys(bindings()));
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        let select = |id: &str, cx: &mut VisualTestContext| {
+            gallery.update(cx, |g, cx| g.select_only(id, cx));
+            cx.run_until_parked();
+        };
+        let saved = |name: &str| library.read_item(name).unwrap().notes.unwrap_or_default();
+        select("item0", cx);
+        let notes = gallery.read_with(cx, |g, cx| g.inspector.read(cx).notes_input());
+        let focus = |cx: &mut VisualTestContext| {
+            notes.update_in(cx, |notes, window, cx| notes.focus(window, cx));
+            cx.run_until_parked();
+        };
+
+        // Both notes are empty: the field keeps its text and the keyboard, but not its history.
+        focus(cx);
+        cx.simulate_input("secret");
+        press(&notes, UNDO, "|", cx);
+        select("item1", cx);
+        press(&notes, REDO, "|", cx);
+        press(&notes, UNDO, "|", cx);
+        cx.simulate_input("about blue");
+        select("item0", cx);
+        press(&notes, UNDO, "|", cx);
+        assert_eq!((saved("Red.png"), saved("Blue.png")), (String::new(), "about blue".into()));
+
+        // What undo leaves is what Enter and losing the keyboard save, and Escape gives up.
+        cx.simulate_input("warm light");
+        press(&notes, UNDO, "warm |", cx);
+        cx.simulate_keystrokes("enter");
+        assert_eq!(saved("Red.png"), "warm");
+        focus(cx);
+        press(&notes, UNDO, "[warm]", cx);
+        cx.simulate_input("cold night");
+        cx.simulate_keystrokes(UNDO);
+        gallery.update_in(cx, |g, window, cx| window.focus(&g.focus, cx));
+        cx.run_until_parked();
+        assert_eq!(saved("Red.png"), "cold");
+        focus(cx);
+        cx.simulate_input("never mind");
+        cx.simulate_keystrokes(UNDO);
+        cx.simulate_keystrokes("escape");
+        assert_eq!(shown(&notes, cx), "cold|");
+        focus(cx);
+        press(&notes, REDO, "[cold]", cx);
+        press(&notes, UNDO, "[cold]", cx);
+        assert_eq!(saved("Red.png"), "cold");
     }
 }
