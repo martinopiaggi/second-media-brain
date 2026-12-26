@@ -179,17 +179,13 @@ impl Gallery {
             return false;
         }
         *shown = base.to_string();
-        match self.store.save(&[&before], field, |tile| text_of(tile, field).clone_from(&text)) {
-            Ok(changed) => {
-                for tile in changed {
-                    if let Some(&at) = self.index.get(&tile.id) {
-                        self.tiles[at] = tile;
-                    }
-                }
+        match self.store.save_edit(&[&before], field, |tile| text_of(tile, field).clone_from(&text)) {
+            Ok(saved) => {
+                self.remember_items(saved.undo, self.board_id());
                 self.status = done.into();
                 // The click that ended the edit may be the first of a double click.
                 let click = self.last_tile_click.take();
-                self.refresh();
+                self.replace_items(saved.tiles);
                 self.last_tile_click = click;
                 true
             }
@@ -208,6 +204,7 @@ impl Gallery {
                 if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
                     folder.name = name;
                 }
+                self.remember_folder(before);
                 self.status = "Folder renamed".into();
                 true
             }

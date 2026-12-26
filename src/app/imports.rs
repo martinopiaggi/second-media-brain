@@ -6,14 +6,19 @@ use std::{
 
 use anyhow::bail;
 use futures::{StreamExt, channel::mpsc};
-use gpui::{AppContext, ClipboardEntry, Context, Image};
+use gpui::{AppContext, ClipboardEntry, Context, EntityId, Image};
 use second_media_brain::{
     catalog::Tile,
     links::{self, Done},
-    store::{Media, NewItem, Store},
+    store::{ItemEdit, Media, NewItem, Store},
 };
 
 use super::{Gallery, theme::plural};
+
+pub(super) struct Destination {
+    pub folder: Option<String>,
+    pub board: Option<EntityId>,
+}
 
 /// How an import is going: links finish one by one, files all at once.
 #[derive(Default)]
@@ -44,15 +49,18 @@ impl Progress {
 }
 
 impl Gallery {
+    pub(super) fn destination(&self) -> Destination {
+        Destination { folder: self.open_folder(), board: self.board_id() }
+    }
+
     /// Ctrl+V: copied files are imported, a copied picture becomes an item, and the pictures, GIFs and videos that
     /// links in copied text lead to are downloaded.
     pub(super) fn paste(&mut self, cx: &mut Context<Self>) {
-        let folder = self.open_folder();
-        self.paste_into(folder, cx);
+        self.paste_into(self.destination(), cx);
     }
 
     /// A paste into `folder`, whichever folder is on screen: a floating board takes it into its own.
-    pub(super) fn paste_into(&mut self, folder: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn paste_into(&mut self, destination: Destination, cx: &mut Context<Self>) {
         let Some(clipboard) = cx.read_from_clipboard() else {
             self.status = "Nothing to paste: copy pictures, videos or links to them first".into();
             cx.notify();
@@ -60,17 +68,20 @@ impl Gallery {
         };
         for entry in clipboard.entries() {
             match entry {
-                ClipboardEntry::ExternalPaths(paths) => return self.import_into(paths.paths().to_vec(), folder, cx),
-                ClipboardEntry::Image(image) => return self.import_picture(image.clone(), folder, cx),
+                ClipboardEntry::ExternalPaths(paths) => {
+                    return self.import_into(paths.paths().to_vec(), destination, cx);
+                }
+                ClipboardEntry::Image(image) => return self.import_picture(image.clone(), destination, cx),
                 ClipboardEntry::String(_) => {}
             }
         }
-        self.import_links(&clipboard.text().unwrap_or_default(), folder, cx);
+        self.import_links(&clipboard.text().unwrap_or_default(), destination, cx);
     }
 
     /// Downloads the media of the X posts and the pictures and videos at the other addresses in the text into
     /// `folder`. Items appear as each link is done; the status line counts them.
-    fn import_links(&mut self, text: &str, folder: Option<String>, cx: &mut Context<Self>) {
+    fn import_links(&mut self, text: &str, destination: Destination, cx: &mut Context<Self>) {
+        let Destination { folder, board } = destination;
         let targets = links::targets(text);
         if targets.is_empty() {
             self.status = "No links in what was pasted".into();
@@ -103,7 +114,7 @@ impl Gallery {
                     progress.added += done.added.len();
                     progress.skipped += done.skipped;
                     progress.failures.extend(done.errors.iter().map(|err| format!("{}: {err}", done.label)));
-                    this.finish_import(done.added, progress.status(), cx);
+                    this.finish_local_import(done.added, progress.status(), board, cx);
                 });
                 if updated.is_err() {
                     break;
@@ -114,7 +125,8 @@ impl Gallery {
     }
 
     /// A picture copied from another app, such as a screenshot, saved into the open folder.
-    fn import_picture(&mut self, image: Image, folder: Option<String>, cx: &mut Context<Self>) {
+    fn import_picture(&mut self, image: Image, destination: Destination, cx: &mut Context<Self>) {
+        let Destination { folder, board } = destination;
         let format = image.format;
         let item = NewItem {
             name: "Pasted image".into(),
@@ -124,7 +136,7 @@ impl Gallery {
             media: Some(Media::Bytes(image.bytes)),
             ..NewItem::default()
         };
-        self.import_local(cx, move |store| match store.add(item, folder.as_deref()) {
+        self.import_local(board, cx, move |store| match store.add(item, folder.as_deref()) {
             Ok(Some(tile)) => (vec![tile], "Pasted the picture".into()),
             Ok(None) => (Vec::new(), "Already in the library".into()),
             Err(err) => (Vec::new(), format!("{err:#}")),
@@ -133,12 +145,12 @@ impl Gallery {
 
     /// Copies pictures, GIFs and videos into the open folder, as items; anything else is refused, and said so.
     pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
-        let folder = self.open_folder();
-        self.import_into(paths, folder, cx);
+        self.import_into(paths, self.destination(), cx);
     }
 
     /// Imports files into `folder`, whichever folder is on screen: a floating board takes them into its own.
-    pub(super) fn import_into(&mut self, paths: Vec<PathBuf>, folder: Option<String>, cx: &mut Context<Self>) {
+    pub(super) fn import_into(&mut self, paths: Vec<PathBuf>, destination: Destination, cx: &mut Context<Self>) {
+        let Destination { folder, board } = destination;
         if paths.is_empty() {
             self.status = "Only files can be imported".into();
             cx.notify();
@@ -146,7 +158,7 @@ impl Gallery {
         }
         self.status = format!("Importing {}…", plural(paths.len())).into();
         cx.notify();
-        self.import_local(cx, move |store| {
+        self.import_local(board, cx, move |store| {
             let mut progress = Progress { total: paths.len(), finished: paths.len(), ..Progress::default() };
             let mut added = Vec::new();
             for path in paths {
@@ -163,6 +175,7 @@ impl Gallery {
 
     fn import_local(
         &self,
+        board: Option<EntityId>,
         cx: &mut Context<Self>,
         import: impl FnOnce(&Store) -> (Vec<Tile>, String) + Send + 'static,
     ) {
@@ -173,11 +186,22 @@ impl Gallery {
             let (tiles, status) = task.await;
             let _ = this.update(cx, |this, cx| {
                 if this.session.generation == generation {
-                    this.finish_import(tiles, status, cx);
+                    this.finish_local_import(tiles, status, board, cx);
                 }
             });
         })
         .detach();
+    }
+
+    fn finish_local_import(
+        &mut self,
+        tiles: Vec<Tile>,
+        status: String,
+        board: Option<EntityId>,
+        cx: &mut Context<Self>,
+    ) {
+        self.remember_items(ItemEdit::imported(&tiles), board);
+        self.finish_import(tiles, status, cx);
     }
 
     pub(super) fn finish_import(&mut self, tiles: Vec<Tile>, status: String, cx: &mut Context<Self>) {

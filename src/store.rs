@@ -1,4 +1,7 @@
+mod history;
 mod names;
+
+pub use history::{ItemEdit, SavedItems};
 
 use std::{
     fs, io,
@@ -158,6 +161,15 @@ impl Store {
     }
 
     pub fn save(&self, tiles: &[&Tile], field: Field, change: impl Fn(&mut Tile) + Sync) -> anyhow::Result<Vec<Tile>> {
+        Ok(self.save_edit(tiles, field, change)?.tiles)
+    }
+
+    pub fn save_edit(
+        &self,
+        tiles: &[&Tile],
+        field: Field,
+        change: impl Fn(&mut Tile) + Sync,
+    ) -> anyhow::Result<SavedItems> {
         // Check the whole selection before writing any file. A later I/O failure can still split a batch.
         let prepared = tiles
             .par_iter()
@@ -201,25 +213,14 @@ impl Store {
                     }
                     bail!("{} changed on disk; reload metadata before editing again", item.file);
                 }
-                Ok((before, item, next))
+                Ok((item, next))
             })
             .collect::<anyhow::Result<Vec<_>>>()?;
-        prepared
-            .into_par_iter()
-            .map(|(before, original, mut next)| {
-                if self.record(before)? != original {
-                    let path = self.keep_conflict("items", &original.id, &next)?;
-                    bail!(SavedConflict(format!(
-                        "{} changed during the edit; your version is in {}",
-                        original.file,
-                        path.display()
-                    )));
-                }
-                next.updated = Millis::now();
-                self.library.update_item(&next)?;
-                Ok(Tile::from_item(next, before.file.clone(), before.thumb.clone()))
-            })
-            .collect()
+        let mut saved = self.write_changes(prepared, field)?;
+        for (tile, before) in saved.tiles.iter_mut().zip(tiles) {
+            tile.thumb.clone_from(&before.thumb);
+        }
+        Ok(saved)
     }
 
     pub fn delete_forever(&self, tiles: &[&Tile], cache: &Cache) -> anyhow::Result<()> {
@@ -306,6 +307,25 @@ impl Store {
         }
         self.library.update_folder(&stem, &folder)?;
         Ok(folder.name)
+    }
+
+    pub fn restore_folder(&self, expected: &Folder, restore: &Folder) -> anyhow::Result<Folder> {
+        let (stem, mut current) = self.folder(&expected.id)?;
+        if expected.id != restore.id
+            || current.name != expected.name
+            || current.parent != expected.parent
+            || current.color != expected.color
+        {
+            bail!("Folder changed on disk; reload metadata before editing again");
+        }
+        if restore.parent != expected.parent {
+            self.set_folder_parent(expected, restore.parent.as_deref())?;
+        } else {
+            current.name.clone_from(&restore.name);
+            current.color.clone_from(&restore.color);
+            self.library.update_folder(&stem, &current)?;
+        }
+        Ok(restore.clone())
     }
 
     pub fn set_folder_color(&self, before: &Folder, color: Option<&str>) -> anyhow::Result<()> {
@@ -721,6 +741,7 @@ mod tests {
             view: None,
             spots: Default::default(),
             z_order: vec![],
+            hidden: Default::default(),
             extra: Default::default(),
         };
         let local = Board { mode: "free".into(), ..external.clone() };
@@ -805,6 +826,7 @@ mod tests {
             view: None,
             spots: Default::default(),
             z_order: vec!["a".into()],
+            hidden: Default::default(),
             extra: Default::default(),
         };
         store.write_board(&folder.id, None, &board).unwrap();

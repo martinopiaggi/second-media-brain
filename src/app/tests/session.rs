@@ -72,7 +72,7 @@ fn a_bulk_rating_keeps_its_targets_while_browsing_and_blocks_overlapping_writes(
     gallery.update_in(cx, |g, window, cx| {
         g.select_all(cx);
         g.rate(3, cx);
-        assert!(g.session.saving_ratings);
+        assert!(g.session.saving_items);
         g.set_search("Study 28".into(), cx);
         g.trash_selection(cx);
         g.switch_library(catalog::load(other.path(), None).unwrap(), window, cx);
@@ -81,7 +81,7 @@ fn a_bulk_rating_keeps_its_targets_while_browsing_and_blocks_overlapping_writes(
     });
     cx.run_until_parked();
     gallery.read_with(cx, |g, _| {
-        assert!(!g.session.saving_ratings);
+        assert!(!g.session.saving_items);
         assert_eq!(g.single().unwrap().name, "Study 28");
     });
     let items = catalog::load(dir.path(), None).unwrap().tiles;

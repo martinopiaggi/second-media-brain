@@ -42,6 +42,9 @@ impl Board {
     }
 
     pub(super) fn palette(&self, width: f32, scale: f64, cx: &Context<Self>) -> Div {
+        let available = |redo| {
+            super::read(&self.gallery, cx).is_some_and(|g| g.history.available(redo, cx.entity_id(), self.version))
+        };
         let action = |id: &'static str, icon, help: &'static str, on, action| {
             tool(id, icon, help, on, cx.listener(move |board, _, _, cx| board.act(action, cx)))
                 .debug_selector(move || id.into())
@@ -87,12 +90,12 @@ impl Board {
             .when(width >= 330., |bar| {
                 bar.child(divider())
                     .child(
-                        action("board-undo", Icon::Undo, "Undo layout edit   Ctrl+Z", false, Action::Undo)
-                            .when(!self.history.can_undo(), |b| b.opacity(0.35).cursor_default()),
+                        action("board-undo", Icon::Undo, "Undo   Ctrl+Z", false, Action::Undo)
+                            .when(!available(false), |b| b.opacity(0.35).cursor_default()),
                     )
                     .child(
-                        action("board-redo", Icon::Redo, "Redo layout edit   Ctrl+Shift+Z", false, Action::Redo)
-                            .when(!self.history.can_redo(), |b| b.opacity(0.35).cursor_default()),
+                        action("board-redo", Icon::Redo, "Redo   Ctrl+Shift+Z", false, Action::Redo)
+                            .when(!available(true), |b| b.opacity(0.35).cursor_default()),
                     )
             })
             .when(width >= 470., |bar| {

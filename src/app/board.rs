@@ -5,10 +5,11 @@ mod persistence_tests;
 mod wobble;
 
 pub use interaction::Action;
-use interaction::{Gesture, History, Tool};
+pub(super) use interaction::Arrangement;
+use interaction::{Gesture, Tool};
 
 use std::{
-    collections::{BTreeMap, HashMap},
+    collections::{BTreeMap, BTreeSet, HashMap},
     path::PathBuf,
     sync::Arc,
 };
@@ -127,6 +128,9 @@ pub struct Board {
     thumbs: Entity<Thumbs>,
     place: Place,
     folder: Option<String>,
+    /// Original membership of a temporary board, including removed or later trashed items.
+    picked: Vec<String>,
+    hidden: BTreeSet<String>,
     ids: Vec<String>,
     sizes: Vec<TileSize>,
     rating_strength: u8,
@@ -152,7 +156,7 @@ pub struct Board {
     tool: Tool,
     snap: bool,
     gesture: Option<Gesture>,
-    history: History,
+    pub(super) version: u64,
     wobble: Option<wobble::Wobble>,
     warped: [Vec<Arc<RenderImage>>; 2],
     /// Edits the library doesn't have yet. A failed save leaves them here for the next one.
@@ -180,7 +184,18 @@ impl Board {
         // Boards are made while the gallery is busy making them, so it isn't read here: the first change compares.
         if let Some(entity) = gallery.upgrade() {
             subscriptions.push(cx.observe(&entity, |board, gallery, cx| {
-                board.follow(gallery.read(cx));
+                if board.revision != gallery.read(cx).revision {
+                    board.sync_members(gallery.read(cx));
+                    if board.place == Place::Gallery && gallery.read(cx).board.as_ref() == Some(&cx.entity()) {
+                        gallery.update(cx, |gallery, cx| {
+                            let count = gallery.selection.len();
+                            gallery.restrict_to_board(&board.ids);
+                            if count != gallery.selection.len() {
+                                cx.notify();
+                            }
+                        });
+                    }
+                }
                 cx.notify();
             }));
         }
@@ -189,7 +204,14 @@ impl Board {
             images.extend(board.warped.iter_mut().flat_map(|frames| frames.drain(..)));
             board.thumbs.update(cx, |thumbs, _| images.into_iter().for_each(|image| thumbs.discard(image)));
         }));
+        let picked = if folder.is_none() { members.iter().map(|tile| tile.id.clone()).collect() } else { Vec::new() };
+        let mut members = members;
+        if let Some(layout) = &saved {
+            members.retain(|tile| !layout.hidden.contains(&tile.id));
+        }
         let mut board = Board {
+            picked,
+            hidden: BTreeSet::new(),
             gallery,
             thumbs,
             place,
@@ -214,7 +236,7 @@ impl Board {
             tool: Tool::Select,
             snap: false,
             gesture: None,
-            history: History::default(),
+            version: 0,
             wobble: None,
             warped: Default::default(),
             changed: false,
@@ -231,7 +253,9 @@ impl Board {
         self.persisted = saved;
         self.gesture = None;
         self.wobble = None;
-        self.history = History::default();
+        self.version += 1;
+        self.revision = u64::MAX;
+        self.hidden = self.persisted.as_ref().map(|layout| layout.hidden.clone()).unwrap_or_default();
         self.changed = false;
         self.save_error = None;
         if let Some(layout) = &self.persisted {
@@ -264,17 +288,13 @@ impl Board {
         }
     }
 
-    /// Keeps up with the library: a folder's board shows what is in the folder now, pictures added since parked
-    /// beside the others; a board of picked items loses those that were trashed or deleted.
-    fn follow(&mut self, gallery: &Gallery) {
-        if gallery.revision == self.revision {
-            return;
-        }
+    fn sync_members(&mut self, gallery: &Gallery) {
         self.revision = gallery.revision;
-        let members = match &self.folder {
+        let mut members = match &self.folder {
             Some(folder) => gallery.folder_members(folder),
-            None => self.ids.iter().filter_map(|id| gallery.tile(id)).filter(|tile| tile.trashed.is_none()).collect(),
+            None => gallery.visual_tiles(&self.picked),
         };
+        members.retain(|tile| tile.trashed.is_none() && !self.hidden.contains(&tile.id));
         let sizes: Vec<_> = members.iter().copied().map(TileSize::from).collect();
         if members.iter().map(|tile| &tile.id).eq(&self.ids) {
             if sizes != self.sizes {
@@ -283,10 +303,10 @@ impl Board {
             }
             return;
         }
-        // Don't commit a gesture against a changed membership or resurrect old members via undo.
+        // Discard the gesture, not the layout. Undo always intersects it with current membership.
         self.gesture = None;
         self.wobble = None;
-        self.history = History::default();
+        self.planned = false;
         self.ids = members.iter().map(|tile| tile.id.clone()).collect();
         self.sizes = sizes;
         self.originals = members.into_iter().filter_map(original).collect();
@@ -331,6 +351,7 @@ impl Board {
             view,
             spots,
             z_order: self.z_order.clone(),
+            hidden: self.hidden.clone(),
             extra: self.extra.clone(),
         }
     }
@@ -402,7 +423,7 @@ impl Board {
             return;
         }
         self.wobble = None;
-        self.checkpoint();
+        self.checkpoint(cx);
         self.mode = mode;
         self.view = None;
         self.changed = true;
@@ -448,7 +469,10 @@ impl Board {
     fn right_click(&mut self, item: Option<String>, position: Point<Pixels>, cx: &mut Context<Self>) {
         if let Some(id) = &item {
             let _ = self.gallery.update(cx, |gallery, cx| {
-                if !gallery.selection.contains(id) {
+                if gallery.selection.contains(id) {
+                    gallery.restrict_to_board(&self.ids);
+                    cx.notify();
+                } else {
                     gallery.select_only(id, cx);
                 }
             });

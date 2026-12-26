@@ -149,22 +149,31 @@ fn again(
 }
 
 impl Gallery {
-    fn entries(&self, kind: &MenuKind) -> Vec<Entry> {
+    fn entries(&self, kind: &MenuKind, cx: &Context<Self>) -> Vec<Entry> {
         match kind {
             MenuKind::Items => self.item_entries(),
             MenuKind::Folder(id) => self.folder_entries(id),
             MenuKind::Grid => self.grid_entries(),
-            MenuKind::Board => vec![
-                action("Frame selection", "F", |this, _, cx| this.board_action(Action::Frame, cx)),
-                action("Fit all", "Home", |this, _, cx| this.board_action(Action::Fit, cx)),
-                action("Actual size", "Ctrl+0", |this, _, cx| this.board_action(Action::ActualSize, cx)),
-                Entry::Separator,
-                action("Select all on board", "Ctrl+A", |this, _, cx| this.board_action(Action::SelectAll, cx)),
-                action("Toggle grid snapping", "G", |this, _, cx| this.board_action(Action::Snap, cx)),
-                Entry::Separator,
-                action("Float board", "Shift+B", |this, _, cx| this.float_board(cx)),
-                action("Close board", "B", |this, _, cx| this.close_board(cx)),
-            ],
+            MenuKind::Board => {
+                let mut entries = vec![
+                    action("Frame selection", "F", |this, _, cx| this.board_action(Action::Frame, cx)),
+                    action("Fit all", "Home", |this, _, cx| this.board_action(Action::Fit, cx)),
+                    action("Actual size", "Ctrl+0", |this, _, cx| this.board_action(Action::ActualSize, cx)),
+                    Entry::Separator,
+                    action("Select all on board", "Ctrl+A", |this, _, cx| this.board_action(Action::SelectAll, cx)),
+                    action("Toggle grid snapping", "G", |this, _, cx| this.board_action(Action::Snap, cx)),
+                    Entry::Separator,
+                    action("Float board", "Shift+B", |this, _, cx| this.float_board(cx)),
+                    action("Close board", "B", |this, _, cx| this.close_board(cx)),
+                ];
+                if self.board.as_ref().is_some_and(|board| board.read(cx).has_removed()) {
+                    entries.insert(
+                        2,
+                        action("Show removed items", "", |this, _, cx| this.board_action(Action::ShowRemoved, cx)),
+                    );
+                }
+                entries
+            }
             MenuKind::Sort => self.sort_entries(),
             MenuKind::Filter => self.filter_entries(),
             MenuKind::View => self.view_entries(),
@@ -182,6 +191,10 @@ impl Gallery {
                         }
                     }),
                     action("Reload metadata", "Ctrl+R", |this, _, cx| this.reload_metadata(cx)),
+                    Entry::Separator,
+                    action("Undo", "Ctrl+Z", |this, _, cx| this.history_step(false, this.board.clone(), cx)),
+                    action("Redo", "Ctrl+Shift+Z", |this, _, cx| this.history_step(true, this.board.clone(), cx)),
+                    Entry::Separator,
                     action("Import\u{2026}", "Ctrl+O", |this, _, cx| this.import_dialog(cx)),
                     action("Paste links or files", "Ctrl+V", |this, _, cx| this.paste(cx)),
                     Entry::Separator,
@@ -306,7 +319,9 @@ impl Gallery {
         entries.push(Entry::Separator);
         entries.push(action("Add to folder\u{2026}", "", |this, _, cx| this.open_picker(false, cx)));
         entries.push(action("Move to folder\u{2026}", "", |this, _, cx| this.open_picker(true, cx)));
-        if let View::Folder(folder) = &self.query.view {
+        if !self.board_open()
+            && let View::Folder(folder) = &self.query.view
+        {
             let folder = folder.clone();
             entries.push(action("Remove from this folder", "", move |this, _, cx| {
                 let ids = this.selected_ids();
@@ -321,11 +336,17 @@ impl Gallery {
         } else {
             entries.push(action("Select all", "Ctrl+A", |this, _, cx| this.select_all(cx)));
         }
-        entries.push(danger(
-            if count > 1 { format!("Move {count} items to the trash") } else { "Move to the trash".into() },
-            "Del",
-            |this, _, cx| this.trash_selection(cx),
-        ));
+        if self.board_open() {
+            entries.push(Entry::Separator);
+            entries.push(action("Remove from board", "Del", |this, _, cx| this.board_action(Action::Remove, cx)));
+            entries.push(danger("Move to trash", "Shift+Del", |this, _, cx| this.board_action(Action::Trash, cx)));
+        } else {
+            entries.push(danger(
+                if count > 1 { format!("Move {count} items to trash") } else { "Move to trash".into() },
+                "Del",
+                |this, _, cx| this.trash_selection(cx),
+            ));
+        }
         entries
     }
 
@@ -386,7 +407,7 @@ impl Gallery {
 
     pub(super) fn menu_layer(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let menu = self.menu.as_ref()?;
-        let entries = self.entries(&menu.kind);
+        let entries = self.entries(&menu.kind, cx);
         if entries.is_empty() {
             return None;
         }
@@ -415,6 +436,10 @@ impl Gallery {
                 Entry::ColorCode => self.color_code_row(),
                 Entry::Action { label, hint, danger, checked, keep_open, run } => div()
                     .id(("menu", index))
+                    .debug_selector({
+                        let label = label.clone();
+                        move || format!("menu-{label}")
+                    })
                     .h(px(ROW))
                     .px(px(10.))
                     .flex()

@@ -10,7 +10,6 @@ use notify::{RecursiveMode, Watcher};
 use second_media_brain::{
     appearance::Appearance,
     catalog::{self, Catalog, Tile},
-    query::View,
     store::Store,
 };
 use second_media_brain_core::{Board as Layout, Library, is_appledouble};
@@ -147,7 +146,7 @@ impl Gallery {
                     continue;
                 }
                 let state = update_in_own_window(&this, cx, |gallery, window, cx| {
-                    if gallery.session.saving_ratings
+                    if gallery.session.saving_items
                         || gallery.renaming.is_some()
                         || gallery.inspector.read(cx).editing_metadata(window, cx)
                     {
@@ -172,7 +171,7 @@ impl Gallery {
                         return;
                     }
                     if gallery.revision != revision
-                        || gallery.session.saving_ratings
+                        || gallery.session.saving_items
                         || gallery.appearance != appearance
                         || gallery.renaming.is_some()
                         || gallery.inspector.read(cx).editing_metadata(window, cx)
@@ -333,16 +332,7 @@ impl Gallery {
                 cx.notify();
             });
         }
-        let trash = self.query.view == View::Trash;
-        self.selection.retain(|id| self.tiles[self.index[id]].trashed.is_some() == trash);
-        if self.anchor.as_ref().is_some_and(|id| !self.selection.contains(id)) {
-            self.anchor = None;
-        }
-        if let Some(viewer) = &self.viewer
-            && !self.selection.contains(viewer.read(cx).id())
-        {
-            self.close_viewer(cx);
-        }
+        self.reconcile_trash(cx);
         self.close_deleted_boards(cx);
         self.read_colors(cx);
         cx.notify();

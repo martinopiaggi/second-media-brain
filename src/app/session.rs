@@ -15,7 +15,7 @@ pub(super) struct LibrarySession {
     pub generation: u64,
     pub opening: bool,
     pub floating: bool,
-    pub saving_ratings: bool,
+    pub saving_items: bool,
 }
 
 pub(super) struct PendingConfirmation {
@@ -26,7 +26,7 @@ pub(super) struct PendingConfirmation {
 impl Gallery {
     pub(super) fn import_dialog(&mut self, cx: &mut Context<Self>) {
         let generation = self.session.generation;
-        let folder = self.open_folder();
+        let destination = self.destination();
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: true,
             directories: false,
@@ -40,7 +40,7 @@ impl Gallery {
                     return;
                 }
                 match picked {
-                    Ok(Ok(Some(paths))) => this.import_into(paths, folder, cx),
+                    Ok(Ok(Some(paths))) => this.import_into(paths, destination, cx),
                     Ok(Ok(None)) | Err(_) => {}
                     Ok(Err(err)) => {
                         this.status = format!("Couldn't open the file dialog: {err:#}").into();
@@ -116,6 +116,7 @@ impl Gallery {
         }
         cx.stop_active_drag(window);
         self.session.generation += 1;
+        self.history = Default::default();
         self.dismiss(cx);
         self.renaming = None;
         self.close_viewer(cx);

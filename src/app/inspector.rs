@@ -209,7 +209,6 @@ impl Inspector {
                     let ids = gallery.selected_ids();
                     gallery.add_tag(ids, &tag, cx);
                 });
-                return;
             }
             (Fields::Tag, InputEvent::Blurred | InputEvent::Cancelled) => {
                 self.tag.update(cx, |input, cx| input.set_text("", cx))
@@ -410,7 +409,7 @@ impl Inspector {
                         ))
                     })
                     .child(div().flex_1())
-                    .children(self.trash_buttons(trashed, cx)),
+                    .children(self.trash_buttons(trashed, gallery.board_open(), cx)),
             )
     }
 
@@ -481,7 +480,7 @@ impl Inspector {
                         cx.listener(|this, _, _, cx| this.with_gallery(cx, |gallery, cx| gallery.copy_paths(cx))),
                     ))
                     .child(div().flex_1())
-                    .children(self.trash_buttons(all_trashed, cx)),
+                    .children(self.trash_buttons(all_trashed, gallery.board_open(), cx)),
             )
     }
 
@@ -725,7 +724,7 @@ impl Inspector {
             .when(empty, |list| list.child(div().text_xs().text_color(paint(FAINT)).child("No folders yet.")))
     }
 
-    fn trash_buttons(&self, trashed: bool, cx: &Context<Self>) -> Vec<AnyElement> {
+    fn trash_buttons(&self, trashed: bool, board: bool, cx: &Context<Self>) -> Vec<AnyElement> {
         if trashed {
             vec![
                 button(
@@ -742,6 +741,28 @@ impl Inspector {
                         this.with_gallery(cx, |gallery, cx| {
                             gallery.ask(Confirm::DeleteForever(gallery.selected_ids()), cx)
                         });
+                    }),
+                )
+                .into_any_element(),
+            ]
+        } else if board {
+            vec![
+                button(
+                    "board-remove",
+                    "Remove from board",
+                    false,
+                    cx.listener(|this, _, window, cx| {
+                        this.with_gallery(cx, |gallery, cx| gallery.board_action(super::board::Action::Remove, cx));
+                        this.focus_gallery(window, cx);
+                    }),
+                )
+                .into_any_element(),
+                danger_button(
+                    "board-trash",
+                    "Move to trash",
+                    cx.listener(|this, _, window, cx| {
+                        this.with_gallery(cx, |gallery, cx| gallery.board_action(super::board::Action::Trash, cx));
+                        this.focus_gallery(window, cx);
                     }),
                 )
                 .into_any_element(),
@@ -786,7 +807,24 @@ impl Render for Inspector {
                 .bg(paint(PANEL))
                 .p(px(13.))
                 .when(self.drafts.failed, |panel| panel.child(self.unsaved_notice(cx)))
-                .child(body),
+                .child(body)
+                .when(
+                    gallery.selection.is_empty()
+                        && gallery.board.as_ref().is_some_and(|board| board.read(cx).has_removed()),
+                    |panel| {
+                        panel.child(div().mt(px(12.)).child(button(
+                            "board-show-removed",
+                            "Show removed items",
+                            false,
+                            cx.listener(|this, _, window, cx| {
+                                this.with_gallery(cx, |gallery, cx| {
+                                    gallery.board_action(super::board::Action::ShowRemoved, cx)
+                                });
+                                this.focus_gallery(window, cx);
+                            }),
+                        )))
+                    },
+                ),
         )
     }
 }

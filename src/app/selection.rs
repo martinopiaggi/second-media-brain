@@ -19,6 +19,29 @@ impl Gallery {
         }
     }
 
+    pub(super) fn reconcile_trash(&mut self, cx: &mut Context<Self>) {
+        let trash = self.query.view == super::View::Trash;
+        self.selection.retain(|id| self.tiles[self.index[id]].trashed.is_some() == trash);
+        if self.anchor.as_ref().is_some_and(|id| !self.selection.contains(id)) {
+            self.anchor = None;
+        }
+        if let Some(viewer) = &self.viewer
+            && !self.selection.contains(viewer.read(cx).id())
+        {
+            self.close_viewer(cx);
+        }
+    }
+
+    pub(super) fn restrict_to_board(&mut self, ids: &[String]) {
+        if self.viewer.is_none() {
+            let visible: HashSet<_> = ids.iter().collect();
+            self.selection.retain(|id| visible.contains(id));
+            if self.anchor.as_ref().is_some_and(|id| !visible.contains(id)) {
+                self.anchor = None;
+            }
+        }
+    }
+
     pub(super) fn selected_ids(&self) -> Vec<String> {
         let scope = if self.uses_grid_selection() { &self.places } else { &self.index };
         let mut ids: Vec<_> = self

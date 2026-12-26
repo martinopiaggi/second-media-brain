@@ -11,6 +11,7 @@ use super::{
     Gallery,
     board::{Action, Board, BoardEvent, Mode},
     command,
+    imports::Destination,
     menu::Confirm,
     prefs::Float,
     system,
@@ -263,23 +264,25 @@ impl Overlay {
     /// Files dropped on a folder's board go into the folder, and so onto the board.
     pub(super) fn drop_files(&mut self, paths: &ExternalPaths, cx: &mut Context<Self>) {
         let paths = paths.paths().to_vec();
-        self.import_to_folder(cx, |gallery, folder, cx| gallery.import_into(paths, Some(folder), cx));
+        self.import_to_folder(cx, |gallery, destination, cx| gallery.import_into(paths, destination, cx));
     }
 
     /// Ctrl+V: pictures, files and links pasted on a folder's board go into the folder, and so onto the board.
     fn paste(&mut self, cx: &mut Context<Self>) {
-        self.import_to_folder(cx, |gallery, folder, cx| gallery.paste_into(Some(folder), cx));
+        self.import_to_folder(cx, Gallery::paste_into);
     }
 
     /// Imports into the board's folder. A board of picked items has none, and says where to drop instead.
     fn import_to_folder(
         &mut self,
         cx: &mut Context<Self>,
-        import: impl FnOnce(&mut Gallery, String, &mut Context<Gallery>),
+        import: impl FnOnce(&mut Gallery, Destination, &mut Context<Gallery>),
     ) {
         let folder = self.board.read(cx).folder().map(str::to_string);
         let _ = self.gallery.update(cx, |gallery, cx| match folder {
-            Some(folder) => import(gallery, folder, cx),
+            Some(folder) => {
+                import(gallery, Destination { folder: Some(folder), board: Some(self.board.entity_id()) }, cx)
+            }
             None => {
                 gallery.status = "Drop or paste on a folder's floating board to add to it".into();
                 cx.notify();
@@ -483,6 +486,26 @@ impl Overlay {
         let close = cx.listener(|this, _, window, cx| this.close(window, cx));
         rows.push((ROW, menu_row("overlay-menu-close", "Close", "Ctrl+W", None, close)));
 
+        let board = self.board.read(cx);
+        let mut actions = Vec::new();
+        if board.has_selection(cx) {
+            actions.push(("overlay-remove", "Remove from board", "Del", Action::Remove));
+            actions.push(("overlay-trash", "Move to trash", "Shift+Del", Action::Trash));
+        }
+        if board.has_removed() {
+            actions.push(("overlay-show", "Show removed items", "", Action::ShowRemoved));
+        }
+        if !actions.is_empty() {
+            rows.insert(0, (SEPARATOR, separator()));
+            for (id, label, hint, action) in actions.into_iter().rev() {
+                let run = cx.listener(move |this, _, _, cx| {
+                    this.menu = None;
+                    this.board.update(cx, |board, cx| board.act(action, cx));
+                    cx.notify();
+                });
+                rows.insert(0, (ROW, menu_row(id, label, hint, None, run)));
+            }
+        }
         let height = rows.iter().map(|(height, _)| height).sum::<f32>() + 12.;
         let viewport = bounds.size;
         let x = at.x.as_f32().min(viewport.width.as_f32() - MENU_WIDTH - 4.).max(4.);
@@ -573,8 +596,14 @@ fn menu_row(
     ticked: Option<bool>,
     click: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
 ) -> AnyElement {
+    let label = label.into();
     div()
         .id(id)
+        .debug_selector({
+            let label = label.clone();
+            move || format!("overlay-{label}")
+        })
+        .when(label == "Move to trash", |row| row.text_color(paint(DANGER)))
         .h(px(ROW))
         .px(px(8.))
         .flex()
@@ -594,7 +623,7 @@ fn menu_row(
                 } else {
                     ""
                 }))
-                .child(label.into()),
+                .child(label),
         )
         .child(div().text_xs().text_color(paint(FAINT)).child(hint))
         .on_click(click)

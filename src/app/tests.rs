@@ -6,6 +6,7 @@ use second_media_brain_core::{Item, Library, Millis};
 
 use super::{Gallery, Root};
 
+mod history;
 mod release_review;
 mod session;
 

@@ -1,6 +1,6 @@
 //! Board gestures use screen pixels for the drag threshold and camera, and board units for edits.
 //! A drag only previews an edit. On release it becomes one undo step and one write to the library.
-use std::collections::{HashSet, VecDeque};
+use std::collections::HashSet;
 
 use gpui::{DispatchPhase, KeyDownEvent, Modifiers, canvas};
 
@@ -8,7 +8,6 @@ use super::*;
 
 const DRAG_THRESHOLD: f32 = 4.;
 pub(super) const GRID: f64 = 16.;
-const HISTORY_LIMIT: usize = 32;
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
 pub enum Tool {
@@ -30,33 +29,22 @@ pub enum Action {
     Nudge(f64, f64, bool),
     Undo,
     Redo,
+    Remove,
+    ShowRemoved,
+    Trash,
     SelectAll,
     Cancel,
 }
 
 /// The saved Free positions survive switching to an automatic layout. A manual edit of that layout
 /// starts a new Free arrangement, so undo must restore the previous positions as well as the mode.
-struct Arrangement {
+pub(in crate::app) struct Arrangement {
+    pub(in crate::app) version: u64,
+    hidden: BTreeSet<String>,
     mode: Mode,
     spots: HashMap<String, Spot>,
     order: Vec<String>,
     view: Option<(f64, f64, f64)>,
-}
-
-#[derive(Default)]
-pub(super) struct History {
-    undo: VecDeque<Arrangement>,
-    redo: Vec<Arrangement>,
-}
-
-impl History {
-    pub(super) fn can_undo(&self) -> bool {
-        !self.undo.is_empty()
-    }
-
-    pub(super) fn can_redo(&self) -> bool {
-        !self.redo.is_empty()
-    }
 }
 
 #[derive(Clone, Copy)]
@@ -150,35 +138,94 @@ impl Gesture {
 
 impl Board {
     fn arrangement(&self) -> Arrangement {
-        Arrangement { mode: self.mode, spots: self.spots.clone(), order: self.z_order.clone(), view: self.view }
+        Arrangement {
+            version: self.version,
+            hidden: self.hidden.clone(),
+            mode: self.mode,
+            spots: self.spots.clone(),
+            order: self.z_order.clone(),
+            view: self.view,
+        }
     }
 
-    pub(super) fn checkpoint(&mut self) {
-        if self.history.undo.len() == HISTORY_LIMIT {
-            self.history.undo.pop_front();
-        }
-        self.history.undo.push_back(self.arrangement());
-        self.history.redo.clear();
+    pub(super) fn checkpoint(&self, cx: &mut Context<Self>) {
+        let id = cx.entity_id();
+        let _ = self.gallery.update(cx, |gallery, _| gallery.history.record_layout(id, self.arrangement()));
     }
 
-    fn history_step(&mut self, redo: bool, cx: &mut Context<Self>) {
-        let restore = if redo { self.history.redo.pop() } else { self.history.undo.pop_back() };
-        let Some(restore) = restore else { return };
-        let current = self.arrangement();
-        if redo {
-            self.history.undo.push_back(current);
-        } else {
-            self.history.redo.push(current);
-        }
-        if self.mode != restore.mode {
+    pub(in crate::app) fn restore(
+        &mut self,
+        restore: Arrangement,
+        gallery: &mut Gallery,
+        cx: &mut Context<Self>,
+    ) -> Arrangement {
+        let inverse = self.arrangement();
+        if self.mode != restore.mode || self.hidden != restore.hidden {
             self.view = restore.view;
             self.mode = restore.mode;
             cx.emit(BoardEvent::Layout);
         }
+        self.gesture = None;
+        self.wobble = None;
         self.spots = restore.spots;
         self.z_order = restore.order;
+        self.hidden = restore.hidden;
+        self.sync_members(gallery);
+        if self.place == Place::Gallery {
+            gallery.restrict_to_board(&self.ids);
+        }
         self.changed = true;
-        self.save(cx);
+        self.flush(gallery);
+        cx.notify();
+        inverse
+    }
+
+    pub(in crate::app) fn has_removed(&self) -> bool {
+        !self.hidden.is_empty()
+    }
+
+    pub(in crate::app) fn has_selection(&self, cx: &gpui::App) -> bool {
+        read(&self.gallery, cx).is_some_and(|g| self.ids.iter().any(|id| g.selection.contains(id)))
+    }
+
+    fn change_members(&mut self, action: Action, cx: &mut Context<Self>) {
+        let selected = self.selected(cx);
+        if matches!(action, Action::ShowRemoved) {
+            if self.hidden.is_empty() {
+                return;
+            }
+        } else if selected.is_empty() {
+            return;
+        }
+        let id = cx.entity_id();
+        let _ = self.gallery.clone().update(cx, |gallery, cx| {
+            if gallery.session.opening || gallery.confirm.is_some() {
+                return;
+            }
+            if matches!(action, Action::Trash) {
+                gallery.trash_from(selected.into_iter().collect(), Some(id), cx);
+                return;
+            }
+            gallery.history.record_layout(id, self.arrangement());
+            if self.mode == Mode::Free {
+                self.spots.extend(self.ids.iter().cloned().zip(self.boxes()));
+            }
+            if matches!(action, Action::ShowRemoved) {
+                self.hidden.clear();
+                self.view = None;
+                gallery.status = "Removed items shown on the board".into();
+            } else {
+                gallery.status = format!("Removed {} from the board only", plural(selected.len())).into();
+                self.hidden.extend(selected);
+            }
+            self.sync_members(gallery);
+            if self.place == Place::Gallery {
+                gallery.restrict_to_board(&self.ids);
+            }
+            self.changed = true;
+            self.flush(gallery);
+            cx.notify();
+        });
     }
 
     /// Freeze exactly what is visible, including the unselected images. Changing to Free must not reflow them.
@@ -234,6 +281,7 @@ impl Board {
         if command(modifiers) {
             return match key {
                 "a" => Some(Action::SelectAll),
+                "z" | "y" if event.is_held => None,
                 "z" if modifiers.shift => Some(Action::Redo),
                 "z" => Some(Action::Undo),
                 "y" => Some(Action::Redo),
@@ -243,6 +291,9 @@ impl Board {
         }
         let n = if modifiers.shift { 10. } else { 1. };
         match key {
+            "delete" | "backspace" if !event.is_held => {
+                Some(if modifiers.shift { Action::Trash } else { Action::Remove })
+            }
             "v" => Some(Action::Pick(Tool::Select)),
             "m" => Some(Action::Pick(Tool::Marquee)),
             "h" => Some(Action::Pick(Tool::Hand)),
@@ -271,15 +322,26 @@ impl Board {
                 let next = if let Action::Zoom(factor) = action { scale * factor } else { 1. };
                 self.zoom_at(self.stage.center(), next);
             }
-            Action::Undo | Action::Redo => self.history_step(matches!(action, Action::Redo), cx),
+            Action::Undo | Action::Redo => {
+                let board = cx.entity().downgrade();
+                let gallery = self.gallery.clone();
+                cx.defer(move |cx| {
+                    if let Some(board) = board.upgrade() {
+                        let _ = gallery.update(cx, |gallery, cx| {
+                            gallery.history_step(matches!(action, Action::Redo), Some(board), cx)
+                        });
+                    }
+                });
+            }
+            Action::Remove | Action::ShowRemoved | Action::Trash => self.change_members(action, cx),
             Action::SelectAll => self.select(self.ids.iter().cloned().collect(), None, cx),
             Action::Nudge(dx, dy, repeat) => {
                 let selected = self.selected(cx);
                 if selected.is_empty() {
                     return;
                 }
-                if !repeat || self.history.undo.is_empty() {
-                    self.checkpoint();
+                if !repeat {
+                    self.checkpoint(cx);
                 }
                 let mut boxes = self.boxes();
                 for (id, spot) in self.ids.iter().zip(&mut boxes) {
@@ -455,7 +517,7 @@ impl Board {
                     for (id, spot) in self.ids.iter().zip(&mut boxes) {
                         gesture.adjust(id, spot);
                     }
-                    self.checkpoint();
+                    self.checkpoint(cx);
                     let group = &gesture.selection;
                     // Lift the whole group, preserving the relative order of overlapping pictures.
                     let ranked: HashSet<_> = self.z_order.iter().collect();

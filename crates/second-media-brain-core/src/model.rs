@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -162,6 +162,8 @@ pub struct Board {
     pub spots: BTreeMap<String, BoardSpot>,
     #[serde(default)]
     pub z_order: Vec<String>,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub hidden: BTreeSet<String>,
     #[serde(flatten)]
     pub extra: Map<String, Value>,
 }

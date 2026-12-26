@@ -4,6 +4,7 @@ mod editor;
 mod export;
 mod extension;
 mod grid;
+mod history;
 mod imports;
 mod input;
 mod inspector;
@@ -86,6 +87,7 @@ pub enum GalleryEvent {
 pub struct Gallery {
     store: Store,
     session: LibrarySession,
+    history: history::History,
     metadata_watch: Option<watch::Watch>,
     pub(super) tiles: Vec<Tile>,
     index: HashMap<String, usize>,
@@ -181,6 +183,7 @@ impl Gallery {
         let mut gallery = Gallery {
             store,
             session: LibrarySession::default(),
+            history: history::History::default(),
             metadata_watch: None,
             tiles: catalog.tiles,
             index: HashMap::new(),
@@ -549,8 +552,8 @@ impl Gallery {
     // Edits. Each change is written first and kept only once it is written.
 
     fn can_edit_items(&mut self) -> bool {
-        if self.session.saving_ratings {
-            self.status = "Still saving ratings. Try again when the save finishes.".into();
+        if self.session.saving_items {
+            self.status = "Still saving changes. Try again when the save finishes.".into();
             return false;
         }
         true
@@ -567,21 +570,22 @@ impl Gallery {
             return false;
         }
         let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id)).collect();
-        let result = self.store.save(&tiles, field, change);
-        self.apply_edit(result, done)
+        let result = self.store.save_edit(&tiles, field, change);
+        self.apply_edit(result, done, self.board_id())
     }
 
-    fn apply_edit(&mut self, result: anyhow::Result<Vec<Tile>>, done: impl Into<SharedString>) -> bool {
-        let Some(changed) = self.report(result, done) else {
+    fn apply_edit(
+        &mut self,
+        result: anyhow::Result<store::SavedItems>,
+        done: impl Into<SharedString>,
+        board: Option<gpui::EntityId>,
+    ) -> bool {
+        let Some(saved) = self.report(result, done) else {
             self.rescan(false);
             return false;
         };
-        for tile in changed {
-            if let Some(&at) = self.index.get(&tile.id) {
-                self.tiles[at] = tile;
-            }
-        }
-        self.refresh();
+        self.remember_items(saved.undo, board);
+        self.replace_items(saved.tiles);
         true
     }
 
@@ -595,23 +599,24 @@ impl Gallery {
             _ => rating.min(5),
         };
         let done = if rating == 0 { "Rating cleared" } else { "Rating saved" };
-        if ids.len() < 64 {
+        if ids.len() < history::BACKGROUND_BATCH {
             self.edit(&ids, Field::Rating, done, |tile| tile.rating = rating);
         } else if self.can_edit_items() {
             // Each record needs a durable write. Keep browsing responsive but serialize edits until the batch lands.
             let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id).cloned()).collect();
             let root = self.library_path();
-            self.session.saving_ratings = true;
+            let board = self.board_id();
+            self.session.saving_items = true;
             self.status = format!("Saving ratings for {}…", plural(tiles.len())).into();
             let save = cx.background_spawn(async move {
                 let targets: Vec<_> = tiles.iter().collect();
-                Store::open(&root).save(&targets, Field::Rating, |tile| tile.rating = rating)
+                Store::open(&root).save_edit(&targets, Field::Rating, |tile| tile.rating = rating)
             });
             cx.spawn(async move |this, cx| {
                 let result = save.await;
                 let _ = this.update(cx, |gallery, cx| {
-                    gallery.session.saving_ratings = false;
-                    gallery.apply_edit(result, done);
+                    gallery.session.saving_items = false;
+                    gallery.apply_edit(result, done, board);
                     cx.notify();
                 });
             })
@@ -730,7 +735,12 @@ impl Gallery {
     }
 
     pub(super) fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
-        if self.session.opening {
+        self.trash_from(ids, self.board_id(), cx);
+    }
+
+    fn trash_from(&mut self, ids: Vec<String>, board: Option<gpui::EntityId>, cx: &mut Context<Self>) {
+        if self.session.opening || !self.can_edit_items() {
+            cx.notify();
             return;
         }
         let ids: Vec<String> =
@@ -740,16 +750,24 @@ impl Gallery {
         }
         let stamp = second_media_brain_core::Millis::now().0;
         let place = self.deletion_place(&ids);
-        if self.edit(&ids, Field::Trashed, format!("Moved {} to the trash", plural(ids.len())), |tile| {
-            tile.trashed = Some(stamp)
-        }) {
-            self.after_deletion(&ids, place, cx);
+        let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id)).collect();
+        let result = self.store.save_edit(&tiles, Field::Trashed, |tile| tile.trashed = Some(stamp));
+        if self.apply_edit(result, format!("Moved {} to the trash", plural(ids.len())), board) {
+            if board == self.board_id() {
+                self.after_deletion(&ids, place, cx);
+            } else {
+                self.reconcile_trash(cx);
+            }
         }
         cx.notify();
     }
 
     /// In the trash, deleting is for good, so it asks first.
     pub(super) fn trash_selection(&mut self, cx: &mut Context<Self>) {
+        if self.board.is_some() && self.viewer.is_none() {
+            self.board_action(board::Action::Trash, cx);
+            return;
+        }
         let ids = self.selected_ids();
         if ids.is_empty() {
             return;
@@ -807,6 +825,7 @@ impl Gallery {
                     tile.folders.retain(|id| !ids.contains(id));
                 }) && self.report(self.store.delete_folders(&ids), "Folder deleted").is_some()
                 {
+                    self.history = history::History::default();
                     self.folders.retain(|folder| !ids.contains(&folder.id));
                 }
                 self.refresh();
@@ -831,6 +850,7 @@ impl Gallery {
         let result = self.store.delete_forever(&doomed, self.thumbs.read(cx).cache());
         if self.report(result, format!("Deleted {} for good", plural(count))).is_some() {
             let place = self.deletion_place(&ids);
+            self.history = history::History::default();
             let gone: HashSet<&String> = ids.iter().collect();
             self.tiles.retain(|tile| !gone.contains(&tile.id));
             self.thumbs.update(cx, |thumbs, _| thumbs.forget(&ids));
@@ -883,10 +903,12 @@ impl Gallery {
         if before.parent == parent || parent.as_deref() == Some(id) {
             return;
         }
-        if self.report(self.store.set_folder_parent(before, parent.as_deref()), "Folder moved").is_some() {
+        let before = before.clone();
+        if self.report(self.store.set_folder_parent(&before, parent.as_deref()), "Folder moved").is_some() {
             if let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id) {
                 folder.parent = parent.clone();
             }
+            self.remember_folder(before);
             if let Some(parent) = parent {
                 self.prefs.expanded.insert(parent);
                 self.save_prefs();
@@ -898,10 +920,12 @@ impl Gallery {
 
     pub(super) fn set_folder_color(&mut self, id: &str, color: Option<&str>, cx: &mut Context<Self>) {
         let Some(before) = self.folder(id) else { return };
-        if self.report(self.store.set_folder_color(before, color), "Colour saved").is_some()
+        let before = before.clone();
+        if self.report(self.store.set_folder_color(&before, color), "Colour saved").is_some()
             && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
         {
             folder.color = color.map(str::to_string);
+            self.remember_folder(before);
         }
         cx.notify();
     }
@@ -941,9 +965,17 @@ impl Gallery {
 
     pub(super) fn step_viewer(&mut self, delta: isize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(viewer) = &self.viewer else { return };
-        let Some(place) = self.place(viewer.read(cx).id()) else { return };
-        let Some(next) = place.checked_add_signed(delta).filter(|&next| next < self.shown.len()) else { return };
-        let id = self.shown_tile(next).id.clone();
+        let current = viewer.read(cx).id();
+        let id = if let Some(board) = &self.board {
+            let ids = board.read(cx).ids();
+            let Some(place) = ids.iter().position(|id| id == current) else { return };
+            let Some(next) = place.checked_add_signed(delta).and_then(|next| ids.get(next)) else { return };
+            next.clone()
+        } else {
+            let Some(place) = self.place(current) else { return };
+            let Some(next) = place.checked_add_signed(delta).filter(|&next| next < self.shown.len()) else { return };
+            self.shown_tile(next).id.clone()
+        };
         self.open_viewer(&id, window, cx);
         cx.emit(GalleryEvent::Reveal(id));
     }
@@ -1113,6 +1145,7 @@ impl Gallery {
                 });
             }
         }));
+        self.restrict_to_board(board.read(cx).ids());
         self.board = Some(board);
         cx.notify();
     }
@@ -1399,6 +1432,17 @@ impl Gallery {
             self.show_help(window, cx);
             return;
         }
+        if self.viewer.is_some()
+            && self.board.is_some()
+            && !command
+            && !keystroke.modifiers.alt
+            && matches!(key, "delete" | "backspace")
+            && !event.is_held
+        {
+            self.close_viewer(cx);
+            self.board_action(if keystroke.modifiers.shift { board::Action::Trash } else { board::Action::Remove }, cx);
+            return;
+        }
         if self.viewer.is_none()
             && let Some(board) = &self.board
         {
@@ -1436,6 +1480,9 @@ impl Gallery {
         }
         if command {
             match key {
+                "z" | "y" if !keystroke.modifiers.alt && !event.is_held => {
+                    self.history_step(key == "y" || keystroke.modifiers.shift, self.board.clone(), cx)
+                }
                 "f" if self.viewer.is_none() => self.focus_search(window, cx),
                 "b" if self.viewer.is_none() && !event.is_held => self.toggle_sidebar(cx),
                 "a" if self.viewer.is_none() => self.select_all(cx),
