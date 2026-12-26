@@ -1295,6 +1295,11 @@ impl Gallery {
 
     fn pick_folder(&mut self, folder: &str, cx: &mut Context<Self>) {
         let Some(picker) = self.picker.take() else { return };
+        if !self.folder_ids.contains(folder) || picker.ids != self.selected_ids() {
+            self.status = "Selection or folders changed; choose again".into();
+            cx.notify();
+            return;
+        }
         if picker.moving {
             self.move_to_folder(picker.ids, folder, cx);
         } else {
@@ -1459,8 +1464,9 @@ impl Gallery {
     }
 
     fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_board(cx);
-        self.toolbar.update(cx, |toolbar, cx| toolbar.focus_search(window, cx));
+        if self.release_board(cx) {
+            self.toolbar.update(cx, |toolbar, cx| toolbar.focus_search(window, cx));
+        }
     }
 
     fn status_bar(&self, cx: &Context<Self>) -> impl IntoElement + use<> {

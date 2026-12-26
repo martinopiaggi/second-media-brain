@@ -242,11 +242,17 @@ impl Server {
         if !page.is_empty() {
             require_web(&page)?;
         }
-        let ready = self.prepare(&field("folder"))?;
         let (stem, ext) = match file.name.rsplit_once('.') {
             Some((stem, ext)) if !stem.is_empty() => (stem.to_string(), ext.to_string()),
             _ => (file.name.clone(), String::new()),
         };
+        let video = file.content_type.to_ascii_lowercase().starts_with("video/")
+            || crate::store::kind_of(&ext.to_ascii_lowercase()) == "video";
+        let valid = if video { links::is_video(file.data) } else { links::is_picture(file.data) };
+        if !valid {
+            return Err(fail(400, "The file doesn't contain the expected picture or video"));
+        }
+        let ready = self.prepare(&field("folder"))?;
         let item = NewItem {
             original_stem: (!stem.is_empty()).then(|| stem.clone()),
             name: some(field("name")).unwrap_or(if stem.is_empty() { "upload".into() } else { stem }),
@@ -758,6 +764,11 @@ mod tests {
         assert_eq!(duplicate["job"]["imported"], 0);
         assert!(matches!(running.shown.try_recv(), Err(mpsc::TryRecvError::Empty)));
 
+        for (name, mime) in [("expired.mp4", "video/mp4"), ("expired.jpg", "image/jpeg")] {
+            let page = form(name, mime, b"<html>expired</html>");
+            assert_eq!(running.call("POST", "/api/add", Some(&token), Some((&content_type, page))).0, 400);
+        }
+        assert!(matches!(running.shown.try_recv(), Err(mpsc::TryRecvError::Empty)));
         let document = form("notes.pdf", "application/pdf", b"%PDF-1.4");
         assert_eq!(running.call("POST", "/api/add", Some(&token), Some((&content_type, document))).0, 400);
     }

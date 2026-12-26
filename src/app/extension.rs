@@ -71,6 +71,9 @@ impl Gallery {
     }
 
     fn prepare(&mut self, path: &str, cx: &mut Context<Self>) -> Result<Ready, String> {
+        if self.session.opening {
+            return Err("A library is opening. Retry when it has opened.".into());
+        }
         let count = self.folders.len();
         let resolved = self.store.resolve_folder(path, &mut self.folders);
         if self.folders.len() != count {

@@ -40,7 +40,13 @@ impl Gallery {
 
     /// What dragging the item carries: the selection when the item is part of it, else the item alone.
     pub(super) fn drag_set(&self, id: &str) -> Vec<String> {
-        if self.selection.contains(id) { self.selected_ids() } else { vec![id.to_string()] }
+        if self.place(id).is_none() {
+            Vec::new()
+        } else if self.selection.contains(id) {
+            self.selected_ids()
+        } else {
+            vec![id.to_string()]
+        }
     }
 
     pub(super) fn files_of(&self, ids: &[String]) -> Vec<PathBuf> {

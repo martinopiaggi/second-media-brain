@@ -109,6 +109,7 @@ impl Gallery {
         if !self.finish_session(cx) {
             return;
         }
+        cx.stop_active_drag(window);
         self.session.generation += 1;
         self.dismiss(cx);
         self.renaming = None;

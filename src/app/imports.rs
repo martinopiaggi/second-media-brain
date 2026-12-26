@@ -77,10 +77,11 @@ impl Gallery {
             cx.notify();
             return;
         }
-        let root = self.library_path();
+        let generation = self.session.generation;
         let mut progress = Progress { total: targets.len(), ..Progress::default() };
         let (sender, mut receiver) = mpsc::unbounded::<Done>();
-        let import = links::Import { root: root.clone(), folder, known: self.known_media(), ..Default::default() };
+        let import =
+            links::Import { root: self.library_path(), folder, known: self.known_media(), ..Default::default() };
         let started = links::start(targets, import, move |done| {
             // Only fails once the window is gone, when nobody is waiting for the result any more.
             let _ = sender.unbounded_send(done);
@@ -95,7 +96,7 @@ impl Gallery {
         cx.spawn(async move |this, cx| {
             while let Some(done) = receiver.next().await {
                 let updated = this.update(cx, |this, cx| {
-                    if this.store.root() != root {
+                    if this.session.generation != generation {
                         return;
                     }
                     progress.finished += 1;
@@ -165,15 +166,13 @@ impl Gallery {
         cx: &mut Context<Self>,
         import: impl FnOnce(&Store) -> (Vec<Tile>, String) + Send + 'static,
     ) {
+        let generation = self.session.generation;
         let root = self.library_path();
-        let task = cx.background_spawn(async move {
-            let result = import(&Store::open(&root));
-            (root, result)
-        });
+        let task = cx.background_spawn(async move { import(&Store::open(&root)) });
         cx.spawn(async move |this, cx| {
-            let (root, (tiles, status)) = task.await;
+            let (tiles, status) = task.await;
             let _ = this.update(cx, |this, cx| {
-                if this.store.root() == root {
+                if this.session.generation == generation {
                     this.finish_import(tiles, status, cx);
                 }
             });

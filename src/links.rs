@@ -396,6 +396,9 @@ impl Importer {
             request = request.header("referer", referer);
         }
         let response = request.call().with_context(|| format!("fetching {url}"))?;
+        if response.status().as_u16() == 206 {
+            bail!("only part of the file was returned by {url}");
+        }
         if !response.status().is_success() {
             bail!("HTTP {} from {url}", response.status().as_u16());
         }
@@ -434,7 +437,7 @@ impl Importer {
 }
 
 /// Whether a file that starts with these bytes is a video, of the formats that are met on the web.
-fn is_video(head: &[u8]) -> bool {
+pub(crate) fn is_video(head: &[u8]) -> bool {
     let starts = |mark: &[u8]| head.starts_with(mark);
     let at = |at: usize, mark: &[u8]| head.get(at..at + mark.len()) == Some(mark);
     // MP4 and MOV; before `ftyp` was thought of, a MOV started with any of the others.
@@ -478,11 +481,19 @@ fn read_limited(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> 
     Ok(bytes)
 }
 
+pub(crate) fn is_picture(bytes: &[u8]) -> bool {
+    image::guess_format(bytes).is_ok()
+        || (bytes.get(4..8) == Some(b"ftyp")
+            && matches!(
+                bytes.get(8..12),
+                Some(b"heic" | b"heix" | b"hevc" | b"hevx" | b"mif1" | b"msf1" | b"avif" | b"avis")
+            ))
+}
+
 /// The whole picture, refused when the bytes aren't one, whatever type the server gave them.
 fn read_picture(response: &mut ureq::http::Response<ureq::Body>) -> anyhow::Result<Vec<u8>> {
     let bytes = read_limited(response, PICTURE_BYTES)?;
-    // `ftyp` is HEIC, which the image crate doesn't know.
-    if image::guess_format(&bytes).is_err() && bytes.get(4..8) != Some(b"ftyp") {
+    if !is_picture(&bytes) {
         bail!("the file isn't a picture, whatever its address says");
     }
     Ok(bytes)
@@ -924,6 +935,15 @@ mod tests {
         }
         assert!(files(&library).is_empty());
         assert!(catalog::load(library.path(), None).unwrap().tiles.is_empty());
+    }
+
+    #[test]
+    fn a_partial_response_is_not_a_complete_video_even_if_the_header_is_valid() {
+        let (site, _) = site(|_, _| (206, "video/mp4", MP4[..512].to_vec()));
+        let library = library();
+        let done = import(&library, &[format!("{site}/partial.mp4")], Import::default()).remove(0);
+        assert!(done.errors[0].contains("only part"));
+        assert!(files(&library).is_empty());
     }
 
     #[test]
