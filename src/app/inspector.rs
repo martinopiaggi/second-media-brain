@@ -12,6 +12,7 @@ use second_media_brain::{
 
 use super::{
     Gallery, INSPECTOR,
+    editor::{Drafts, Target},
     input::{InputEvent, TextInput},
     menu::Confirm,
     read,
@@ -32,14 +33,14 @@ pub struct Inspector {
     /// The item whose name and notes the fields hold.
     editing: Option<String>,
     editing_folder: Option<String>,
-    dirty: HashSet<Fields>,
+    pub(super) drafts: Drafts,
     /// Whether the previewed item had a sharp thumbnail at the last look, to redraw only when it gets one.
     previewed: bool,
     details_open: bool,
     _subscriptions: Vec<Subscription>,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum Fields {
     Name,
     Notes,
@@ -82,7 +83,7 @@ impl Inspector {
             folder_name,
             editing: None,
             editing_folder: None,
-            dirty: HashSet::new(),
+            drafts: Drafts::default(),
             previewed: false,
             details_open: false,
             _subscriptions: subscriptions,
@@ -92,6 +93,16 @@ impl Inspector {
     #[cfg(test)]
     pub(super) fn notes_input(&self) -> Entity<TextInput> {
         self.notes.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn name_input(&self) -> Entity<TextInput> {
+        self.name.clone()
+    }
+
+    #[cfg(test)]
+    pub(super) fn folder_name_input(&self) -> Entity<TextInput> {
+        self.folder_name.clone()
     }
 
     pub(super) fn editing_metadata(&self, window: &Window, cx: &gpui::App) -> bool {
@@ -107,65 +118,73 @@ impl Inspector {
         }
     }
 
+    /// What the field edits now. Tags are added, not edited, so they have no draft to keep.
+    fn target(&self, field: Fields) -> Option<Target> {
+        match field {
+            Fields::Name => self.editing.clone().map(Target::Name),
+            Fields::Notes => self.editing.clone().map(Target::Notes),
+            Fields::FolderName => self.editing_folder.clone().map(Target::FolderName),
+            Fields::Tag => None,
+        }
+    }
+
     /// Shows the selected item's name and notes, saving what was typed for the one shown before.
     fn sync(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gallery) = read(&self.gallery, cx) else { return };
-        let item = gallery.single().map(|tile| (tile.id.clone(), tile.name.clone(), tile.notes.clone()));
+        let item = gallery.single().map(|tile| tile.id.clone());
         let folder = match &gallery.query.view {
-            View::Folder(id) if gallery.selection.is_empty() => {
-                gallery.folder(id).map(|folder| (folder.id.clone(), folder.name.clone()))
-            }
+            View::Folder(id) if gallery.selection.is_empty() => gallery.folder(id).map(|folder| folder.id.clone()),
             _ => None,
         };
-        let item_id = item.as_ref().map(|(id, _, _)| id.clone());
-        if item_id != self.editing {
-            self.commit(Fields::Name, cx);
-            self.commit(Fields::Notes, cx);
-            self.editing = item_id;
+        let item_changed = item != self.editing;
+        if item_changed {
+            self.save(Fields::Name, cx);
+            self.save(Fields::Notes, cx);
+            self.editing = item;
             self.tag.update(cx, |tag, cx| tag.set_text("", cx));
             self.previewed = false;
             if let Some(id) = self.editing.clone() {
                 self.with_gallery(cx, |gallery, cx| gallery.request_palette(&id, cx));
             }
         }
-        if let Some((_, name, notes)) = item {
-            for (field, text) in [(Fields::Name, name), (Fields::Notes, notes)] {
-                self.input(field).update(cx, |input, cx| {
-                    if !input.is_focused(window) {
-                        input.set_text(text, cx);
-                    }
-                });
+        let folder_changed = folder != self.editing_folder;
+        if folder_changed {
+            self.save(Fields::FolderName, cx);
+            self.editing_folder = folder;
+        }
+        for (field, changed) in
+            [(Fields::Name, item_changed), (Fields::Notes, item_changed), (Fields::FolderName, folder_changed)]
+        {
+            let focused = self.input(field).read(cx).is_focused(window);
+            if changed || !focused {
+                self.show(field, cx);
             }
-        }
-        let folder_id = folder.as_ref().map(|(id, _)| id.clone());
-        if folder_id != self.editing_folder {
-            self.commit(Fields::FolderName, cx);
-            self.editing_folder = folder_id;
-        }
-        if let Some((_, name)) = folder {
-            self.folder_name.update(cx, |input, cx| {
-                if !input.is_focused(window) {
-                    input.set_text(name, cx);
-                }
-            });
+            if focused && self.target(field).is_none() {
+                // The field is gone from the window: without the keyboard back, no shortcut would work.
+                self.focus_gallery(window, cx);
+            }
         }
     }
 
-    fn commit(&mut self, field: Fields, cx: &mut Context<Self>) {
-        if !self.dirty.remove(&field) {
-            return;
-        }
-        let Some(gallery) = self.gallery.upgrade() else { return };
-        let text = self.input(field).read(cx).text().to_string();
-        match (field, self.editing.clone(), self.editing_folder.clone()) {
-            (Fields::Name, Some(id), _) if !text.trim().is_empty() => {
-                gallery.update(cx, |gallery, cx| gallery.set_name(&id, &text, cx))
-            }
-            (Fields::Notes, Some(id), _) => gallery.update(cx, |gallery, cx| gallery.set_notes(&id, &text, cx)),
-            (Fields::FolderName, _, Some(id)) => {
-                gallery.update(cx, |gallery, cx| gallery.rename_folder(&id, &text, cx))
-            }
-            _ => {}
+    /// Fills the field with its draft, or else with what is saved.
+    fn show(&self, field: Fields, cx: &mut Context<Self>) {
+        let Some(target) = self.target(field) else { return };
+        let saved = read(&self.gallery, cx).and_then(|gallery| gallery.saved_text(&target));
+        let Some(text) = self.drafts.text(&target).or(saved).map(str::to_string) else { return };
+        self.input(field).update(cx, |input, cx| input.set_text(text, cx));
+    }
+
+    /// Saves the field's draft, if it has one. False when it couldn't, which keeps the draft.
+    fn save(&mut self, field: Fields, cx: &mut Context<Self>) -> bool {
+        let (Some(target), Some(gallery)) = (self.target(field), self.gallery.upgrade()) else { return true };
+        cx.notify();
+        gallery.update(cx, |gallery, cx| self.drafts.save(&target, gallery, cx))
+    }
+
+    fn focus_gallery(&self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(gallery) = self.gallery.upgrade() {
+            let focus: FocusHandle = gallery.read(cx).focus_handle(cx);
+            window.focus(&focus, cx);
         }
     }
 
@@ -173,8 +192,11 @@ impl Inspector {
         let Some(gallery) = self.gallery.upgrade() else { return };
         match (field, event) {
             (_, InputEvent::Edited) => {
-                if field != Fields::Tag {
-                    self.dirty.insert(field);
+                if let Some(target) = self.target(field)
+                    && let Some(base) = gallery.read(cx).saved_text(&target)
+                {
+                    let text = self.input(field).read(cx).text().to_string();
+                    self.drafts.edit(target, base, text);
                 }
                 return;
             }
@@ -190,18 +212,45 @@ impl Inspector {
             (Fields::Tag, InputEvent::Blurred | InputEvent::Cancelled) => {
                 self.tag.update(cx, |input, cx| input.set_text("", cx))
             }
-            (_, InputEvent::Submitted | InputEvent::Blurred) => self.commit(field, cx),
+            (_, InputEvent::Submitted | InputEvent::Blurred) => {
+                if !self.save(field, cx) {
+                    // The keyboard stays where it is, so that Enter tries again.
+                    return;
+                }
+                self.show(field, cx);
+            }
             (_, InputEvent::Cancelled) => {
-                self.dirty.remove(&field);
-                self.editing.take();
-                self.editing_folder.take();
-                self.sync(window, cx);
+                if let Some(target) = self.target(field) {
+                    self.drafts.discard(&target);
+                }
+                self.show(field, cx);
+                cx.notify();
             }
         }
         if event != InputEvent::Blurred {
-            let focus: FocusHandle = gallery.read(cx).focus_handle(cx);
-            window.focus(&focus, cx);
+            self.focus_gallery(window, cx);
         }
+    }
+
+    fn unsaved_notice(&self, cx: &Context<Self>) -> Div {
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .mb(px(10.))
+            .child(div().flex_1().text_sm().text_color(paint(DANGER)).child("Some text isn't saved yet"))
+            .child(button(
+                "retry-edits",
+                "Retry",
+                false,
+                cx.listener(|this, _, _, cx| {
+                    // The gallery takes the drafts from this inspector: after this update, then.
+                    let gallery = this.gallery.clone();
+                    cx.defer(move |cx| {
+                        let _ = gallery.update(cx, |gallery, cx| gallery.flush_edits(cx));
+                    });
+                }),
+            ))
     }
 
     fn with_gallery(&self, cx: &mut Context<Self>, run: impl FnOnce(&mut Gallery, &mut Context<Gallery>)) {
@@ -674,6 +723,7 @@ impl Render for Inspector {
                 .border_color(paint(BORDER))
                 .bg(paint(PANEL))
                 .p(px(13.))
+                .when(self.drafts.failed, |panel| panel.child(self.unsaved_notice(cx)))
                 .child(body),
         )
     }

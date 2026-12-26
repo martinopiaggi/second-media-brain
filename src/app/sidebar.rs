@@ -1,11 +1,12 @@
 use gpui::{
-    AnyElement, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
+    AnyElement, App, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
 use second_media_brain::query::{self, View};
 
 use super::{
     DragChip, DraggedFolder, DraggedItems, Gallery,
+    editor::{Draft, Target},
     input::{InputEvent, TextInput},
     menu::MenuKind,
     read,
@@ -24,6 +25,8 @@ pub struct Sidebar {
 /// A folder being renamed in place.
 struct Rename {
     folder: String,
+    /// The name when the rename began.
+    base: String,
     input: Entity<TextInput>,
     _events: Subscription,
 }
@@ -37,35 +40,73 @@ impl Sidebar {
         Sidebar { gallery: gallery.downgrade(), rename: None, _observe: observe }
     }
 
+    /// The rename in progress, or one that couldn't be saved.
+    pub(super) fn draft(&self, cx: &App) -> Option<Draft> {
+        self.rename.as_ref().map(|rename| Draft {
+            target: Target::FolderName(rename.folder.clone()),
+            base: rename.base.clone(),
+            text: rename.input.read(cx).text().to_string(),
+        })
+    }
+
+    #[cfg(test)]
+    pub(super) fn rename_input(&self) -> Option<Entity<TextInput>> {
+        self.rename.as_ref().map(|rename| rename.input.clone())
+    }
+
     fn sync_rename(&mut self, gallery: &Entity<Gallery>, window: &mut Window, cx: &mut Context<Self>) {
         let wanted = gallery.read(cx).renaming.clone();
-        match wanted {
-            Some(id) if self.rename.as_ref().is_some_and(|rename| rename.folder == id) => {}
-            Some(id) => {
-                let name = gallery.read(cx).folder(&id).map(|folder| folder.name.clone()).unwrap_or_default();
+        let name = wanted.as_ref().and_then(|id| gallery.read(cx).folder(id)).map(|folder| folder.name.clone());
+        let current = self.rename.as_ref().map(|rename| rename.folder.clone());
+        match (wanted, name) {
+            (Some(id), Some(_)) if current.as_ref() == Some(&id) => {}
+            (Some(id), Some(name)) => {
+                if let (Some(current), Some(draft)) = (current, self.draft(cx))
+                    && !gallery.update(cx, |gallery, cx| gallery.save_draft(&draft, cx))
+                {
+                    // Only one row can be open: stay on the one that would lose its text.
+                    gallery.update(cx, |gallery, cx| gallery.start_rename(&current, cx));
+                    return;
+                }
+                // A new folder's parent can itself be inside a collapsed one.
+                gallery.update(cx, |gallery, cx| gallery.reveal_folder(&id, cx));
                 let input = cx.new(|cx| TextInput::new("Folder name", window, cx));
                 input.update(cx, |input, cx| {
-                    input.set_text(name, cx);
+                    input.set_text(name.clone(), cx);
                     input.focus(window, cx);
                 });
-                let events = cx.subscribe_in(&input, window, |this, input, event: &InputEvent, window, cx| {
-                    this.on_rename(input, *event, window, cx);
+                let events = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+                    this.on_rename(*event, window, cx);
                 });
-                self.rename = Some(Rename { folder: id, input, _events: events });
+                self.rename = Some(Rename { folder: id, base: name, input, _events: events });
             }
-            None => self.rename = None,
+            (wanted, _) => {
+                if wanted.is_some() {
+                    // The folder was deleted.
+                    gallery.update(cx, |gallery, _| gallery.renaming = None);
+                }
+                if let Some(rename) = self.rename.take()
+                    && rename.input.read(cx).is_focused(window)
+                {
+                    let focus = gallery.read(cx).focus_handle(cx);
+                    window.focus(&focus, cx);
+                }
+            }
         }
     }
 
-    fn on_rename(&mut self, input: &Entity<TextInput>, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
+    fn on_rename(&mut self, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gallery) = self.gallery.upgrade() else { return };
-        let Some(folder) = self.rename.as_ref().map(|rename| rename.folder.clone()) else { return };
+        let Some(draft) = self.draft(cx) else { return };
         match event {
             InputEvent::Edited => return,
             InputEvent::Submitted | InputEvent::Blurred => {
-                let name = input.read(cx).text().to_string();
+                // A rename the gallery has already ended or replaced is settled in `sync_rename`.
+                let current = self.rename.as_ref().map(|rename| &rename.folder) == gallery.read(cx).renaming.as_ref();
+                if !current || !gallery.update(cx, |gallery, cx| gallery.save_draft(&draft, cx)) {
+                    return;
+                }
                 self.rename = None;
-                gallery.update(cx, |gallery, cx| gallery.rename_folder(&folder, &name, cx));
             }
             InputEvent::Cancelled => {
                 self.rename = None;

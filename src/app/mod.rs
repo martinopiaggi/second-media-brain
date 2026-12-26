@@ -1,5 +1,6 @@
 mod board;
 mod colors;
+mod editor;
 mod export;
 mod extension;
 mod grid;
@@ -583,20 +584,21 @@ impl Gallery {
         cx.notify();
     }
 
-    pub(super) fn set_name(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        let name = store::clean_name(name, 120);
-        if self.tile(id).is_some_and(|tile| tile.name != name) {
-            self.edit(&[id.to_string()], Field::Name, "Name saved", |tile| tile.name = name.clone());
-            cx.notify();
+    /// Saves a name typed over `base`; a blank one leaves it as it was. False when the draft must be kept to try again.
+    pub(super) fn set_name(&mut self, id: &str, base: &str, name: &str, cx: &mut Context<Self>) -> bool {
+        // Cleaning a name nobody changed would rename the item.
+        if name.trim().is_empty() || name == base {
+            return true;
         }
+        self.save_text(id, Field::Name, base, store::clean_name(name, 120), "Name saved", cx)
     }
 
-    pub(super) fn set_notes(&mut self, id: &str, notes: &str, cx: &mut Context<Self>) {
-        let notes = notes.trim().to_string();
-        if self.tile(id).is_some_and(|tile| tile.notes != notes) {
-            self.edit(&[id.to_string()], Field::Notes, "Notes saved", |tile| tile.notes = notes.clone());
-            cx.notify();
+    /// Saves notes typed over `base`. False when the draft must be kept to try again.
+    pub(super) fn set_notes(&mut self, id: &str, base: &str, notes: &str, cx: &mut Context<Self>) -> bool {
+        if notes == base {
+            return true;
         }
+        self.save_text(id, Field::Notes, base, notes.trim().to_string(), "Notes saved", cx)
     }
 
     pub(super) fn add_tag(&mut self, ids: Vec<String>, tag: &str, cx: &mut Context<Self>) {
@@ -814,25 +816,21 @@ impl Gallery {
     }
 
     pub(super) fn start_rename(&mut self, folder: &str, cx: &mut Context<Self>) {
-        self.sidebar_hidden = false;
+        self.reveal_folder(folder, cx);
         self.renaming = Some(folder.to_string());
         cx.notify();
     }
 
-    pub(super) fn rename_folder(&mut self, id: &str, name: &str, cx: &mut Context<Self>) {
-        self.renaming = None;
+    /// Saves a folder name typed over `base`; a blank one leaves it as it was. False when the draft must be kept to
+    /// try again, which leaves the folder's row open.
+    pub(super) fn rename_folder(&mut self, id: &str, base: &str, name: &str, cx: &mut Context<Self>) -> bool {
         let name = name.trim();
-        if !name.is_empty()
-            && let Some(before) = self.folder(id).filter(|folder| folder.name != name)
-        {
-            let renamed = self.store.rename_folder(before, name);
-            if let Some(name) = self.report(renamed, "Folder renamed")
-                && let Some(folder) = self.folders.iter_mut().find(|folder| folder.id == id)
-            {
-                folder.name = name;
-            }
+        let saved = name.is_empty() || self.save_folder_name(id, base, name);
+        if saved && self.renaming.as_deref() == Some(id) {
+            self.renaming = None;
         }
         cx.notify();
+        saved
     }
 
     /// Nests the folder in `parent`, or brings it to the top level.
