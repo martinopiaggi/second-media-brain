@@ -91,7 +91,16 @@ Filtering or searching removes hidden items from the gallery selection. Ratings,
 - **Colour:** choose a swatch in **Filter**, enter a value such as `#1e88e5`, or click a colour in the inspector. **Alt+click** copies its code.
 - **Layout:** choose Grid, Justified or Waterfall. Waterfall can give higher-rated images more space. Adjust the strength in **Settings → On this device**. Zoom with **Ctrl+scroll**, a pinch or **+** and **−**. **Ctrl+0** resets the tile size.
 - **Preview:** press **Space** or double-click. Use the arrows to step through items, drag to pan, scroll to zoom and press **F** to fit. For video, **K** toggles playback and **M** toggles sound.
-- **Trash:** **Delete** moves selected items to Trash. From Trash, restore them or delete them permanently.
+- **Tags:** click a tag name in the inspector to filter by that exact tag. Other search terms and filters stay active. Click the **×** beside the tag to remove it from the selected items.
+- **Trash:** in the gallery, **Delete** moves selected items to Trash. From Trash, restore them or delete them permanently.
+
+### Undo and redo
+
+Press **Ctrl+Z** to undo and **Ctrl+Shift+Z** or **Ctrl+Y** to redo. On a Mac use **Command** instead of **Ctrl**. A focused text field handles its own typing history. After you save and leave the field, undo acts on the saved change.
+
+The app keeps up to 64 recent changes in memory: titles, notes, tags, ratings, folder assignments, folder renames, moves and colours, Trash and Restore, desktop imports and board edits. One batch counts as one step, even if you have since selected other items. Undoing an import moves only the newly added items to Trash; redo restores them without downloading again.
+
+An open board undoes its own changes. Close it to undo other library edits. Closing a board ends its layout history. Search, navigation, settings, folder creation and permanent deletion aren't undoable. Switching libraries, quitting, deleting a folder or permanently deleting items clears the history.
 
 ## Visual review
 
@@ -122,6 +131,10 @@ Open a folder and press **B** to work on its saved board. Select two or more ite
 | Snap to the grid | **G** toggles snapping. **Alt+drag** bypasses it. |
 | Nudge | Arrow keys move one unit. **Shift+arrows** move ten. |
 | Cancel, undo or redo | **Esc**, **Ctrl+Z**, **Ctrl+Shift+Z** |
+| Remove from board only | **Delete** or **Backspace** |
+| Move to Trash throughout the library | **Shift+Delete** |
+
+Right-click an item on a docked or floating board for **Remove from board** and **Move to trash**. Removing an item from a board keeps its original, metadata and folder memberships. Folder boards remember removals when reopened. To bring everything back, right-click empty board space and choose **Show removed items**. This does not restore items from Trash.
 
 ### Floating boards
 

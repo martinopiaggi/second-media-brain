@@ -76,7 +76,7 @@ A minimal `metadata/boards/Lighting.json` is `{"mode":"free"}`. Stored `mode` va
 }
 ```
 
-`view` requires numeric offsets `x`, `y` and positive scale `s` when present. `spots` maps item IDs to rectangles; `zOrder` lists IDs in stacking order. Use only current, non-trashed folder members. Preserve stale placements: `grid` and `masonry` compute positions automatically and may retain `spots` from a previous free layout.
+`view` requires numeric offsets `x`, `y` and positive scale `s` when present. `spots` maps item IDs to rectangles; `zOrder` lists IDs in stacking order. Display only current, non-trashed folder members not listed in the optional `hidden` array of item IDs. **Remove from board** adds IDs to `hidden` without changing folder membership or trash status. **Show removed items** clears it. Older apps may display those items again. Preserve stale placements: `grid` and `masonry` compute positions automatically and may retain `spots` from a previous free layout.
 
 ## Selection export (version 1)
 

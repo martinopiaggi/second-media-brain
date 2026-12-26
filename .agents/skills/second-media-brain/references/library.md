@@ -58,6 +58,6 @@ Each changed record gets a UTC `updated` timestamp, an atomic replacement and a 
 }
 ```
 
-Intersect `spots` (rectangles keyed by item ID) and `zOrder` (stacking order) with current non-trashed members; preserve stale positions. Only use `spots` for `free` mode. In `grid` or `masonry` mode they may be from an earlier arrangement. Temporary boards and current selections exist only in the app; request an export. Export `layout` (`Free`, `Grid`, `Waterfall`) and per-item `spot` are not saved-board keys.
+Intersect `spots` (rectangles keyed by item ID) and `zOrder` (stacking order) with current non-trashed members, excluding IDs in the optional `hidden` array; preserve stale positions. To remove an item from this board only, add its ID to `hidden` and leave its folder memberships, item record and file alone. Only use `spots` for `free` mode. In `grid` or `masonry` mode they may be from an earlier arrangement. Temporary boards and current selections exist only in the app; request an export. Export `layout` (`Free`, `Grid`, `Waterfall`) and per-item `spot` are not saved-board keys.
 
 If a file changes during review, verify the ID again or request a fresh export. Do not read extension tokens, device preferences or unrelated files.
