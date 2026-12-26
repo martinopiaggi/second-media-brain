@@ -23,6 +23,33 @@ fn stage(path: &Path, bytes: &[u8]) -> io::Result<tempfile::NamedTempFile> {
     Ok(temporary)
 }
 
+/// Like `write`, but a file that is already there keeps its permissions, so people sharing a library can still read it.
+pub fn update(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let temporary = stage(path, bytes)?;
+    #[cfg(unix)]
+    keep_access(path, temporary.as_file())?;
+    rename_with_retry(temporary.path(), path)
+}
+
+#[cfg(unix)]
+fn keep_access(path: &Path, staged: &fs::File) -> io::Result<()> {
+    use std::os::unix::fs::{MetadataExt, PermissionsExt, fchown};
+    let existing = match fs::metadata(path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(()),
+        found => found?,
+    };
+    let created = staged.metadata()?;
+    let mut mode = existing.mode() & 0o777;
+    // The group's permissions belong to the old group: never hand them to a different one.
+    if existing.gid() != created.gid() && fchown(staged, None, Some(existing.gid())).is_err() {
+        mode &= !0o070;
+    }
+    if mode != created.mode() & 0o777 {
+        staged.set_permissions(fs::Permissions::from_mode(mode))?;
+    }
+    Ok(())
+}
+
 /// Remove `path`; a file that is already gone counts as removed.
 pub fn remove(path: &Path) -> io::Result<()> {
     match fs::remove_file(path) {
@@ -68,6 +95,24 @@ mod tests {
         assert_eq!(fs::read(&path).unwrap(), b"two");
         let names: Vec<_> = fs::read_dir(path.parent().unwrap()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["a.json"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_update_keeps_permissions_but_new_and_private_files_stay_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("a.json");
+        let mode = || fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        update(&path, b"one").unwrap();
+        assert_eq!(mode(), 0o600);
+        for shared in [0o644, 0o664, 0o640] {
+            fs::set_permissions(&path, fs::Permissions::from_mode(shared)).unwrap();
+            update(&path, b"two").unwrap();
+            assert_eq!(mode(), shared);
+        }
+        write(&path, b"secret").unwrap();
+        assert_eq!(mode(), 0o600);
     }
 
     #[test]

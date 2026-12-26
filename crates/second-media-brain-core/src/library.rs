@@ -1,5 +1,6 @@
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
@@ -207,7 +208,7 @@ fn create<T: Serialize>(path: &Path, value: &T) -> Result<()> {
 
 fn write<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     let bytes = to_json(value).map_err(|source| Error::Json { path: path.into(), source })?;
-    atomic::write(path, &bytes).map_err(|source| Error::Io { path: path.into(), source })
+    atomic::update(path, &bytes).map_err(|source| Error::Io { path: path.into(), source })
 }
 
 fn remove(path: &Path) -> Result<()> {
@@ -221,12 +222,28 @@ fn list(dir: &Path) -> Result<Vec<String>> {
         if let Some(stem) = name.to_str().and_then(|n| n.strip_suffix(".json"))
             && !stem.contains(".sync-conflict-")
             && entry.file_type().map_err(|source| Error::Io { path: entry.path(), source })?.is_file()
+            && !is_appledouble(&entry.path())?
         {
             names.push(valid_name(stem)?.to_string());
         }
     }
     names.sort();
     Ok(names)
+}
+
+/// Whether `path` is a `._` companion that macOS writes beside a file on drives without extended attributes. A record
+/// whose own name starts with `._` is not one: only the content tells them apart.
+pub fn is_appledouble(path: &Path) -> Result<bool> {
+    const MAGIC: [u8; 4] = [0x00, 0x05, 0x16, 0x07];
+    if !path.file_name().is_some_and(|name| name.as_encoded_bytes().starts_with(b"._")) {
+        return Ok(false);
+    }
+    let mut start = [0; MAGIC.len()];
+    match fs::File::open(path).and_then(|mut file| file.read_exact(&mut start)) {
+        Ok(()) => Ok(start == MAGIC),
+        Err(err) if matches!(err.kind(), io::ErrorKind::NotFound | io::ErrorKind::UnexpectedEof) => Ok(false),
+        Err(source) => Err(Error::Io { path: path.into(), source }),
+    }
 }
 
 fn read_dir(dir: &Path) -> Result<Vec<fs::DirEntry>> {

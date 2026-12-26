@@ -3,6 +3,7 @@ mod names;
 use std::{
     fs, io,
     path::{Path, PathBuf},
+    sync::{Mutex, MutexGuard, PoisonError},
 };
 
 use anyhow::{Context, bail};
@@ -69,6 +70,28 @@ pub enum Media {
     Download(tempfile::NamedTempFile),
 }
 
+/// The media to add is already in the library, but trashed: adding it again would leave nothing to see.
+#[derive(Debug)]
+pub struct InTrash {
+    pub name: String,
+}
+
+impl std::fmt::Display for InTrash {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "already in the library as \"{}\", but in Trash: open Trash and choose Restore", self.name)
+    }
+}
+
+impl std::error::Error for InTrash {}
+
+/// Held while an import is published and while items or folders are deleted, on any thread: an import can't land in a
+/// folder being deleted, or be skipped as a copy of media being deleted.
+static MEMBERSHIP: Mutex<()> = Mutex::new(());
+
+fn lock_membership() -> MutexGuard<'static, ()> {
+    MEMBERSHIP.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 pub struct Store {
     root: PathBuf,
     library: Library,
@@ -81,6 +104,13 @@ fn merge_membership(disk: &mut Vec<String>, before: &[String], after: &[String],
         if !contains(before, entry) && !contains(disk, entry) {
             disk.push(entry.clone());
         }
+    }
+}
+
+/// Forget when the item was added to folders it is no longer in.
+fn drop_folder_dates(item: &mut Item) {
+    if let Some(Value::Object(dates)) = item.extra.get_mut("folderAdded") {
+        dates.retain(|id, _| item.folders.contains(id));
     }
 }
 
@@ -139,9 +169,7 @@ impl Store {
                     }
                     Field::Folders => {
                         merge_membership(&mut next.folders, &before.folders, &edited.folders, str::eq);
-                        if let Some(Value::Object(dates)) = next.extra.get_mut("folderAdded") {
-                            dates.retain(|id, _| next.folders.contains(id));
-                        }
+                        drop_folder_dates(&mut next);
                     }
                     Field::Trashed => next.trashed = edited.trashed.map(Millis),
                 }
@@ -170,6 +198,7 @@ impl Store {
     }
 
     pub fn delete_forever(&self, tiles: &[&Tile], cache: &Cache) -> anyhow::Result<()> {
+        let _guard = lock_membership();
         let items = tiles
             .iter()
             .map(|tile| {
@@ -197,14 +226,18 @@ impl Store {
         Ok(())
     }
 
-    fn folder(&self, id: &str) -> anyhow::Result<(String, FolderRecord)> {
+    fn find_folder(&self, id: &str) -> anyhow::Result<Option<(String, FolderRecord)>> {
         for stem in self.library.folders()? {
             let folder = self.library.read_folder(&stem)?;
             if folder.id == id {
-                return Ok((stem, folder));
+                return Ok(Some((stem, folder)));
             }
         }
-        bail!("folder {id} not found")
+        Ok(None)
+    }
+
+    fn folder(&self, id: &str) -> anyhow::Result<(String, FolderRecord)> {
+        self.find_folder(id)?.with_context(|| format!("folder {id} not found"))
     }
 
     pub fn create_folder(&self, name: &str, parent: Option<&str>) -> anyhow::Result<Folder> {
@@ -217,7 +250,7 @@ impl Store {
             created: Millis::now(),
             extra: Default::default(),
         };
-        let stem = names::folder_stem(&self.library, &folder.name, None)?;
+        let stem = names::folder_stem(&self.library, &folder.name)?;
         self.library.create_folder(&stem, &folder)?;
         Ok(Folder { id: folder.id, name: folder.name, parent: folder.parent, color: None })
     }
@@ -237,29 +270,16 @@ impl Store {
         Ok(parent)
     }
 
+    /// The record keeps its filename, which its board shares: one atomic write can't be interrupted halfway.
     pub fn rename_folder(&self, before: &Folder, name: &str) -> anyhow::Result<String> {
-        let (old, mut folder) = self.folder(&before.id)?;
+        let (stem, mut folder) = self.folder(&before.id)?;
         let renamed = folder.name != before.name;
         folder.name = clean_name(name, 80);
         if renamed {
             let path = self.keep_conflict("folders", &folder.id, &folder)?;
             bail!("Folder renamed on disk; your draft is in {}", path.display());
         }
-        let new = names::folder_stem(&self.library, &folder.name, Some(&old))?;
-        if old == new {
-            self.library.update_folder(&old, &folder)?;
-        } else {
-            let board = self.board_at(&old)?;
-            self.library.create_folder(&new, &folder)?;
-            if let Some(board) = board
-                && let Err(err) = self.library.create_board(&new, &board)
-            {
-                self.library.remove_folder(&new)?;
-                return Err(err.into());
-            }
-            self.library.remove_folder(&old)?;
-            self.library.remove_board(&old)?;
-        }
+        self.library.update_folder(&stem, &folder)?;
         Ok(folder.name)
     }
 
@@ -296,9 +316,27 @@ impl Store {
         Ok(self.library.update_folder(&stem, &folder)?)
     }
 
+    /// Also takes the folders off items the caller hasn't seen yet, such as an import that just finished. A folder that
+    /// is already gone counts as deleted.
     pub fn delete_folders(&self, ids: &[String]) -> anyhow::Result<()> {
+        let clear = |file: &String| -> anyhow::Result<()> {
+            let mut item = self.library.read_item(file)?;
+            if item.folders.iter().any(|id| ids.contains(id)) {
+                item.folders.retain(|id| !ids.contains(id));
+                drop_folder_dates(&mut item);
+                item.updated = Millis::now();
+                self.library.update_item(&item)?;
+            }
+            Ok(())
+        };
+        let listed = self.library.items()?;
+        listed.par_iter().try_for_each(clear)?;
+        // Only what was imported meanwhile is left to read while imports wait. Not in parallel: rayon's threads may be
+        // waiting for this lock.
+        let _guard = lock_membership();
+        self.library.items()?.iter().filter(|file| listed.binary_search(file).is_err()).try_for_each(clear)?;
         for id in ids {
-            let (stem, _) = self.folder(id)?;
+            let Some((stem, _)) = self.find_folder(id)? else { continue };
             self.library.remove_board(&stem)?;
             self.library.remove_folder(&stem)?;
         }
@@ -360,7 +398,7 @@ impl Store {
         self.add(NewItem { name, ext, source: "upload", media, ..NewItem::default() }, folder)
     }
 
-    /// None means the same media is already filed under this name.
+    /// None means the same media is already filed under this name; if it is in the trash, that is an `InTrash` error.
     pub fn add(&self, new: NewItem, folder: Option<&str>) -> anyhow::Result<Option<Tile>> {
         let ext = new.ext.trim_start_matches('.').to_ascii_lowercase();
         let video = new.mime.as_deref().is_some_and(|mime| mime.starts_with("video/"));
@@ -380,8 +418,13 @@ impl Store {
             .ok()
             .and_then(|reader| reader.into_dimensions().ok());
         // Browser, clipboard and link imports may finish simultaneously, even with different casing.
-        static PUBLISH: std::sync::Mutex<()> = std::sync::Mutex::new(());
-        let _guard = PUBLISH.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let _guard = lock_membership();
+        // The folder was chosen before a download that can take minutes.
+        if let Some(folder) = folder
+            && self.find_folder(folder)?.is_none()
+        {
+            bail!("the folder to import into no longer exists: choose another one and import again");
+        }
         let Some(file) = names::place(&self.library, staged, stem, extension)? else {
             return Ok(None);
         };
@@ -708,16 +751,16 @@ mod tests {
         store.write_board(&folder.id, None, &board).unwrap();
         assert_eq!(store.read_board(&folder.id).unwrap().unwrap().z_order, ["a"]);
         let other = store.create_folder("Cinema", None).unwrap();
-        store.rename_folder(&folder, "Cinema").unwrap();
+        assert_eq!(store.rename_folder(&folder, "Cinema").unwrap(), "Cinema");
         assert_eq!(store.read_board(&folder.id).unwrap(), Some(board));
         assert_eq!(store.read_board(&other.id).unwrap(), None);
         for kind in ["boards", "folders"] {
             let dir = root.join("metadata").join(kind);
-            assert!(dir.join("Cinema (2).json").is_file());
-            assert!(!dir.join("Ideas.json").exists());
+            assert!(dir.join("Ideas.json").is_file(), "a rename keeps the filename");
+            assert!(!dir.join("Cinema (2).json").exists());
         }
         store.delete_folders(&[folder.id.clone(), child.id.clone(), other.id]).unwrap();
-        assert!(!root.join("metadata/boards/Cinema (2).json").exists());
+        assert!(!root.join("metadata/boards/Ideas.json").exists());
         assert!(load_folders(root).unwrap().is_empty());
 
         assert_eq!(store.read_appearance().unwrap(), None);
@@ -813,6 +856,103 @@ mod tests {
         assert_eq!(count, 3);
         assert_eq!(catalog::load(root.path(), None).unwrap().tiles.len(), 3);
         assert_eq!(fs::read_dir(root.path().join("files")).unwrap().count(), 3);
+    }
+
+    #[test]
+    fn an_import_needs_a_folder_that_still_exists() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path());
+        let path = png(root.path());
+        let folder = store.create_folder("Ideas", None).unwrap();
+        store.delete_folders(std::slice::from_ref(&folder.id)).unwrap();
+        for id in [folder.id.as_str(), "never-existed"] {
+            let message = store.import(&path, Some(id)).unwrap_err().to_string();
+            assert!(message.contains("no longer exists"), "{message}");
+        }
+        assert!(store.library.items().unwrap().is_empty());
+        assert_eq!(fs::read_dir(root.path().join("files")).unwrap().count(), 0, "nothing is left behind");
+        store.delete_folders(&[folder.id]).unwrap();
+    }
+
+    #[test]
+    fn imports_racing_a_folder_deletion_never_keep_the_deleted_folder() {
+        for _ in 0..20 {
+            let root = tempfile::tempdir().unwrap();
+            let store = Store::open(&create_library(root.path()).unwrap());
+            let folder = store.create_folder("Ideas", None).unwrap();
+            let kept = store.create_folder("Kept", None).unwrap();
+            let start = std::sync::Barrier::new(5);
+            std::thread::scope(|scope| {
+                for n in 0..4u8 {
+                    let (store, folder, start) = (&store, &folder, &start);
+                    scope.spawn(move || {
+                        let media = Some(Media::Bytes(vec![n]));
+                        let new = NewItem { name: format!("{n}"), ext: "png".into(), media, ..Default::default() };
+                        start.wait();
+                        let _ = store.add(new, Some(&folder.id));
+                    });
+                }
+                start.wait();
+                store.delete_folders(std::slice::from_ref(&folder.id)).unwrap();
+            });
+            let catalog = catalog::load(root.path(), None).unwrap();
+            assert_eq!(catalog.folders, [kept]);
+            assert!(catalog.tiles.iter().all(|tile| tile.folders.is_empty()));
+        }
+    }
+
+    #[test]
+    fn deleting_a_folder_clears_only_its_own_memberships() {
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let gone = store.create_folder("Gone", None).unwrap();
+        let kept = store.create_folder("Kept", None).unwrap();
+        let mut item = store.library.read_item("Alpha.jpg").unwrap();
+        item.folders = vec![gone.id.clone(), kept.id.clone()];
+        item.extra.insert("folderAdded".into(), serde_json::json!({ gone.id.clone(): 1, kept.id.clone(): 2 }));
+        store.library.update_item(&item).unwrap();
+        let other = store.library.read_item("Beta.jpg").unwrap();
+        store.delete_folders(&[gone.id]).unwrap();
+        let saved = store.library.read_item("Alpha.jpg").unwrap();
+        assert_eq!(saved.folders, std::slice::from_ref(&kept.id));
+        assert_eq!(saved.extra["folderAdded"], serde_json::json!({ kept.id: 2 }));
+        assert_eq!(store.library.read_item("Beta.jpg").unwrap(), other);
+    }
+
+    #[test]
+    fn importing_trashed_media_again_points_to_the_trash() {
+        let root = tempfile::tempdir().unwrap();
+        let store = Store::open(root.path());
+        let path = png(root.path());
+        let tile = store.import(&path, None).unwrap().unwrap();
+        let named = store.save(&[&tile], Field::Name, |tile| tile.name = "Blue hour".into()).unwrap().remove(0);
+        let trashed = store.save(&[&named], Field::Trashed, |tile| tile.trashed = Some(5)).unwrap().remove(0);
+        let err = store.import(&path, None).unwrap_err();
+        assert!(err.is::<InTrash>());
+        let message = err.to_string();
+        assert!(["Blue hour", "Trash", "Restore"].iter().all(|word| message.contains(word)), "{message}");
+        assert_eq!(catalog::load(root.path(), None).unwrap().tiles, std::slice::from_ref(&trashed));
+        store.save(&[&trashed], Field::Trashed, |tile| tile.trashed = None).unwrap();
+        assert!(store.import(&path, None).unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn edits_keep_shared_permissions_while_conflict_copies_stay_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let record = root.path().join("metadata/items/Alpha.jpg.json");
+        let mode = |path: &Path| fs::metadata(path).unwrap().permissions().mode() & 0o777;
+        fs::set_permissions(&record, fs::Permissions::from_mode(0o644)).unwrap();
+        let tiles = catalog::load(root.path(), None).unwrap().tiles;
+        let alpha = tiles.iter().find(|tile| tile.id == "Alpha").unwrap();
+        store.save(&[alpha], Field::Notes, |tile| tile.notes = "Shared".into()).unwrap();
+        assert_eq!(mode(&record), 0o644);
+        assert!(store.save(&[alpha], Field::Notes, |tile| tile.notes = "Stale".into()).is_err());
+        let copies = store.library.conflicts().unwrap();
+        assert_eq!(copies.len(), 1);
+        assert_eq!(mode(&copies[0]), 0o600);
     }
 
     #[test]

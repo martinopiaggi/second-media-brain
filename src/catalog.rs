@@ -1,10 +1,10 @@
 use std::{
-    collections::HashSet,
+    collections::{HashMap, HashSet},
     ffi::OsString,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context, bail};
+use anyhow::{Context, anyhow, bail};
 use rayon::prelude::*;
 use second_media_brain_core::{Item, Library};
 
@@ -120,21 +120,20 @@ pub fn load(library: &Path, thumbs: Option<&Path>) -> anyhow::Result<Catalog> {
     }
     let store = Library::open(library);
     let thumbs = thumbs.map(ThumbIndex::read);
-    let mut tiles = store
-        .items()
-        .context("listing metadata/items")?
-        .into_par_iter()
+    let names = store.items().context("listing metadata/items")?;
+    let mut tiles = names
+        .par_iter()
         .map(|name| {
-            let item = store.read_item(&name)?;
-            let file = store.media_path(&name)?;
+            let item = store.read_item(name)?;
+            let file = store.media_path(name)?;
             let thumb = thumbs.as_ref().and_then(|index| index.find(&format!("{}.webp", item.id)));
             Ok(Tile::from_item(item, Some(file), thumb))
         })
         .collect::<Result<Vec<_>, second_media_brain_core::Error>>()?;
-    let mut ids = HashSet::new();
-    for tile in &tiles {
-        if !ids.insert(&tile.id) {
-            bail!("duplicate item id: {}", tile.id);
+    let mut ids = HashMap::new();
+    for (name, tile) in names.iter().zip(&tiles) {
+        if let Some(first) = ids.insert(&tile.id, name) {
+            return Err(duplicate_id(&store, "items", &tile.id, first, name));
         }
     }
     tiles.sort_by(|a, b| b.created.cmp(&a.created).then(a.id.cmp(&b.id)));
@@ -149,11 +148,11 @@ pub fn is_library(dir: &Path) -> bool {
 pub fn load_folders(library: &Path) -> anyhow::Result<Vec<Folder>> {
     let store = Library::open(library);
     let mut folders = Vec::new();
-    let mut ids = HashSet::new();
+    let mut ids = HashMap::new();
     for stem in store.folders()? {
         let f = store.read_folder(&stem)?;
-        if !ids.insert(f.id.clone()) {
-            bail!("duplicate folder id: {}", f.id);
+        if let Some(first) = ids.insert(f.id.clone(), stem.clone()) {
+            return Err(duplicate_id(&store, "folders", &f.id, &first, &stem));
         }
         folders.push((f.order, Folder { id: f.id, name: f.name, parent: f.parent, color: f.color }));
     }
@@ -161,6 +160,12 @@ pub fn load_folders(library: &Path) -> anyhow::Result<Vec<Folder>> {
         a_order.total_cmp(b_order).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())).then(a.id.cmp(&b.id))
     });
     Ok(folders.into_iter().map(|(_, folder)| folder).collect())
+}
+
+fn duplicate_id(library: &Library, kind: &str, id: &str, first: &str, second: &str) -> anyhow::Error {
+    let dir = library.metadata_dir().join(kind);
+    let path = |name: &str| dir.join(format!("{name}.json"));
+    anyhow!("duplicate id {id} in {} and {}", path(first).display(), path(second).display())
 }
 
 /// The names in the thumbnail folder, listed once: cheaper than asking about each thumbnail.
@@ -254,11 +259,25 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn copied_record_with_duplicate_id_is_rejected() {
+    fn duplicate_ids_are_rejected_naming_both_files() {
         let root = tempfile::tempdir().unwrap();
         let store = Library::open(root.path());
         store.create_item(&item("original", 1)).unwrap();
         store.create_item(&Item { file: "copy.jpg".into(), ..item("original", 1) }).unwrap();
-        assert!(load(root.path(), None).is_err());
+        let dir = root.path().join("metadata");
+        let message = load(root.path(), None).err().unwrap().to_string();
+        for name in ["original.jpg.json", "copy.jpg.json"] {
+            assert!(message.contains(&dir.join("items").join(name).display().to_string()), "{message}");
+        }
+
+        store.remove_item("copy.jpg").unwrap();
+        let folder = serde_json::json!({"id": "ideas", "name": "Ideas", "created": Millis(1)});
+        let folder = serde_json::from_value(folder).unwrap();
+        store.create_folder("Ideas", &folder).unwrap();
+        store.create_folder("Cinema", &folder).unwrap();
+        let message = load(root.path(), None).err().unwrap().to_string();
+        for name in ["Ideas.json", "Cinema.json"] {
+            assert!(message.contains(&dir.join("folders").join(name).display().to_string()), "{message}");
+        }
     }
 }

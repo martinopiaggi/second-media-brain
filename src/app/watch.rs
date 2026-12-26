@@ -13,7 +13,7 @@ use second_media_brain::{
     query::View,
     store::Store,
 };
-use second_media_brain_core::{Board as Layout, Library};
+use second_media_brain_core::{Board as Layout, Library, is_appledouble};
 
 use super::{Gallery, board::Board, overlay::Overlay};
 
@@ -71,6 +71,9 @@ impl Batch {
                     update.catalog = Some(catalog::load(root, None)?);
                     update.items.clear();
                     break;
+                }
+                if is_appledouble(&path)? {
+                    continue;
                 }
                 let item = library.read_item(&name)?;
                 update.items.push(Tile::from_item(item, Some(library.media_path(&name)?), None));
@@ -309,5 +312,31 @@ impl Gallery {
         self.index_colors(cx);
         cx.notify();
         true
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use second_media_brain_core::{Item, Millis};
+
+    #[test]
+    fn a_reload_skips_appledouble_companions_but_reads_dotfile_records() {
+        let root = tempfile::tempdir().unwrap();
+        let library = Library::open(root.path());
+        let stamp = Millis(1);
+        let record = serde_json::json!({"id": "blue", "file": "._Blue.png", "created": stamp, "updated": stamp});
+        library.create_item(&serde_json::from_value::<Item>(record).unwrap()).unwrap();
+        let items = library.metadata_dir().join("items");
+        let companion = items.join("._Red.png.json");
+        std::fs::write(&companion, [0x00, 0x05, 0x16, 0x07, 0x00, 0x02]).unwrap();
+        let mut batch = Batch::default();
+        for path in [companion, items.join("._Blue.png.json")] {
+            batch.add(notify::Event::new(notify::EventKind::Any).add_path(path));
+        }
+        let update = batch.read(root.path(), Vec::new()).unwrap();
+        assert!(update.catalog.is_none());
+        let ids: Vec<_> = update.items.iter().map(|tile| tile.id.as_str()).collect();
+        assert_eq!(ids, ["blue"]);
     }
 }

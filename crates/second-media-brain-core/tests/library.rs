@@ -103,6 +103,32 @@ fn temporary_files_and_conflict_copies_are_not_items() {
 }
 
 #[test]
+fn appledouble_companions_are_skipped_but_dotfile_records_are_not() {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    library.create_item(&item("Red")).unwrap();
+    library.create_item(&item("._Blue")).unwrap();
+    library.create_item(&item(".hidden")).unwrap();
+    let companion = [0x00, 0x05, 0x16, 0x07, 0x00, 0x02, 0x00, 0x00];
+    for kind in ["items", "folders", "boards"] {
+        let dir = library.metadata_dir().join(kind);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("._Red.jpg.json"), companion).unwrap();
+    }
+    assert_eq!(library.items().unwrap(), ["._Blue.jpg", ".hidden.jpg", "Red.jpg"]);
+    assert_eq!(library.read_item("._Blue.jpg").unwrap(), item("._Blue"));
+    assert!(library.folders().unwrap().is_empty());
+    assert!(library.boards().unwrap().is_empty());
+
+    // Damage is still reported: the name alone doesn't make it a companion, nor the content alone.
+    fs::write(library.metadata_dir().join("items/._Green.jpg.json"), "{").unwrap();
+    fs::write(library.metadata_dir().join("items/Grey.jpg.json"), companion).unwrap();
+    let items = library.items().unwrap();
+    assert!(items.contains(&"._Green.jpg".to_string()) && items.contains(&"Grey.jpg".to_string()));
+    assert!(library.read_item("Grey.jpg").is_err());
+}
+
+#[test]
 fn paths_and_ids_cannot_escape_the_library() {
     let dir = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());

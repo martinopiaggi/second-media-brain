@@ -6,11 +6,11 @@ use std::{
 };
 
 use anyhow::{Context, bail};
-use second_media_brain_core::{Library, is_valid_name};
+use second_media_brain_core::{Error, Library, is_valid_name};
 use tempfile::NamedTempFile;
 use unicode_normalization::UnicodeNormalization;
 
-use super::Media;
+use super::{InTrash, Media};
 
 fn key(name: &str) -> String {
     name.nfc().collect::<String>().to_lowercase()
@@ -37,16 +37,11 @@ fn candidates(stem: &str, ext: &str) -> impl Iterator<Item = String> {
     })
 }
 
-pub(super) fn folder_stem(library: &Library, name: &str, current: Option<&str>) -> anyhow::Result<String> {
+pub(super) fn folder_stem(library: &Library, name: &str) -> anyhow::Result<String> {
     let mut names = library.folders()?;
     names.extend(library.boards()?);
     let taken: HashSet<_> = names.iter().map(|name| key(name)).collect();
     for stem in candidates(name, "") {
-        if let Some(old) = current
-            && key(old) == key(&stem)
-        {
-            return Ok(old.into());
-        }
         if !taken.contains(&key(&stem)) {
             return Ok(stem);
         }
@@ -93,6 +88,16 @@ fn identical(a: &Path, b: &Path) -> io::Result<bool> {
     }
 }
 
+/// Media whose record is still syncing counts as active.
+fn reject_trashed(library: &Library, file: &str) -> anyhow::Result<()> {
+    match library.read_item(file) {
+        Ok(item) if item.trashed.is_some() => Err(InTrash { name: item.name }.into()),
+        Err(Error::Io { source, .. }) if source.kind() == io::ErrorKind::NotFound => Ok(()),
+        found => found.map(drop).map_err(Into::into),
+    }
+}
+
+/// None means the same media is already filed under this name; if it is in the trash, that is an `InTrash` error.
 /// The directory listing protects case-insensitive peers. The no-clobber publish also protects against concurrent imports.
 pub(super) fn place(
     library: &Library,
@@ -109,17 +114,21 @@ pub(super) fn place(
         let name = entry?.file_name().to_string_lossy().into_owned();
         taken.insert(key(&name), name);
     }
-    let records: HashSet<_> = library.items()?.into_iter().map(|s| key(&s)).collect();
+    let records: HashMap<_, _> = library.items()?.into_iter().map(|name| (key(&name), name)).collect();
     for name in candidates(stem, ext) {
         let folded = key(&name);
         if let Some(existing) = taken.get(&folded) {
             let path = dir.join(existing);
-            if records.contains(&folded) && path.symlink_metadata()?.is_file() && identical(&path, staged.path())? {
+            if let Some(record) = records.get(&folded)
+                && path.symlink_metadata()?.is_file()
+                && identical(&path, staged.path())?
+            {
+                reject_trashed(library, record)?;
                 return Ok(None);
             }
             continue;
         }
-        if records.contains(&folded) {
+        if records.contains_key(&folded) {
             continue;
         }
         let path = library.media_path(&name)?;
@@ -128,6 +137,7 @@ pub(super) fn place(
             Err(err) if err.error.kind() == io::ErrorKind::AlreadyExists => {
                 staged = err.file;
                 if path.symlink_metadata()?.is_file() && identical(&path, staged.path())? {
+                    reject_trashed(library, &name)?;
                     return Ok(None);
                 }
             }
