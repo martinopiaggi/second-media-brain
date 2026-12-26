@@ -16,9 +16,13 @@ $msi = (Resolve-Path "$packages/Second-Media-Brain-$Arch.msi").Path
 $installed = Join-Path $env:LOCALAPPDATA 'Programs\Second Media Brain\second-media-brain.exe'
 $work = Join-Path ([IO.Path]::GetTempPath()) "second-media-brain-test-$PID"
 
+# Per-user MSI registrations aren't necessarily in HKCU's Uninstall key.
+$upgradeCode = '{19BE4F3F-84ED-43B6-B184-B322B0655E00}'
 function Get-Installed {
-    @(Get-ItemProperty 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\*' -ErrorAction SilentlyContinue |
-        Where-Object DisplayName -eq 'Second Media Brain')
+    $installer = New-Object -ComObject WindowsInstaller.Installer
+    foreach ($code in $installer.RelatedProducts($upgradeCode)) {
+        $installer.ProductInfo($code, 'VersionString')
+    }
 }
 
 function Invoke-Installer([string]$Option, [string]$Package, [int]$Expected) {
@@ -32,9 +36,10 @@ function Invoke-Installer([string]$Option, [string]$Package, [int]$Expected) {
 }
 
 function Assert-Installed([string]$Version) {
-    $found = @(Get-Installed | ForEach-Object DisplayVersion)
-    if ($found.Count -ne 1 -or $found[0] -ne $Version) { throw "Installed: '$($found -join ', ')', not $Version" }
     if (-not (Test-Path $installed)) { throw "$installed is missing" }
+    $found = @(Get-Installed)
+    if ($found.Count -ne 1 -or $found[0] -ne $Version) { throw "Installed: '$($found -join ', ')', not $Version" }
+    Write-Host "Verified installed MSI version $Version"
 }
 
 # The release executable has no console, so its output goes through a file.
