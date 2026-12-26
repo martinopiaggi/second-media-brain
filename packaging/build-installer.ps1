@@ -54,7 +54,8 @@ try {
     $installerDir = Join-Path $metadata.target_directory 'installer'
     New-Item -ItemType Directory -Force $installerDir | Out-Null
     $notices = (Resolve-Path "$root/target/NOTICE.txt").Path
-    Compress-Archive -Path $exe,$notices -DestinationPath "$installerDir/Second-Media-Brain-$Arch-portable.zip" -Force
+    $license = (Resolve-Path "$root/LICENSE").Path
+    Compress-Archive -Path $exe,$notices,$license -DestinationPath "$installerDir/Second-Media-Brain-$Arch-portable.zip" -Force
 
     # The tool manifest names no package source, and a clean machine may have none configured.
     Invoke-Native { dotnet tool restore --add-source https://api.nuget.org/v3/index.json }
@@ -65,6 +66,7 @@ try {
             -d "Version=$msiVersion" `
             -d "ExePath=$exe" `
             -d "NoticePath=$notices" `
+            -d "LicensePath=$license" `
             -d "IconPath=$root/assets/icons/second-media-brain.ico" `
             packaging/second-media-brain.wxs
     }

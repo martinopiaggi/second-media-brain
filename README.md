@@ -42,4 +42,8 @@ cargo run --release --locked
 
 For a particular build, check out its `v<version>-build.<number>` tag first. See [release checks and distribution](docs/RELEASING.md) for testing and packaging.
 
+## License
+
+Second Media Brain’s original code is available under the [Zero-Clause BSD license (0BSD)](LICENSE). You can use, modify and distribute it, including commercially, without attribution. Third-party dependencies and assets retain their own terms. Desktop packages include third-party notices in `NOTICE.txt`.
+
 [Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Project background](https://martino.im)

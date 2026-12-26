@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "The Second Media Brain library on disk: JSON metadata beside a folder of media"
 edition = "2024"
 rust-version = "1.95"
+license = "0BSD"
 publish = false
 
 [dependencies]

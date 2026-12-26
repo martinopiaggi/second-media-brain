@@ -4,6 +4,7 @@ version = "0.1.0"
 description = "Local media library and reference boards for images, GIFs and videos"
 edition = "2024"
 rust-version = "1.95"
+license = "0BSD"
 publish = false
 
 [dependencies]

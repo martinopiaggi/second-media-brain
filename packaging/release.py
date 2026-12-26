@@ -87,7 +87,7 @@ def check_release(ident, root=ROOT):
 def archive_files(name, root=ROOT):
     """The archive's files as committed: {name in the ZIP: (mode, contents)}."""
     source, folder = ARCHIVES[name]
-    files = {}
+    files = {folder + "LICENSE": (0o100644, git("cat-file", "blob", "HEAD:LICENSE", root=root).stdout)}
     for entry in git("ls-tree", "-r", "-z", "HEAD", "--", source, root=root).stdout.decode().split("\0"):
         if entry:
             mode, _, blob, path = re.split(r"[ \t]", entry, maxsplit=3)

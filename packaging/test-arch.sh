@@ -19,4 +19,5 @@ command -v xdg-open ffmpeg
 grep -l 'org.freedesktop.impl.portal.FileChooser' /usr/share/xdg-desktop-portal/portals/*.portal
 test -f /usr/share/applications/second-media-brain.desktop
 test -s /usr/share/licenses/second-media-brain/NOTICE.txt
+[[ $(<LICENSE) == "$(< /usr/share/licenses/second-media-brain/LICENSE)" ]]
 second-media-brain docs/library-format/example --check | grep '^catalog: 3 items '

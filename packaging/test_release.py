@@ -30,7 +30,7 @@ class Repository(unittest.TestCase):
         patch = mock.patch.dict(os.environ, environment, clear=True)
         patch.start()
         self.addCleanup(patch.stop)
-        for path in ("Cargo.toml", "Cargo.lock", "packaging/arch/PKGBUILD"):
+        for path in ("LICENSE", "Cargo.toml", "Cargo.lock", "packaging/arch/PKGBUILD"):
             (self.root / path).parent.mkdir(parents=True, exist_ok=True)
             shutil.copy(release.ROOT / path, self.root / path)
         for path in ("extension", ".agents"):
@@ -118,10 +118,12 @@ class Archives(Repository):
         self.replace("extension/manifest.json", "{", "{ ")
         release.write_archives(self.output, self.root)
         with zipfile.ZipFile(self.output / release.EXTENSION) as archive:
+            self.assertEqual(archive.read("LICENSE"), (self.root / "LICENSE").read_bytes())
             self.assertIn("manifest.json", archive.namelist())
             self.assertNotIn("untracked.js", archive.namelist())
             self.assertFalse(archive.read("manifest.json").startswith(b"{ "))
         with zipfile.ZipFile(self.output / release.SKILL) as archive:
+            self.assertEqual(archive.read("second-media-brain/LICENSE"), (self.root / "LICENSE").read_bytes())
             self.assertIn("second-media-brain/SKILL.md", archive.namelist())
             self.assertIn("second-media-brain/scripts/catalog.py", archive.namelist())
 

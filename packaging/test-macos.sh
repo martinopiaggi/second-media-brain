@@ -12,6 +12,7 @@ ditto -x -k "$archive" "$stage"
 app="$stage/Second Media Brain.app"
 codesign --verify --strict --all-architectures --verbose=2 "$app"
 test -s "$app/Contents/Resources/NOTICE.txt"
+cmp LICENSE "$app/Contents/Resources/LICENSE"
 
 ran=0
 for arch in arm64 x86_64; do

@@ -2,7 +2,7 @@
 
 ## Before distribution
 
-- The owner must choose distribution terms for the project, add the corresponding license files and Cargo metadata, and include the terms in all packages. `publish = false` only stops Cargo publication. The dependency inventory below does not license this project.
+- The project's own code uses [0BSD](../LICENSE). Keep both Cargo manifests and the Arch package metadata in sync with it. Include `LICENSE` in all packages, separately from the third-party notices.
 - Check the redistribution terms of linked system libraries, especially the distribution’s libmpv and FFmpeg builds. Review each third-party notice, source availability and attribution requirements against the exact release. Check the icon, test fixtures and examples for redistribution rights. Do not republish the old movie-stills demo without clearance, including by making historical commits public.
 - Run `bash packaging/verify.sh` on Linux as a regular user with Git, Rust via rustup, Python 3.11+, Node 22+, libmpv, FFmpeg and the [desktop prerequisites](GUIDE.md#installation). This tests the workspace and scripts, checks the example and builds against the minimum Rust version. The minimum check installs that toolchain. The **Verify** workflow runs on main and pull requests.
 

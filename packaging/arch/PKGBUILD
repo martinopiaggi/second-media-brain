@@ -3,7 +3,7 @@ pkgver=0.1.0
 pkgrel=${BUILD_NUMBER:-1}
 pkgdesc="Local media library and reference boards"
 arch=(x86_64)
-license=(custom)
+license=(0BSD)
 # Files and folders are chosen through the desktop portal and opened with xdg-open. The GTK portal is named because some
 # desktops' own portals (Hyprland, wlroots) have no file chooser.
 depends=(gcc-libs glibc mpv ffmpeg libxcb libxkbcommon-x11 fontconfig wayland vulkan-icd-loader
@@ -15,6 +15,7 @@ package() {
     install -Dm755 "$root/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
     install -Dm644 "$root/assets/icons/brain-128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/second-media-brain.png"
     install -Dm644 "$startdir/second-media-brain.desktop" "$pkgdir/usr/share/applications/second-media-brain.desktop"
+    install -Dm644 "$root/LICENSE" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
     install -Dm644 "$root/target/NOTICE.txt" "$pkgdir/usr/share/licenses/$pkgname/NOTICE.txt"
     install -Dm644 "$root/docs/FORMAT.md" "$pkgdir/usr/share/doc/$pkgname/FORMAT.md"
 }
