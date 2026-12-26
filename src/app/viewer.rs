@@ -59,6 +59,8 @@ pub struct Viewer {
     image: Option<Arc<RenderImage>>,
     edge: u32,
     requested: u32,
+    /// Held while the original decodes, and watched by that job: letting go of it cancels the job.
+    decoding: Option<Arc<()>>,
     failed: Option<String>,
     generation: u64,
     player: Option<Player>,
@@ -95,6 +97,7 @@ impl Viewer {
             image: None,
             edge: 0,
             requested: 0,
+            decoding: None,
             failed: None,
             generation: 0,
             player: None,
@@ -134,10 +137,11 @@ impl Viewer {
         cx.notify();
     }
 
-    /// Stops the clip, and gives what was decoded back to be freed on the GPU: dropping it here would leave its
-    /// texture behind.
+    /// Stops the clip and any decoding, and gives what was decoded back to be freed on the GPU: dropping it here would
+    /// leave its texture behind.
     pub fn release(&mut self, cx: &mut Context<Self>) {
         self.player = None;
+        self.decoding = None;
         let images: Vec<Arc<RenderImage>> =
             self.image.take().into_iter().chain(self.retired.drain(..).map(|(_, image)| image)).collect();
         self.thumbs.update(cx, |thumbs, _| images.into_iter().for_each(|image| thumbs.discard(image)));
@@ -242,24 +246,33 @@ impl Viewer {
         let wanted = if tile.kind == "image" { base * self.transform.scale.max(1.) } else { base };
         let natural = tile.width.unwrap_or(LARGEST).max(tile.height.unwrap_or(LARGEST)).clamp(64, LARGEST);
         let edge = (wanted.ceil() as u32).max(self.edge + self.edge / 2).min(natural);
-        if self.edge == natural || (self.edge > 0 && wanted <= self.edge as f32 * 1.15) {
+        if self.edge >= natural || (self.edge > 0 && wanted <= self.edge as f32 * 1.15) {
             return;
         }
         self.requested = edge;
         let generation = self.generation;
+        let decoding = Arc::new(());
+        let wanted = Arc::downgrade(&decoding);
+        self.decoding = Some(decoding);
         let task = cx.background_executor().spawn(async move {
-            let frames = decode::decode_frames(&path, Fit::Edge(edge))?;
+            let frames = decode::decode_frames(&path, Fit::Edge(edge), || wanted.strong_count() == 0)?;
             to_animation(frames).ok_or_else(|| anyhow::anyhow!("the decoded picture has the wrong size"))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |viewer, cx| {
+                if viewer.generation == generation {
+                    viewer.decoding = None;
+                }
                 match result {
                     Ok(image) if viewer.generation == generation && viewer.player.is_none() => {
+                        let size = image.size(0);
+                        // An animation smaller than asked for is as big as it gets: its frames share a memory limit.
+                        let largest = image.frame_count() > 1 && size.width.0.max(size.height.0) < edge as i32;
                         if let Some(old) = viewer.image.replace(image) {
                             viewer.thumbs.update(cx, |thumbs, _| thumbs.discard(old));
                         }
-                        viewer.edge = edge;
+                        viewer.edge = if largest { LARGEST } else { edge };
                     }
                     Ok(image) => viewer.thumbs.update(cx, |thumbs, _| thumbs.discard(image)),
                     Err(err) if viewer.generation == generation => viewer.failed = Some(format!("{err:#}")),
@@ -600,20 +613,21 @@ fn plays(tile: &Tile) -> bool {
 }
 
 /// The library's dimensions when it has them; otherwise those of what was decoded, so it never shows as a dot.
+/// Items imported before EXIF orientation was read have the two swapped, which the decoded picture gives away.
 fn natural_size(tile: &Tile, image: Option<&RenderImage>) -> Size {
+    let decoded = image.map(|image| {
+        let size = image.size(0);
+        Size { w: size.width.0.max(1) as f32, h: size.height.0.max(1) as f32 }
+    });
     if let (Some(w), Some(h)) = (tile.width, tile.height)
         && w > 0
         && h > 0
     {
+        let sideways = decoded.is_some_and(|shown| (w > h && shown.w < shown.h) || (w < h && shown.w > shown.h));
+        let (w, h) = if sideways { (h, w) } else { (w, h) };
         return Size { w: w as f32, h: h as f32 };
     }
-    match image {
-        Some(image) => {
-            let size = image.size(0);
-            Size { w: size.width.0.max(1) as f32, h: size.height.0.max(1) as f32 }
-        }
-        None => Size { w: 1., h: 1. },
-    }
+    decoded.unwrap_or(Size { w: 1., h: 1. })
 }
 
 #[cfg(test)]
@@ -704,5 +718,61 @@ mod tests {
         cx.simulate_click(close.center(), gpui::Modifiers::none());
         cx.run_until_parked();
         gallery.read_with(cx, |gallery, _| assert!(gallery.viewer.is_none()));
+    }
+
+    #[gpui::test]
+    fn a_photo_recorded_sideways_shows_upright_without_a_rewrite(cx: &mut TestAppContext) {
+        use second_media_brain::zoom::Size;
+        cx.executor().allow_parking();
+        // The library says 40×30, as it did for photos stored sideways; this one is shown taller than wide.
+        let dir = color_pictures(&[("Photo", [0; 3])]);
+        let photo = include_bytes!("../../tests/fixtures/orientation-6.jpg");
+        std::fs::write(dir.path().join("files/Photo.png"), photo).unwrap();
+        let record = dir.path().join("metadata/items/Photo.png.json");
+        let before = std::fs::read(&record).unwrap();
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item0", window, cx));
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, cx| {
+            let viewer = gallery.viewer.as_ref().unwrap().read(cx);
+            assert_eq!(viewer.failed, None);
+            let size = viewer.image.as_ref().expect("the photo was decoded").size(0);
+            assert!(size.width < size.height);
+            assert_eq!(viewer.geometry.unwrap().1, Size { w: 30., h: 40. });
+        });
+        assert_eq!(std::fs::read(record).unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn leaving_an_item_cancels_its_decoding(cx: &mut TestAppContext) {
+        use std::sync::Arc;
+        cx.executor().allow_parking();
+        let dir = color_pictures(&[("Tomato", [229, 57, 53]), ("Sky", [30, 136, 229])]);
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        // The job is started but gets no turn to run until the test parks.
+        let decoding = |cx: &mut gpui::VisualTestContext| {
+            gallery.read_with(cx, |gallery, cx| {
+                let viewer = gallery.viewer.as_ref().unwrap().read(cx);
+                Arc::downgrade(viewer.decoding.as_ref().expect("the original is being decoded"))
+            })
+        };
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
+        let first = decoding(cx);
+        gallery.update_in(cx, |gallery, window, cx| gallery.step_viewer(1, window, cx));
+        assert_eq!(first.strong_count(), 0, "stepping on cancels the item left behind");
+        let second = decoding(cx);
+        assert_eq!(second.strong_count(), 1);
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, cx| {
+            let viewer = gallery.viewer.as_ref().unwrap().read(cx);
+            assert_eq!((viewer.id(), viewer.image.is_some(), &viewer.failed), ("item0", true, &None));
+            assert!(viewer.decoding.is_none());
+        });
+        gallery.update_in(cx, |gallery, window, cx| gallery.open_viewer("item1", window, cx));
+        let third = decoding(cx);
+        gallery.update(cx, |gallery, cx| gallery.close_viewer(cx));
+        assert_eq!(third.strong_count(), 0, "closing the viewer cancels too");
     }
 }

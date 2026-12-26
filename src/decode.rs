@@ -1,12 +1,15 @@
 use std::{
     fs,
-    io::{BufWriter, Write},
+    io::{BufWriter, Cursor, Write},
     path::Path,
     time::Duration,
 };
 
 use anyhow::{Context, bail};
-use image::{AnimationDecoder, DynamicImage, ImageBuffer, ImageFormat, Rgba, imageops::FilterType};
+use image::{
+    AnimationDecoder, DynamicImage, ImageBuffer, ImageDecoder, ImageFormat, ImageReader, Limits, Rgba,
+    imageops::FilterType, metadata::Orientation,
+};
 use zune_jpeg::{
     JpegDecoder,
     zune_core::{bytestream::ZCursor, colorspace::ColorSpace, options::DecoderOptions},
@@ -25,6 +28,11 @@ impl Bgra {
         self.pixels.len()
     }
 }
+
+/// All the frames of one animated GIF may take this much memory; the GPU keeps a copy of the same size.
+const ANIMATION_BYTES: usize = 256 << 20;
+/// A long GIF is made this small to fit, and then loses frames rather than more of its size.
+const SMALLEST_ANIMATION: Fit = Fit::Edge(320);
 
 /// How big a decoded picture may be. Pictures are never enlarged.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,7 +70,12 @@ pub fn decode_file(path: &Path, fit: Fit) -> anyhow::Result<Bgra> {
         return system_thumbnail(path, fit);
     }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    match decode_bytes(&bytes, fit) {
+    decode_read(path, &bytes, fit)
+}
+
+/// `bytes` are what `path` holds.
+fn decode_read(path: &Path, bytes: &[u8], fit: Fit) -> anyhow::Result<Bgra> {
+    match decode_bytes(bytes, fit) {
         Ok(picture) => Ok(picture),
         Err(own) => system_thumbnail(path, fit).map_err(|system| anyhow::anyhow!("{own:#}; {system:#}")),
     }
@@ -76,19 +89,32 @@ fn system_thumbnail(path: &Path, fit: Fit) -> anyhow::Result<Bgra> {
     Ok(shrink(&crate::shell::thumbnail(path, edge)?, fit))
 }
 
+/// The picture the way up its EXIF orientation says, as cameras leave turning it to whoever shows it.
 pub fn decode_bytes(bytes: &[u8], fit: Fit) -> anyhow::Result<Bgra> {
     let format = image::guess_format(bytes).context("unknown image format")?;
     if format == ImageFormat::Jpeg
-        && let Ok(picture) = decode_jpeg(bytes)
+        && let Ok((picture, orientation)) = read_jpeg(bytes)
     {
-        return Ok(shrink(&picture, fit));
+        // Turned once small, which costs far less. A fit treats width and height alike, so the order doesn't matter.
+        return orient(shrink(&picture, fit), orientation);
     }
-    let image = image::load_from_memory_with_format(bytes, format)?;
-    Ok(to_bgra(resample(image, fit)))
+    let mut decoder = ImageReader::with_format(Cursor::new(bytes), format).into_decoder()?;
+    let orientation = decoder.orientation().unwrap_or(Orientation::NoTransforms);
+    let image = DynamicImage::from_decoder(decoder)?;
+    let size = fit.size(image.width(), image.height());
+    let mut image = resample(image, size);
+    image.apply_orientation(orientation);
+    Ok(to_bgra(image))
 }
 
-/// The fast path for this device's own thumbnails: straight to BGRA, no conversion afterwards.
+/// The fast path for this device's own thumbnails, which are always upright: straight to BGRA, no conversion
+/// afterwards.
 pub fn decode_jpeg(bytes: &[u8]) -> anyhow::Result<Bgra> {
+    Ok(read_jpeg(bytes)?.0)
+}
+
+/// The pixels as stored, and how to turn them.
+fn read_jpeg(bytes: &[u8]) -> anyhow::Result<(Bgra, Orientation)> {
     let options = DecoderOptions::default().jpeg_set_out_colorspace(ColorSpace::BGRA);
     let mut decoder = JpegDecoder::new_with_options(ZCursor::new(bytes), options);
     let pixels = decoder.decode().map_err(|err| anyhow::anyhow!("decoding a JPEG: {err:?}"))?;
@@ -97,30 +123,145 @@ pub fn decode_jpeg(bytes: &[u8]) -> anyhow::Result<Bgra> {
     if pixels.len() != width as usize * height as usize * 4 {
         bail!("a JPEG decoded to the wrong number of bytes");
     }
-    Ok(Bgra { width, height, pixels })
+    let orientation =
+        decoder.exif().and_then(|exif| Orientation::from_exif_chunk(exif)).unwrap_or(Orientation::NoTransforms);
+    Ok((Bgra { width, height, pixels }, orientation))
 }
 
-/// Every frame of an animated GIF with how long it shows, fitted. A still picture is one frame.
-pub fn decode_frames(path: &Path, fit: Fit) -> anyhow::Result<Vec<(Bgra, Duration)>> {
+fn orient(picture: Bgra, orientation: Orientation) -> anyhow::Result<Bgra> {
+    if orientation == Orientation::NoTransforms {
+        return Ok(picture);
+    }
+    // Only whole pixels move, so it doesn't matter that these are BGRA.
+    let buffer = ImageBuffer::from_raw(picture.width, picture.height, picture.pixels)
+        .context("a picture with the wrong number of bytes")?;
+    let mut image = DynamicImage::ImageRgba8(buffer);
+    image.apply_orientation(orientation);
+    let (width, height) = (image.width(), image.height());
+    Ok(Bgra { width, height, pixels: image.into_rgba8().into_raw() })
+}
+
+/// The width and height a picture is shown at, read from its header: a sideways photo's are swapped.
+pub fn dimensions(path: &Path) -> Option<(u32, u32)> {
+    let mut decoder = ImageReader::open(path).ok()?.with_guessed_format().ok()?.into_decoder().ok()?;
+    let (width, height) = decoder.dimensions();
+    Some(match decoder.orientation().unwrap_or(Orientation::NoTransforms) {
+        Orientation::Rotate90 | Orientation::Rotate270 | Orientation::Rotate90FlipH | Orientation::Rotate270FlipH => {
+            (height, width)
+        }
+        _ => (width, height),
+    })
+}
+
+/// The frames of an animated GIF with how long each shows, fitted and within `ANIMATION_BYTES`. A still picture is
+/// one frame. Fails soon after `cancelled` turns true.
+pub fn decode_frames(path: &Path, fit: Fit, cancelled: impl Fn() -> bool) -> anyhow::Result<Vec<(Bgra, Duration)>> {
+    if cancelled() {
+        bail!("cancelled");
+    }
     if is_video(path) {
         return Ok(vec![(system_thumbnail(path, fit)?, Duration::ZERO)]);
     }
     let bytes = fs::read(path).with_context(|| format!("reading {}", path.display()))?;
-    if image::guess_format(&bytes).ok() != Some(ImageFormat::Gif) {
-        return Ok(vec![(decode_file(path, fit)?, Duration::ZERO)]);
+    if cancelled() {
+        bail!("cancelled");
     }
-    let decoder = image::codecs::gif::GifDecoder::new(std::io::Cursor::new(&bytes))?;
-    let mut frames = Vec::new();
-    for frame in decoder.into_frames() {
+    if image::guess_format(&bytes).ok() != Some(ImageFormat::Gif) {
+        return Ok(vec![(decode_read(path, &bytes, fit)?, Duration::ZERO)]);
+    }
+    decode_gif(&bytes, fit, ANIMATION_BYTES, cancelled)
+}
+
+fn decode_gif(
+    bytes: &[u8],
+    fit: Fit,
+    budget: usize,
+    cancelled: impl Fn() -> bool,
+) -> anyhow::Result<Vec<(Bgra, Duration)>> {
+    let mut decoder = image::codecs::gif::GifDecoder::new(Cursor::new(bytes))?;
+    // Bounds the full-size canvases the decoder composes frames on, which `budget` doesn't count.
+    decoder.set_limits(Limits::default())?;
+    let plan = AnimationPlan::new(decoder.dimensions(), gif_frame_count(bytes), fit, budget);
+    let mut frames: Vec<(Bgra, Duration)> = Vec::new();
+    for (index, frame) in decoder.into_frames().enumerate() {
+        if cancelled() {
+            bail!("cancelled");
+        }
         let frame = frame?;
         let (numerator, denominator) = frame.delay().numer_denom_ms();
         let delay = Duration::from_millis((numerator / denominator.max(1)).max(20) as u64);
-        frames.push((to_bgra(resample(DynamicImage::ImageRgba8(frame.into_buffer()), fit)), delay));
+        if index % plan.stride != 0
+            && let Some((_, shown)) = frames.last_mut()
+        {
+            // The frame before stays up for longer, so the animation keeps its pace.
+            *shown += delay;
+            continue;
+        }
+        if frames.len() == plan.capacity {
+            break;
+        }
+        frames.push((to_bgra(resample(DynamicImage::ImageRgba8(frame.into_buffer()), plan.size)), delay));
     }
     if frames.is_empty() {
         bail!("a GIF without frames");
     }
     Ok(frames)
+}
+
+/// How to keep a whole animation within a number of bytes: smaller frames first, then fewer.
+#[derive(Debug, PartialEq, Eq)]
+struct AnimationPlan {
+    size: (u32, u32),
+    /// One frame in this many is kept.
+    stride: usize,
+    /// Never more frames than this, whatever the file turns out to hold.
+    capacity: usize,
+}
+
+impl AnimationPlan {
+    fn new(canvas: (u32, u32), count: usize, fit: Fit, budget: usize) -> Self {
+        let (mut width, mut height) = fit.size(canvas.0, canvas.1);
+        let share = (budget / 4 / count.max(1)) as f64;
+        let scale = (share / (width as f64 * height as f64)).sqrt();
+        if scale < 1. {
+            let least = SMALLEST_ANIMATION.size(width, height);
+            // Rounded down, or the frames would come out just over the budget.
+            width = ((width as f64 * scale) as u32).max(least.0);
+            height = ((height as f64 * scale) as u32).max(least.1);
+        }
+        let capacity = (budget / (width as usize * height as usize * 4)).max(1);
+        AnimationPlan { size: (width, height), stride: count.div_ceil(capacity).max(1), capacity }
+    }
+}
+
+/// How many frames a GIF holds, from its block structure alone: nothing is decompressed.
+fn gif_frame_count(bytes: &[u8]) -> usize {
+    let color_table = |flags: u8| if flags & 0x80 != 0 { 3 << ((flags & 7) + 1) } else { 0 };
+    let skip_sub_blocks = |mut at: usize| {
+        while let Some(&length) = bytes.get(at) {
+            at += 1 + length as usize;
+            if length == 0 {
+                break;
+            }
+        }
+        at
+    };
+    let Some(&flags) = bytes.get(10) else { return 0 };
+    let mut at = 13 + color_table(flags);
+    let mut count = 0;
+    loop {
+        match bytes.get(at) {
+            // An image: its descriptor, colours, the LZW code size and the data.
+            Some(0x2c) => {
+                let Some(&flags) = bytes.get(at + 9) else { return count };
+                count += 1;
+                at = skip_sub_blocks(at + 10 + color_table(flags) + 1);
+            }
+            // An extension: a label and its data.
+            Some(0x21) => at = skip_sub_blocks(at + 2),
+            _ => return count,
+        }
+    }
 }
 
 /// Averages blocks of pixels into a smaller picture. Fast, and free of the shimmer of point sampling.
@@ -194,8 +335,7 @@ pub fn write_jpeg(path: &Path, picture: &Bgra, quality: u8) -> anyhow::Result<()
 }
 
 /// Box averaging when shrinking a lot, which is fast and alias-free; a bilinear filter for small steps.
-fn resample(image: DynamicImage, fit: Fit) -> DynamicImage {
-    let (width, height) = fit.size(image.width(), image.height());
+fn resample(image: DynamicImage, (width, height): (u32, u32)) -> DynamicImage {
     if (width, height) == (image.width(), image.height()) {
         return image;
     }
@@ -283,5 +423,131 @@ mod tests {
         let small = shrink(&picture, Fit::Area(128));
         assert_eq!((small.width, small.height), (16, 8));
         assert_eq!(&small.pixels[..4], &[9, 9, 9, 255]);
+    }
+
+    const PHONE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/orientation-6.jpg");
+    const MOVING: &[u8] = include_bytes!("../tests/fixtures/moving.gif");
+
+    /// The four quarters as they are stored: top left, top right, bottom left, bottom right.
+    const QUARTERS: [[u8; 3]; 4] = [[230, 40, 40], [40, 200, 40], [40, 40, 230], [240, 240, 240]];
+
+    /// Which stored quarter shows in each corner.
+    fn corners(picture: &Bgra) -> [usize; 4] {
+        let (w, h) = (picture.width, picture.height);
+        [(w / 4, h / 4), (3 * w / 4, h / 4), (w / 4, 3 * h / 4), (3 * w / 4, 3 * h / 4)].map(|(x, y)| {
+            let at = (y * w + x) as usize * 4;
+            let [b, g, r] = [0, 1, 2].map(|channel| picture.pixels[at + channel]);
+            let near = |want: &[u8; 3]| want.iter().zip([r, g, b]).all(|(want, got)| want.abs_diff(got) < 25);
+            QUARTERS.iter().position(near).expect("one of the four colours")
+        })
+    }
+
+    fn encode_oriented(mut encoder: impl image::ImageEncoder, orientation: u8) {
+        // A little-endian TIFF header and one directory entry: tag 0x112, one short.
+        let exif = [73, 73, 42, 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, orientation, 0, 0, 0, 0, 0, 0, 0];
+        encoder.set_exif_metadata(exif.to_vec()).unwrap();
+        let picture = image::RgbImage::from_fn(48, 32, |x, y| image::Rgb(QUARTERS[(y / 16 * 2 + x / 24) as usize]));
+        encoder.write_image(picture.as_raw(), 48, 32, image::ExtendedColorType::Rgb8).unwrap();
+    }
+
+    #[test]
+    fn every_exif_orientation_is_applied_to_pixels_and_dimensions() {
+        let dir = tempfile::tempdir().unwrap();
+        let shown = [
+            (1, [0, 1, 2, 3]),
+            (2, [1, 0, 3, 2]),
+            (3, [3, 2, 1, 0]),
+            (4, [2, 3, 0, 1]),
+            (5, [0, 2, 1, 3]),
+            (6, [2, 0, 3, 1]),
+            (7, [3, 1, 2, 0]),
+            (8, [1, 3, 0, 2]),
+        ];
+        for (orientation, want) in shown {
+            let (mut jpeg, mut png, mut webp) = (Vec::new(), Vec::new(), Vec::new());
+            encode_oriented(image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 95), orientation);
+            encode_oriented(image::codecs::png::PngEncoder::new(&mut png), orientation);
+            encode_oriented(image::codecs::webp::WebPEncoder::new_lossless(&mut webp), orientation);
+            let size = if orientation < 5 { (48, 32) } else { (32, 48) };
+            for (format, bytes) in [("jpeg", jpeg), ("png", png), ("webp", webp)] {
+                let full = decode_bytes(&bytes, Fit::Edge(100)).unwrap();
+                assert_eq!((full.width, full.height), size, "{format} {orientation}");
+                assert_eq!(corners(&full), want, "{format} {orientation}");
+                let small = decode_bytes(&bytes, Fit::Edge(24)).unwrap();
+                assert_eq!((small.width, small.height), (size.0 / 2, size.1 / 2), "{format} {orientation}");
+                assert_eq!(corners(&small), want, "{format} {orientation}");
+                // The content decides, not the name.
+                let path = dir.path().join("picture");
+                fs::write(&path, &bytes).unwrap();
+                assert_eq!(dimensions(&path), Some(size), "{format} {orientation}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_sideways_phone_photo_is_upright_wherever_it_is_decoded() {
+        let path = Path::new(PHONE);
+        let picture = decode_file(path, Fit::Edge(100)).unwrap();
+        assert_eq!((picture.width, picture.height), (32, 48));
+        assert_eq!(corners(&picture), [2, 0, 3, 1]);
+        assert_eq!(dimensions(path), Some((32, 48)));
+        let frames = decode_frames(path, Fit::Edge(100), || false).unwrap();
+        assert_eq!(frames, [(picture, Duration::ZERO)]);
+    }
+
+    #[test]
+    fn gif_frames_are_counted_without_decoding() {
+        assert_eq!(gif_frame_count(MOVING), 24);
+        assert!((1..24).contains(&gif_frame_count(&MOVING[..MOVING.len() / 2])), "a cut-off file");
+        assert_eq!(gif_frame_count(b"GIF89a"), 0);
+    }
+
+    #[test]
+    fn a_gif_within_the_budget_keeps_every_frame() {
+        let frames = decode_gif(MOVING, Fit::Edge(100), ANIMATION_BYTES, || false).unwrap();
+        assert_eq!(frames.len(), 24);
+        assert!(
+            frames.iter().all(|(frame, delay)| {
+                (frame.width, frame.height) == (64, 48) && *delay == Duration::from_millis(50)
+            })
+        );
+    }
+
+    #[test]
+    fn a_gif_over_the_budget_loses_frames_but_not_time() {
+        let budget = 5 * 64 * 48 * 4;
+        let frames = decode_gif(MOVING, Fit::Edge(100), budget, || false).unwrap();
+        assert!(frames.iter().map(|(frame, _)| frame.bytes()).sum::<usize>() <= budget);
+        assert_eq!(frames.len(), 5);
+        assert_eq!(frames.iter().map(|(_, delay)| *delay).sum::<Duration>(), Duration::from_millis(24 * 50));
+    }
+
+    #[test]
+    fn a_big_animation_shrinks_before_it_loses_frames() {
+        let bytes = |plan: &AnimationPlan, count: usize| {
+            plan.size.0 as usize * plan.size.1 as usize * 4 * count.div_ceil(plan.stride)
+        };
+        let full = AnimationPlan::new((1280, 720), 60, Fit::Edge(1920), ANIMATION_BYTES);
+        assert_eq!((full.size, full.stride), ((1280, 720), 1));
+        let long = AnimationPlan::new((1280, 720), 300, Fit::Edge(1920), ANIMATION_BYTES);
+        assert_eq!(long.stride, 1);
+        assert!(long.size.0 > 600 && long.size.0.abs_diff(long.size.1 * 16 / 9) <= 2, "{long:?}");
+        assert!(bytes(&long, 300) <= ANIMATION_BYTES);
+        let endless = AnimationPlan::new((1280, 720), 20_000, Fit::Edge(1920), ANIMATION_BYTES);
+        assert_eq!(endless.size, (320, 180));
+        assert!(endless.stride > 1 && bytes(&endless, 20_000) <= ANIMATION_BYTES);
+    }
+
+    #[test]
+    fn cancelling_stops_a_gif_between_frames() {
+        let asked = std::cell::Cell::new(0);
+        let cancelled = || {
+            asked.set(asked.get() + 1);
+            asked.get() > 3
+        };
+        assert!(decode_gif(MOVING, Fit::Edge(100), ANIMATION_BYTES, cancelled).is_err());
+        assert_eq!(asked.get(), 4, "no frame is decoded once cancelled");
+        let missing = Path::new("missing.gif");
+        assert_eq!(decode_frames(missing, Fit::Edge(1), || true).unwrap_err().to_string(), "cancelled");
     }
 }

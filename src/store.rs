@@ -412,10 +412,7 @@ impl Store {
         let extension = new.ext.trim_start_matches('.');
         let staged = names::stage(self.library.files_dir(), media)?;
         let size = staged.as_file().metadata()?.len();
-        let measured = image::ImageReader::open(staged.path())
-            .and_then(|reader| reader.with_guessed_format())
-            .ok()
-            .and_then(|reader| reader.into_dimensions().ok());
+        let measured = crate::decode::dimensions(staged.path());
         // Browser, clipboard and link imports may finish simultaneously, even with different casing.
         let _guard = lock_membership();
         // The folder was chosen before a download that can take minutes.
@@ -675,6 +672,17 @@ mod tests {
         alpha.trashed = Some(3);
         assert!(store.delete_forever(&[alpha], &Cache::new(root.path().join("cache"))).is_err());
         assert_eq!(store.library.read_item("Alpha.jpg").unwrap(), item);
+    }
+
+    #[test]
+    fn a_sideways_photo_is_recorded_as_it_is_shown() {
+        let root = metadata_library();
+        let photo = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/orientation-6.jpg");
+        let tile = Store::open(root.path()).import(&photo, None).unwrap().unwrap();
+        assert_eq!((tile.width, tile.height), (Some(32), Some(48)));
+        let item = Library::open(root.path()).read_item("orientation-6.jpg").unwrap();
+        assert_eq!((item.width, item.height), (Some(32), Some(48)));
+        assert_eq!(fs::read(tile.file.unwrap()).unwrap(), fs::read(photo).unwrap(), "the original is untouched");
     }
 
     #[test]
