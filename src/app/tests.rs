@@ -7,6 +7,7 @@ use second_media_brain_core::{Item, Library, Millis};
 use super::{Gallery, Root};
 
 mod release_review;
+mod session;
 
 fn item(name: &str, created: i64) -> Item {
     Item {

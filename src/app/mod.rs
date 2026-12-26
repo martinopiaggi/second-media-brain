@@ -10,6 +10,8 @@ mod menu;
 mod overlay;
 mod prefs;
 mod root;
+mod selection;
+mod session;
 mod settings;
 mod shortcuts;
 mod sidebar;
@@ -46,6 +48,7 @@ use inspector::Inspector;
 use menu::{Confirm, Menu, MenuKind, Picker};
 use prefs::{Float, MAX_TILE, MIN_TILE, Prefs};
 use second_media_brain::appearance::{Appearance, Change};
+use session::{LibrarySession, PendingConfirmation};
 use settings::Settings;
 use sidebar::Sidebar;
 use theme::*;
@@ -81,6 +84,7 @@ pub enum GalleryEvent {
 /// view it belongs to, so the rest of the window isn't drawn again for it.
 pub struct Gallery {
     store: Store,
+    session: LibrarySession,
     metadata_watch: Option<watch::Watch>,
     pub(super) tiles: Vec<Tile>,
     index: HashMap<String, usize>,
@@ -115,7 +119,7 @@ pub struct Gallery {
     pub(super) renaming: Option<String>,
     menu: Option<Menu>,
     picker: Option<Picker>,
-    confirm: Option<Confirm>,
+    confirm: Option<PendingConfirmation>,
     /// Settings, or another dialog over the window.
     dialog: Option<AnyView>,
     zoom_save: Option<gpui::Task<()>>,
@@ -175,6 +179,7 @@ impl Gallery {
         let (appearance, problem) = stored_appearance(&store);
         let mut gallery = Gallery {
             store,
+            session: LibrarySession::default(),
             metadata_watch: None,
             tiles: catalog.tiles,
             index: HashMap::new(),
@@ -227,28 +232,9 @@ impl Gallery {
         gallery.watch_metadata(window, cx);
         gallery.save_prefs();
         gallery.wear(window);
-        // Floating boards close with this window: while it is still open, they can save where they were.
         let weak = this.downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            // Commit pending camera changes even when the user closes the main window from a docked board.
-            let floating = weak
-                .update(cx, |gallery, cx| {
-                    gallery.close_board(cx);
-                    if gallery.zoom_save.is_some() {
-                        gallery.save_prefs();
-                    }
-                    gallery.floating.clone()
-                })
-                .unwrap_or_default();
-            for board in floating {
-                // A board closed by hand already saved itself.
-                let _ = board.update(cx, |view, window, cx| {
-                    if let Ok(overlay) = view.downcast::<overlay::Overlay>() {
-                        overlay.update(cx, |overlay, cx| overlay.close(window, cx));
-                    }
-                });
-            }
-            true
+            weak.update(cx, |gallery, cx| gallery.finish_session(cx)).unwrap_or(true)
         });
         gallery
     }
@@ -334,8 +320,7 @@ impl Gallery {
                 }
             }
         }
-        let index = &self.index;
-        self.selection.retain(|id| index.contains_key(id));
+        self.reconcile_selection();
         self.revision += 1;
     }
 
@@ -557,114 +542,6 @@ impl Gallery {
         cx.notify();
     }
 
-    // Selection.
-
-    /// The selected ids in the order the grid shows them; selected items the grid doesn't show come last.
-    pub(super) fn selected_ids(&self) -> Vec<String> {
-        let mut ids: Vec<(usize, &String)> =
-            self.selection.iter().map(|id| (self.places.get(id).copied().unwrap_or(usize::MAX), id)).collect();
-        ids.sort_unstable();
-        ids.into_iter().map(|(_, id)| id.clone()).collect()
-    }
-
-    pub(super) fn single(&self) -> Option<&Tile> {
-        match self.selection.len() {
-            1 => self.selection.iter().next().and_then(|id| self.tile(id)),
-            _ => None,
-        }
-    }
-
-    /// What dragging the item carries: the selection when the item is part of it, else the item alone.
-    pub(super) fn drag_set(&self, id: &str) -> Vec<String> {
-        if self.selection.contains(id) { self.selected_ids() } else { vec![id.to_string()] }
-    }
-
-    pub(super) fn files_of(&self, ids: &[String]) -> Vec<PathBuf> {
-        ids.iter().filter_map(|id| self.tile(id)?.file.clone()).collect()
-    }
-
-    pub(super) fn select_only(&mut self, id: &str, cx: &mut Context<Self>) {
-        self.selection = HashSet::from([id.to_string()]);
-        self.anchor = Some(id.to_string());
-        cx.notify();
-    }
-
-    pub(super) fn set_selection(&mut self, selection: HashSet<String>, cx: &mut Context<Self>) {
-        if selection != self.selection {
-            self.selection = selection;
-            cx.notify();
-        }
-    }
-
-    pub(super) fn click_tile(&mut self, id: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
-        if command(&modifiers) {
-            if !self.selection.remove(id) {
-                self.selection.insert(id.to_string());
-            }
-            self.anchor = Some(id.to_string());
-        } else if modifiers.shift
-            && let Some((from, to)) =
-                self.anchor.as_deref().and_then(|anchor| Some((self.place(anchor)?, self.place(id)?)))
-        {
-            let (low, high) = (from.min(to), from.max(to));
-            self.selection = (low..=high).map(|place| self.shown_tile(place).id.clone()).collect();
-        } else if !self.selection.contains(id) || self.selection.len() == 1 {
-            self.selection = HashSet::from([id.to_string()]);
-            self.anchor = Some(id.to_string());
-        }
-        cx.notify();
-    }
-
-    /// A plain click on a tile of a selection selects only it, once the button comes up without a drag: pressing
-    /// it must leave the selection whole, to drag them all.
-    pub(super) fn release_tile(&mut self, id: &str, modifiers: Modifiers, cx: &mut Context<Self>) {
-        if !command(&modifiers) && !modifiers.shift && self.selection.len() > 1 && self.selection.contains(id) {
-            self.select_only(id, cx);
-        }
-    }
-
-    // The second press may even be over the newly opened inspector. Intercept it before either pane handles it.
-    fn finish_double_click(&mut self, event: &gpui::MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.last_tile_click.take()
-            && event.button == MouseButton::Left
-            && event.click_count == 2
-            && self.board.is_none()
-            && self.viewer.is_none()
-        {
-            cx.stop_propagation();
-            self.open_viewer(&id, window, cx);
-        }
-    }
-
-    pub(super) fn select_all(&mut self, cx: &mut Context<Self>) {
-        self.selection = self.shown.iter().map(|&at| self.tiles[at].id.clone()).collect();
-        cx.notify();
-    }
-
-    pub(super) fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        self.selection.clear();
-        self.anchor = None;
-        cx.notify();
-    }
-
-    fn move_selection(&mut self, direction: Direction, cx: &mut Context<Self>) {
-        if self.shown.is_empty() {
-            return;
-        }
-        let current = self.anchor.as_deref().and_then(|anchor| self.place(anchor));
-        let next = match current {
-            Some(place) => self.grid.read(cx).neighbor(place, direction).unwrap_or(place),
-            None => 0,
-        };
-        self.select_place(next, cx);
-    }
-
-    fn select_place(&mut self, place: usize, cx: &mut Context<Self>) {
-        let id = self.shown_tile(place).id.clone();
-        self.select_only(&id, cx);
-        cx.emit(GalleryEvent::Reveal(id));
-    }
-
     // Edits. Each change is written first and kept only once it is written.
 
     fn edit(
@@ -811,6 +688,9 @@ impl Gallery {
     }
 
     pub(super) fn trash(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if self.session.opening {
+            return;
+        }
         let ids: Vec<String> =
             ids.into_iter().filter(|id| self.tile(id).is_some_and(|tile| tile.trashed.is_none())).collect();
         if ids.is_empty() {
@@ -847,7 +727,9 @@ impl Gallery {
 
     pub(super) fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
         self.menu = None;
-        self.confirm = Some(confirm);
+        if !self.session.opening {
+            self.confirm = Some(PendingConfirmation { generation: self.session.generation, action: confirm });
+        }
         cx.notify();
     }
 
@@ -858,7 +740,11 @@ impl Gallery {
 
     fn run_confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else { return };
-        match confirm {
+        if self.session.opening || confirm.generation != self.session.generation {
+            cx.notify();
+            return;
+        }
+        match confirm.action {
             Confirm::DeleteForever(ids) | Confirm::EmptyTrash(ids) => self.delete_forever(ids, cx),
             Confirm::DeleteFolder(id) => {
                 let ids: Vec<String> = match self.tree.find(&id) {
@@ -973,104 +859,6 @@ impl Gallery {
         cx.notify();
     }
 
-    // Import and libraries.
-
-    pub(super) fn import_dialog(&mut self, cx: &mut Context<Self>) {
-        let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Import".into()),
-        });
-        cx.spawn(async move |this, cx| {
-            let picked = chosen.await;
-            let _ = this.update(cx, |this, cx| match picked {
-                Ok(Ok(Some(paths))) => this.import(paths, cx),
-                Ok(Ok(None)) | Err(_) => {}
-                Ok(Err(err)) => {
-                    this.status = format!("Couldn't open the file dialog: {err:#}").into();
-                    cx.notify();
-                }
-            });
-        })
-        .detach();
-    }
-
-    /// Opens another library, or makes a new one when `create`, in a folder the system's dialog asks for.
-    pub(super) fn choose_library(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
-        let chosen = root::ask_for_folder(create, cx);
-        cx.spawn_in(window, async move |this, cx| {
-            let dir = match root::picked_folder(chosen.await) {
-                Ok(Some(dir)) => dir,
-                Ok(None) => return,
-                Err(err) => {
-                    let _ = this.update(cx, |this, cx| {
-                        this.status = format!("{err:#}").into();
-                        cx.notify();
-                    });
-                    return;
-                }
-            };
-            let _ = this.update(cx, |this, cx| {
-                this.status = format!("Opening {}\u{2026}", dir.display()).into();
-                cx.notify();
-            });
-            let loaded = cx.background_spawn(async move { root::open_library(&dir, create) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
-                match loaded {
-                    Ok(catalog) => this.switch_library(catalog, window, cx),
-                    Err(err) => this.status = format!("Couldn't open that library: {err:#}").into(),
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    fn switch_library(&mut self, catalog: Catalog, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_board(cx);
-        for floating in self.floating.drain(..) {
-            // A floating board already closed by hand has nothing left to close.
-            let _ = floating.update(cx, |_, window, _| window.remove_window());
-        }
-        self.close_viewer(cx);
-        self.thumbs.update(cx, |thumbs, cx| thumbs.switch(&catalog.library, cx));
-        self.store = Store::open(&catalog.library);
-        self.prefs.library = Some(catalog.library.clone());
-        self.save_prefs();
-        self.status = format!("Opened {}", catalog.library.display()).into();
-        let (appearance, problem) = stored_appearance(&self.store);
-        self.appearance = appearance;
-        if let Some(problem) = problem {
-            self.status = problem.into();
-        }
-        self.watch_metadata(window, cx);
-        self.wear(window);
-        self.tiles = catalog.tiles;
-        self.folders = catalog.folders;
-        self.query.view = View::All;
-        self.query.text.clear();
-        self.query.regex = false;
-        self.query.color = None;
-        self.colors = color::Index::default();
-        self.indexing_colors = false;
-        self.selection.clear();
-        self.anchor = None;
-        self.refresh();
-        cx.emit(GalleryEvent::ViewChanged);
-    }
-
-    pub(super) fn library_path(&self) -> PathBuf {
-        self.store.root().to_path_buf()
-    }
-
-    fn open_folder(&self) -> Option<String> {
-        match &self.query.view {
-            View::Folder(id) => Some(id.clone()),
-            _ => None,
-        }
-    }
-
     // The viewer and the board.
 
     pub(super) fn open_viewer(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
@@ -1099,6 +887,7 @@ impl Gallery {
     pub(super) fn close_viewer(&mut self, cx: &mut Context<Self>) {
         if let Some(viewer) = self.viewer.take() {
             viewer.update(cx, |viewer, cx| viewer.release(cx));
+            self.reconcile_selection();
             cx.notify();
         }
     }
@@ -1474,6 +1263,8 @@ impl Gallery {
         match key {
             // Key repeat must not trash the newly selected item.
             "delete" if !event.is_held => return self.trash_selection(cx),
+            #[cfg(target_os = "macos")]
+            "backspace" if !event.is_held => return self.trash_selection(cx),
             "enter" => return self.open_current(cx),
             "0" | "1" | "2" | "3" | "4" | "5" => return self.rate(key.parse().unwrap_or(0), cx),
             _ => {}
@@ -1606,8 +1397,9 @@ impl Render for Gallery {
             scrim("dialog-scrim")
                 .on_mouse_down(
                     MouseButton::Left,
-                    cx.listener(|this, _, _, cx| {
+                    cx.listener(|this, _, window, cx| {
                         this.dismiss(cx);
+                        window.focus(&this.focus, cx);
                     }),
                 )
                 .child(dialog)

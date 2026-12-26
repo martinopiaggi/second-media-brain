@@ -37,23 +37,26 @@ impl Root {
     }
 
     fn choose(&mut self, create: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if self.opening {
+            return;
+        }
+        self.opening = true;
+        cx.notify();
         let chosen = ask_for_folder(create, cx);
         cx.spawn_in(window, async move |this, cx| {
             let dir = match picked_folder(chosen.await) {
                 Ok(Some(dir)) => dir,
-                Ok(None) => return,
-                Err(err) => {
+                other => {
                     let _ = this.update(cx, |this, cx| {
-                        this.problem = Some(format!("{err:#}").into());
+                        this.opening = false;
+                        if let Err(err) = other {
+                            this.problem = Some(format!("{err:#}").into());
+                        }
                         cx.notify();
                     });
                     return;
                 }
             };
-            let _ = this.update(cx, |this, cx| {
-                this.opening = true;
-                cx.notify();
-            });
             let loaded = cx.background_spawn(async move { open_library(&dir, create) }).await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.opening = false;

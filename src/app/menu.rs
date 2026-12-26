@@ -583,7 +583,7 @@ impl Gallery {
     }
 
     pub(super) fn confirm_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = self.confirm.as_ref()?;
+        let confirm = &self.confirm.as_ref()?.action;
         let (title, message, verb) = match confirm {
             Confirm::DeleteForever(ids) => (
                 format!("Delete {} for good?", plural(ids.len())),
