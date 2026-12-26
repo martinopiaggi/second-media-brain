@@ -15,6 +15,7 @@ pub(super) struct LibrarySession {
     pub generation: u64,
     pub opening: bool,
     pub floating: bool,
+    pub saving_ratings: bool,
 }
 
 pub(super) struct PendingConfirmation {
@@ -90,6 +91,10 @@ impl Gallery {
     }
 
     pub(super) fn finish_session(&mut self, cx: &mut Context<Self>) -> bool {
+        if !self.can_edit_items() {
+            cx.notify();
+            return false;
+        }
         if self.session.floating {
             self.status = "A board is opening; try again".into();
             cx.notify();

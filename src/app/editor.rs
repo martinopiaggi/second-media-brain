@@ -175,6 +175,9 @@ impl Gallery {
         if text == base || text == *shown {
             return true;
         }
+        if !self.can_edit_items() {
+            return false;
+        }
         *shown = base.to_string();
         match self.store.save(&[&before], field, |tile| text_of(tile, field).clone_from(&text)) {
             Ok(changed) => {

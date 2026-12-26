@@ -548,6 +548,14 @@ impl Gallery {
 
     // Edits. Each change is written first and kept only once it is written.
 
+    fn can_edit_items(&mut self) -> bool {
+        if self.session.saving_ratings {
+            self.status = "Still saving ratings. Try again when the save finishes.".into();
+            return false;
+        }
+        true
+    }
+
     fn edit(
         &mut self,
         ids: &[String],
@@ -555,9 +563,17 @@ impl Gallery {
         done: impl Into<SharedString>,
         change: impl Fn(&mut Tile) + Sync,
     ) -> bool {
+        if !self.can_edit_items() {
+            return false;
+        }
         let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id)).collect();
         let result = self.store.save(&tiles, field, change);
+        self.apply_edit(result, done)
+    }
+
+    fn apply_edit(&mut self, result: anyhow::Result<Vec<Tile>>, done: impl Into<SharedString>) -> bool {
         let Some(changed) = self.report(result, done) else {
+            self.rescan(false);
             return false;
         };
         for tile in changed {
@@ -578,9 +594,29 @@ impl Gallery {
             Some(tile) if tile.rating == rating => 0,
             _ => rating.min(5),
         };
-        self.edit(&ids, Field::Rating, if rating == 0 { "Rating cleared" } else { "Rating saved" }, |tile| {
-            tile.rating = rating
-        });
+        let done = if rating == 0 { "Rating cleared" } else { "Rating saved" };
+        if ids.len() < 64 {
+            self.edit(&ids, Field::Rating, done, |tile| tile.rating = rating);
+        } else if self.can_edit_items() {
+            // Each record needs a durable write. Keep browsing responsive but serialize edits until the batch lands.
+            let tiles: Vec<_> = ids.iter().filter_map(|id| self.tile(id).cloned()).collect();
+            let root = self.library_path();
+            self.session.saving_ratings = true;
+            self.status = format!("Saving ratings for {}…", plural(tiles.len())).into();
+            let save = cx.background_spawn(async move {
+                let targets: Vec<_> = tiles.iter().collect();
+                Store::open(&root).save(&targets, Field::Rating, |tile| tile.rating = rating)
+            });
+            cx.spawn(async move |this, cx| {
+                let result = save.await;
+                let _ = this.update(cx, |gallery, cx| {
+                    gallery.session.saving_ratings = false;
+                    gallery.apply_edit(result, done);
+                    cx.notify();
+                });
+            })
+            .detach();
+        }
         cx.notify();
     }
 
@@ -782,6 +818,9 @@ impl Gallery {
     }
 
     fn delete_forever(&mut self, ids: Vec<String>, cx: &mut Context<Self>) {
+        if !self.can_edit_items() {
+            return;
+        }
         let doomed: Vec<&Tile> =
             ids.iter().filter_map(|id| self.tile(id)).filter(|tile| tile.trashed.is_some()).collect();
         if doomed.len() != ids.len() {

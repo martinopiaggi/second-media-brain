@@ -63,6 +63,33 @@ fn switching_resets_filters_and_rejects_late_import_dialogs(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn a_bulk_rating_keeps_its_targets_while_browsing_and_blocks_overlapping_writes(cx: &mut TestAppContext) {
+    let labels: Vec<_> = (0..70).map(|i| format!("Study {i}")).collect();
+    let dir = library(&labels.iter().map(String::as_str).collect::<Vec<_>>());
+    let other = library(&["Other"]);
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    gallery.update_in(cx, |g, window, cx| {
+        g.select_all(cx);
+        g.rate(3, cx);
+        assert!(g.session.saving_ratings);
+        g.set_search("Study 28".into(), cx);
+        g.trash_selection(cx);
+        g.switch_library(catalog::load(other.path(), None).unwrap(), window, cx);
+        assert_eq!(g.library_path(), dir.path());
+        assert_eq!(g.shown.len(), 1);
+    });
+    cx.run_until_parked();
+    gallery.read_with(cx, |g, _| {
+        assert!(!g.session.saving_ratings);
+        assert_eq!(g.single().unwrap().name, "Study 28");
+    });
+    let items = catalog::load(dir.path(), None).unwrap().tiles;
+    assert_eq!(items.len(), 70);
+    assert!(items.iter().all(|tile| tile.rating == 3 && tile.trashed.is_none()));
+}
+
+#[gpui::test]
 fn closing_shortcuts_from_the_backdrop_returns_keyboard_focus(cx: &mut TestAppContext) {
     let dir = library(&["First", "Second"]);
     let (root, cx) = open(&dir, cx);

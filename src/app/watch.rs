@@ -147,7 +147,10 @@ impl Gallery {
                     continue;
                 }
                 let state = update_in_own_window(&this, cx, |gallery, window, cx| {
-                    if gallery.renaming.is_some() || gallery.inspector.read(cx).editing_metadata(window, cx) {
+                    if gallery.session.saving_ratings
+                        || gallery.renaming.is_some()
+                        || gallery.inspector.read(cx).editing_metadata(window, cx)
+                    {
                         return None;
                     }
                     let mut batch = std::mem::take(&mut *queued.lock().unwrap());
@@ -169,6 +172,7 @@ impl Gallery {
                         return;
                     }
                     if gallery.revision != revision
+                        || gallery.session.saving_ratings
                         || gallery.appearance != appearance
                         || gallery.renaming.is_some()
                         || gallery.inspector.read(cx).editing_metadata(window, cx)
@@ -242,7 +246,7 @@ impl Gallery {
             .collect()
     }
 
-    fn rescan(&self, manual: bool) {
+    pub(super) fn rescan(&self, manual: bool) {
         if let Some(watch) = &self.metadata_watch {
             let mut batch = watch.pending.lock().unwrap();
             batch.manual |= manual;
