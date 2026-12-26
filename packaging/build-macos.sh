@@ -34,6 +34,7 @@ app="$stage/$name.app"
 icons="$stage/Brain.iconset"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$icons"
 
+cp "$CARGO_TARGET_DIR/NOTICE.txt" "$app/Contents/Resources/"
 cargo build --locked --release --bin "$bin" --target x86_64-apple-darwin --target aarch64-apple-darwin
 exe="$app/Contents/MacOS/$bin"
 lipo -create "$CARGO_TARGET_DIR"/{x86_64,aarch64}-apple-darwin/release/"$bin" -output "$exe"

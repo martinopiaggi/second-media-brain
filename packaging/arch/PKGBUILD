@@ -15,5 +15,6 @@ package() {
     install -Dm755 "$root/target/release/$pkgname" "$pkgdir/usr/bin/$pkgname"
     install -Dm644 "$root/assets/icons/brain-128.png" "$pkgdir/usr/share/icons/hicolor/128x128/apps/second-media-brain.png"
     install -Dm644 "$startdir/second-media-brain.desktop" "$pkgdir/usr/share/applications/second-media-brain.desktop"
+    install -Dm644 "$root/target/NOTICE.txt" "$pkgdir/usr/share/licenses/$pkgname/NOTICE.txt"
     install -Dm644 "$root/docs/FORMAT.md" "$pkgdir/usr/share/doc/$pkgname/FORMAT.md"
 }

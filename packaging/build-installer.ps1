@@ -53,7 +53,8 @@ try {
     if ($fileVersion -ne "$version.$build") { throw "$exe says $fileVersion, not $version.$build" }
     $installerDir = Join-Path $metadata.target_directory 'installer'
     New-Item -ItemType Directory -Force $installerDir | Out-Null
-    Compress-Archive -Path $exe -DestinationPath "$installerDir/Second-Media-Brain-$Arch-portable.zip" -Force
+    $notices = (Resolve-Path "$root/target/NOTICE.txt").Path
+    Compress-Archive -Path $exe,$notices -DestinationPath "$installerDir/Second-Media-Brain-$Arch-portable.zip" -Force
 
     # The tool manifest names no package source, and a clean machine may have none configured.
     Invoke-Native { dotnet tool restore --add-source https://api.nuget.org/v3/index.json }
@@ -63,6 +64,7 @@ try {
         dotnet tool run wix build -arch $Arch -o $msi `
             -d "Version=$msiVersion" `
             -d "ExePath=$exe" `
+            -d "NoticePath=$notices" `
             -d "IconPath=$root/assets/icons/second-media-brain.ico" `
             packaging/second-media-brain.wxs
     }

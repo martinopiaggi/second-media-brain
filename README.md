@@ -2,17 +2,11 @@
 
 A local library for images, GIFs and videos. Collect references, find them by colour or tag, and keep a board open over your work.
 
-<p align="center">
-  <img src="docs/second-media-brain.gif" width="864" alt="Browsing film stills, arranging a lighting board and floating it beside scene notes">
-</p>
-
 ## Get started
 
-Second Media Brain runs on Linux, macOS and Windows. It’s built with Rust and GPUI. Check the [platform requirements](docs/GUIDE.md#installation), then run from the project root with Rust 1.95 or later:
+[Download a release](https://github.com/martinopiaggi/second-media-brain/releases) for Windows (x64 or ARM64), macOS 13+ (Intel or Apple silicon) or Arch Linux (x86-64). See [installation and prerequisites](docs/GUIDE.md#installation) for the right file, checksum verification and the optional browser extension.
 
-```sh
-cargo run --release --locked
-```
+**Before upgrading:** quit the app everywhere and back up the entire library. Build 58 introduced compact item records that older readers such as Build 55 cannot open. Upgrade every device and any library tools before importing or syncing new items. To roll back, restore the backup as well as the old app.
 
 Create a library in an empty folder or open an existing one. Drop in a few images, select them and press **B** to open a board. **Shift+B** floats it over other apps.
 
@@ -33,5 +27,15 @@ On macOS, use **Command** instead of **Ctrl**.
 Originals live in `files/`. Each has a matching JSON record in `metadata/items/`. Folders and boards reference those originals without copying them. To move or back up a library, copy the whole folder.
 
 For a visual review, [export the selection](docs/GUIDE.md#visual-review) and share only the resulting folder. With library access, an agent can edit metadata, organize folders and arrange saved boards directly in JSON. New libraries include `FORMAT.md` and `AGENTS.md`. The [Agent Skill](.agents/skills/second-media-brain/SKILL.md) is optional. No MCP server or dedicated CLI is required.
+
+## Build from source
+
+Install Rust 1.95 or later and the [platform dependencies](docs/GUIDE.md#installation). From the repository root:
+
+```sh
+cargo run --release --locked
+```
+
+For a particular build, check out its `v<version>-build.<number>` tag first. See [release checks and distribution](docs/RELEASING.md) for testing and packaging.
 
 [Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Project background](https://martino.im)

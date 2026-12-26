@@ -4,7 +4,7 @@
 
 ## Installation
 
-Install a [release build](#release-builds), or use Rust 1.95 or later and run `cargo run --release --locked` from the repository root. Press **?** to search keyboard and mouse shortcuts.
+Choose a [download](https://github.com/martinopiaggi/second-media-brain/releases) below, or use Rust 1.95 or later and run `cargo run --release --locked` from the repository root. Press **?** to search keyboard and mouse shortcuts. To build an installer rather than run the app, [generate the third-party notices](RELEASING.md#third-party-notices) before running a packaging script.
 
 ### Release builds
 
@@ -17,9 +17,9 @@ Install a [release build](#release-builds), or use Rust 1.95 or later and run `c
 | Chrome or Helium, beside the app | `Second-Media-Brain-extension.zip` |
 | AI agents, optional | `Second-Media-Brain-skill.zip` |
 
-Each release is tagged `v<version>-build.<build>`. The build number is that commit's position in the history, so a higher one is newer. Back up the library before upgrading, and upgrade every device that opens it. `SHA256SUMS.txt` lists the checksums. `sha256sum --check --ignore-missing SHA256SUMS.txt` checks the files beside it.
+Each release is tagged `v<version>-build.<build>`. The build number is that commit's position in the history, so a higher one is newer. Close the app on all devices, back up the entire library, then upgrade all readers before resuming imports or sync. Build 55 cannot read Build 58’s compact records. Downgrading the app alone does not convert your library: keep the pre-upgrade backup. `SHA256SUMS.txt` lists the checksums. `sha256sum --check --ignore-missing SHA256SUMS.txt` checks the files beside it.
 
-Extract the extension ZIP into a folder you will keep and choose that folder in **Load unpacked**. See [Connect](../extension/README.md#connect). Extract the skill ZIP into your agent’s skills folder.
+Extract the extension ZIP into a folder you will keep and choose that folder in **Load unpacked**. If your release has no extension ZIP, extract its source archive and choose the `extension/` folder. See [Connect](../extension/README.md#connect). Extract the skill ZIP into your agent’s skills folder.
 
 ### Linux
 
@@ -47,7 +47,7 @@ rustup target add x86_64-apple-darwin aarch64-apple-darwin
 
 Unzip the archive in `target/installer/` and drag **Second Media Brain.app** into Applications. Playback uses AVFoundation.
 
-The app is ad-hoc signed, not notarized, so macOS blocks a downloaded copy the first time. After trying to open it, choose **System Settings → Privacy & Security → Open Anyway**. To sign and notarize your own build, set the variables described at the top of `packaging/build-macos.sh`.
+Check the release notes for notarization status. The default local build is ad-hoc signed, so macOS may block a downloaded copy. Only if you have verified its origin and checksum, after trying to open it choose **System Settings → Privacy & Security → Open Anyway**. To sign and notarize your own build, set the variables described at the top of `packaging/build-macos.sh`.
 
 ### Windows
 
@@ -59,7 +59,7 @@ powershell -File packaging/build-installer.ps1
 
 Open the MSI in `target\installer\` or extract the portable zip beside it. The installer installs for the current user and adds a Start menu shortcut. It replaces an older build and refuses to replace a newer one. To go back to an older build, uninstall first. Uninstalling leaves your library and preferences in place.
 
-The release files need no Visual C++ Redistributable. Playback uses Windows Media Engine. On Windows N, add the **Media Feature Pack** in **Settings → Optional features** and restart, or the app won’t start.
+New Windows packages link the C runtime statically. Older downloads through Build 58 may require the [Microsoft Visual C++ Redistributable](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist) for your architecture. Playback uses Windows Media Engine. On Windows N, add the **Media Feature Pack** in **Settings → Optional features** and restart, or the app won’t start.
 
 ## Libraries
 
@@ -81,6 +81,8 @@ While a library is open, the app watches `metadata/` for changes to items, folde
 Tag and folder membership edits apply additions and removals to the latest record. If the same title, note, folder name or layout changed elsewhere, the disk version wins and the app saves a `.sync-conflict-` copy of your draft beside the record for manual review. Stale ratings and trash changes are rejected. This isn't a multi-writer database: avoid simultaneous writes to the same record and close the app for bulk rewrites. See [Library format](FORMAT.md).
 
 ## Gallery
+
+Filtering or searching removes hidden items from the gallery selection. Ratings, exports and Trash apply to what remains selected. Boards have their own selection; preview actions target the current item. If saving an edit fails, correct the problem and retry, or press Escape in the field to discard the draft.
 
 - **Import:** drop files into the gallery or press **Ctrl+O**. **Ctrl+V** accepts copied files, images, direct media links and X posts. The [browser extension](../extension/README.md) saves media into the open library.
 - **Organize:** drag items onto a folder or tag. Drag a folder onto another to nest it, or onto **Folders** to move it to the top level. Double-click a folder to rename it.

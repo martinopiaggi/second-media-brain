@@ -54,6 +54,7 @@ Push-Location $root
 try {
     Expand-Archive "$packages/Second-Media-Brain-$Arch-portable.zip" "$work/portable"
     $exe = Join-Path $work 'portable/second-media-brain.exe'
+    $notices = (Resolve-Path "$work/portable/NOTICE.txt").Path
     Test-App $exe
     $built = [version](Get-Item $exe).VersionInfo.FileVersion
     $current = "$($built.Major).$($built.Minor).$($built.Revision)"
@@ -63,7 +64,7 @@ try {
     dotnet tool restore --add-source https://api.nuget.org/v3/index.json
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore WiX.' }
     dotnet tool run wix build -arch $Arch -o $older -d 'Version=0.1.0' -d "ExePath=$exe" `
-        -d "IconPath=$root/assets/icons/second-media-brain.ico" packaging/second-media-brain.wxs
+        -d "NoticePath=$notices" -d "IconPath=$root/assets/icons/second-media-brain.ico" packaging/second-media-brain.wxs
     if ($LASTEXITCODE -ne 0) { throw 'Could not build the older installer.' }
 
     Invoke-Installer '/i' $older 0
@@ -72,6 +73,7 @@ try {
     Assert-Installed $current
     Invoke-Installer '/i' $older 1603
     Assert-Installed $current
+    if (-not (Test-Path (Join-Path (Split-Path $installed) 'NOTICE.txt'))) { throw 'Missing third-party notices' }
     Test-App $installed
     Invoke-Installer '/x' $msi 0
     if ((Get-Installed) -or (Test-Path $installed)) { throw 'Uninstalling left the app behind.' }

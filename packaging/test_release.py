@@ -186,6 +186,8 @@ esac
     def build(self, **settings):
         with tempfile.TemporaryDirectory() as temp:
             temp = Path(temp)
+            (temp / "target").mkdir()
+            (temp / "target/NOTICE.txt").write_text("Third-party notices")
             (temp / "bin").mkdir()
             for tool in ("cargo", "lipo", "sips", "iconutil", "plutil", "codesign", "ditto", "xcrun", "spctl",
                          "shasum"):

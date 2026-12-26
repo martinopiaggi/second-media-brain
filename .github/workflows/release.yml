@@ -19,7 +19,7 @@ jobs:
   identity:
     name: Version and source
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     outputs:
       build: ${{ steps.identity.outputs.build }}
       tag: ${{ steps.identity.outputs.tag }}
@@ -34,6 +34,20 @@ jobs:
       - id: identity
         shell: bash
         run: python3 packaging/release.py identity | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
+      - name: Collect third-party license texts for all desktop targets
+        run: |
+          archive=cargo-about-0.9.3-x86_64-unknown-linux-musl.tar.gz
+          curl --fail --location --retry 3 "https://github.com/EmbarkStudios/cargo-about/releases/download/0.9.3/$archive" -o "$RUNNER_TEMP/$archive"
+          echo "3ad1e94ea1e63d69d1961f4fb15ccbbe9575d906111f96d2cb4dce6df48f71b4  $RUNNER_TEMP/$archive" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/$archive" --strip-components=1 -C "$RUNNER_TEMP" "${archive%.tar.gz}/cargo-about"
+          cargo fetch --locked
+          "$RUNNER_TEMP/cargo-about" generate --frozen --fail -c packaging/about.toml packaging/notices.hbs -o NOTICE.txt
+          grep -q 'gpui-pre ' NOTICE.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: notices
+          path: NOTICE.txt
+          if-no-files-found: error
   windows:
     name: Windows ${{ matrix.arch }}
     needs: [verify, identity]
@@ -52,6 +66,10 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 8.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target
       - name: Build and verify executables, MSI and portable archive
         shell: pwsh
         run: |
@@ -105,6 +123,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target
       # Off unless the repository variable MACOS_NOTARIZE is "true": the app is ad-hoc signed without it. Turned on, a
       # missing secret stops the build.
       - name: Load the Developer ID certificate and notary key
@@ -166,6 +188,10 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: notices
+          path: target
       - name: Build in Arch Linux and verify the pacman package
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo -e BUILD_NUMBER archlinux:base-devel bash -euc '
@@ -197,6 +223,7 @@ jobs:
       - uses: actions/download-artifact@v8
         with:
           path: target/installer
+          pattern: '!notices'
           merge-multiple: true
       - name: Add the extension and skill, compare everything with this commit and write checksums
         run: |

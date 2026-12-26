@@ -1,0 +1,16 @@
+Second Media Brain — third-party notices
+
+These terms cover the listed dependencies, not Second Media Brain itself.
+This inventory covers all desktop targets; some crates only apply to one system.
+The source for each crate, including MPL-covered files, is available at the URL listed.
+The Linux build optionally uses the system libmpv, distributed separately by your OS.
+
+{{#each licenses}}
+{{name}} ({{id}})
+{{#each used_by}}
+  {{crate.name}} {{crate.version}} — https://crates.io/crates/{{crate.name}}/{{crate.version}}
+{{/each}}
+
+{{{text}}}
+
+{{/each}}

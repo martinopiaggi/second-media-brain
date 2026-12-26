@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Per-user installer: no administrator rights, installs to %LOCALAPPDATA%\Programs\Second Media Brain.
-     Built by build-installer.ps1, which passes Version, ExePath and IconPath. Windows compares only the first three
+     Built by build-installer.ps1, which passes Version, ExePath, NoticePath and IconPath. Windows compares only the first three
      version fields, so Version is major.minor.build: the third field is the build number, not Cargo's patch. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Second Media Brain" Manufacturer="Second Media Brain" Version="$(Version)"
@@ -38,6 +38,7 @@
                   Description="Images, GIFs, videos and saved posts" WorkingDirectory="INSTALLFOLDER"
                   Advertise="no" />
       </File>
+      <File Id="ThirdPartyNotices" Source="$(NoticePath)" Name="NOTICE.txt" />
       <RegistryValue Root="HKCU" Key="Software\Second Media Brain" Name="Installed" Type="integer" Value="1" KeyPath="yes" />
       <!-- Folders in the user profile are not cleaned up on their own (ICE64). Only empty folders go, so a
            Programs folder other apps share survives. -->
