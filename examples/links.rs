@@ -31,7 +31,7 @@ fn main() -> anyhow::Result<()> {
                 tile.media_url.as_deref().unwrap_or("")
             );
         }
-        if let Some(error) = done.error {
+        for error in done.errors {
             println!("  error: {error}");
         }
     }

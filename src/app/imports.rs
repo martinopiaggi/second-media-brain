@@ -1,5 +1,10 @@
-use std::{collections::HashSet, path::PathBuf};
+use std::{
+    collections::HashSet,
+    fs, io,
+    path::{Path, PathBuf},
+};
 
+use anyhow::bail;
 use futures::{StreamExt, channel::mpsc};
 use gpui::{AppContext, ClipboardEntry, Context, Image};
 use second_media_brain::{
@@ -96,7 +101,7 @@ impl Gallery {
                     progress.finished += 1;
                     progress.added += done.added.len();
                     progress.skipped += done.skipped;
-                    progress.failures.extend(done.error.map(|err| format!("{}: {err}", done.label)));
+                    progress.failures.extend(done.errors.iter().map(|err| format!("{}: {err}", done.label)));
                     this.finish_import(done.added, progress.status(), cx);
                 });
                 if updated.is_err() {
@@ -125,7 +130,7 @@ impl Gallery {
         });
     }
 
-    /// Copies pictures, GIFs and videos into the open folder, as items; other files are refused.
+    /// Copies pictures, GIFs and videos into the open folder, as items; anything else is refused, and said so.
     pub(super) fn import(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
         let folder = self.open_folder();
         self.import_into(paths, folder, cx);
@@ -133,19 +138,18 @@ impl Gallery {
 
     /// Imports files into `folder`, whichever folder is on screen: a floating board takes them into its own.
     pub(super) fn import_into(&mut self, paths: Vec<PathBuf>, folder: Option<String>, cx: &mut Context<Self>) {
-        let files: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_file()).collect();
-        if files.is_empty() {
+        if paths.is_empty() {
             self.status = "Only files can be imported".into();
             cx.notify();
             return;
         }
-        self.status = format!("Importing {}…", plural(files.len())).into();
+        self.status = format!("Importing {}…", plural(paths.len())).into();
         cx.notify();
         self.import_local(cx, move |store| {
-            let mut progress = Progress { total: files.len(), finished: files.len(), ..Progress::default() };
+            let mut progress = Progress { total: paths.len(), finished: paths.len(), ..Progress::default() };
             let mut added = Vec::new();
-            for path in files {
-                match store.import(&path, folder.as_deref()) {
+            for path in paths {
+                match require_file(&path).and_then(|()| store.import(&path, folder.as_deref())) {
                     Ok(Some(tile)) => added.push(tile),
                     Ok(None) => progress.skipped += 1,
                     Err(err) => progress.failures.push(format!("{}: {err:#}", path.display())),
@@ -193,6 +197,59 @@ impl Gallery {
     }
 }
 
+/// Says what a path that can't be imported is instead of a file. It reads the disk, which can be slow or far away.
+fn require_file(path: &Path) -> anyhow::Result<()> {
+    match fs::metadata(path) {
+        Ok(found) if found.is_file() => Ok(()),
+        Ok(found) if found.is_dir() => bail!("folders can't be imported, only the files in them"),
+        Ok(_) => bail!("not a file"),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => bail!("it isn't there any more"),
+        Err(err) => Err(err.into()),
+    }
+}
+
 fn links_count(count: usize) -> String {
     if count == 1 { "1 link".into() } else { format!("{count} links") }
+}
+
+#[cfg(test)]
+mod tests {
+    use gpui::TestAppContext;
+    use second_media_brain::catalog;
+
+    use crate::app::{Root, tests::color_pictures};
+
+    #[gpui::test]
+    fn a_mixed_drop_accounts_for_every_path(cx: &mut TestAppContext) {
+        let library = color_pictures(&[("Blue", [0, 0, 255])]);
+        let dropped = tempfile::tempdir().unwrap();
+        let path = |name: &str| dropped.path().join(name);
+        image::RgbImage::from_pixel(4, 3, image::Rgb([9, 9, 9])).save(path("good.png")).unwrap();
+        std::fs::write(path("notes.txt"), b"words").unwrap();
+        std::fs::create_dir(path("folder")).unwrap();
+        let catalog = catalog::load(library.path(), None);
+        let (root, cx) = cx.add_window_view(|window, cx| Root::new(Some(catalog), window, cx));
+        let gallery = root.read_with(cx, |root, _| root.gallery.clone()).unwrap();
+
+        let paths = ["folder", "missing.png", "good.png", "notes.txt"].map(path).to_vec();
+        gallery.update(cx, |gallery, cx| {
+            gallery.import(paths, cx);
+            assert_eq!(gallery.status.as_ref(), "Importing 4 items\u{2026}");
+        });
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            assert_eq!(gallery.tiles.len(), 2);
+            let status = gallery.status.as_ref();
+            assert!(status.starts_with("Imported 1 item; 3 failed, first: "), "{status}");
+            assert!(status.ends_with("folder: folders can't be imported, only the files in them"), "{status}");
+        });
+
+        gallery.update(cx, |gallery, cx| gallery.import(vec![path("missing.png")], cx));
+        cx.run_until_parked();
+        gallery.read_with(cx, |gallery, _| {
+            let status = gallery.status.as_ref();
+            assert!(status.starts_with("Imported 0 items; failed: "), "{status}");
+            assert!(status.ends_with("missing.png: it isn't there any more"), "{status}");
+        });
+    }
 }

@@ -404,7 +404,7 @@ impl Jobs {
         let Some(job) = jobs.iter_mut().find(|job| job.id == id) else { return };
         job.imported += done.added.len();
         job.skipped += done.skipped;
-        job.errors.extend(done.error.clone());
+        job.errors.extend(done.errors.iter().cloned());
         job.finished = true;
     }
 
@@ -693,6 +693,26 @@ mod tests {
         assert_eq!(running.add(json!({ "text": "a note" })).0, 400);
         assert_eq!(running.add(json!({ "url": "ftp://example.com/file.png" })).0, 400);
         assert!(matches!(running.shown.try_recv(), Err(mpsc::TryRecvError::Empty)));
+    }
+
+    #[test]
+    fn a_job_that_only_partly_worked_says_what_failed() {
+        let library = tempfile::tempdir().unwrap();
+        let picture =
+            NewItem { name: "One".into(), ext: "png".into(), media: Some(Media::Bytes(png())), ..NewItem::default() };
+        let tile = Store::open(library.path()).add(picture, None).unwrap().unwrap();
+        let jobs = Jobs::default();
+        let id = jobs.start();
+        let errors = vec!["2 of 3: HTTP 404".to_string(), "3 of 3: the file isn't a video".to_string()];
+        jobs.record(&id, &Done { at: 0, label: "X post 7".into(), added: vec![tile], skipped: 0, errors });
+        let job = jobs.find(&id, Job::json).unwrap();
+        assert_eq!(
+            job,
+            json!({
+                "id": id, "status": "done", "imported": 1, "skipped": 0, "failed": 2,
+                "errors": ["2 of 3: HTTP 404", "3 of 3: the file isn't a video"]
+            })
+        );
     }
 
     #[test]

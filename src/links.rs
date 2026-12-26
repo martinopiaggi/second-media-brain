@@ -6,7 +6,7 @@ use std::{
     fs,
     io::Read,
     path::PathBuf,
-    sync::{LazyLock, Mutex, PoisonError},
+    sync::{Condvar, LazyLock, Mutex, MutexGuard, PoisonError},
     thread::{self, JoinHandle},
     time::Duration,
 };
@@ -28,6 +28,10 @@ const JSON_BYTES: u64 = 2_000_000;
 const PICTURE_BYTES: u64 = 100 << 20;
 const VIDEO_BYTES: u64 = 1 << 30;
 const AT_ONCE: usize = 3;
+/// Enough of a file's start to tell its format: an MPEG transport stream repeats its mark after 188 bytes.
+const HEAD_BYTES: u64 = 512;
+const EMBED_API: &str = "https://cdn.syndication.twimg.com";
+const FX_API: &str = "https://api.fxtwitter.com";
 
 static POST: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(
@@ -88,8 +92,8 @@ pub struct Done {
     pub added: Vec<Tile>,
     /// Media already in the library, left alone.
     pub skipped: usize,
-    /// Why it failed: the label isn't in it.
-    pub error: Option<String>,
+    /// Why it failed, once for each of a post's attachments that did, beside whatever was added. The label isn't in it.
+    pub errors: Vec<String>,
 }
 
 /// Where an import goes, and what the person importing added to it.
@@ -124,12 +128,15 @@ pub fn start(
     thread::Builder::new().name("import-links".into()).spawn(move || {
         let queue = Mutex::new(targets.into_iter().enumerate().collect::<VecDeque<_>>());
         let store = Store::open(&import.root);
-        let known = Mutex::new(std::mem::take(&mut import.known));
-        let importer = Importer { agent: agent(), store, known, import };
+        let claims = Claims::new(std::mem::take(&mut import.known));
+        let importer =
+            Importer { agent: agent(), store, claims, import, embed_api: EMBED_API.into(), fx_api: FX_API.into() };
+        // A call of its own, so the queue is unlocked again before the download starts.
+        let next = || queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front();
         thread::scope(|scope| {
             for _ in 0..AT_ONCE {
                 scope.spawn(|| {
-                    while let Some((at, target)) = queue.lock().unwrap_or_else(PoisonError::into_inner).pop_front() {
+                    while let Some((at, target)) = next() {
                         deliver(importer.import(at, &target));
                     }
                 });
@@ -138,33 +145,81 @@ pub fn start(
     })
 }
 
+/// The media addresses this import leaves alone: those in the library, and those another of its threads is fetching.
+struct Claims {
+    addresses: Mutex<Addresses>,
+    settled: Condvar,
+}
+
+struct Addresses {
+    known: HashSet<String>,
+    fetching: HashSet<String>,
+}
+
+/// The right to fetch one address. Dropping it lets the address be tried again, unless it was kept.
+struct Claim<'a> {
+    claims: &'a Claims,
+    url: String,
+}
+
+impl Claims {
+    fn new(known: HashSet<String>) -> Self {
+        Self { addresses: Mutex::new(Addresses { known, fetching: HashSet::new() }), settled: Condvar::new() }
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Addresses> {
+        self.addresses.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// None when the library has the address. One being fetched is waited for, since that can still fail. A thread
+    /// holds one claim at a time, so two never wait for each other.
+    fn claim(&self, url: &str) -> Option<Claim<'_>> {
+        let mut addresses = self
+            .settled
+            .wait_while(self.lock(), |addresses| addresses.fetching.contains(url))
+            .unwrap_or_else(PoisonError::into_inner);
+        if addresses.known.contains(url) {
+            return None;
+        }
+        addresses.fetching.insert(url.to_string());
+        Some(Claim { claims: self, url: url.to_string() })
+    }
+}
+
+impl Claim<'_> {
+    /// The library has it now.
+    fn keep(self) {
+        self.claims.lock().known.insert(self.url.clone());
+    }
+}
+
+impl Drop for Claim<'_> {
+    fn drop(&mut self) {
+        self.claims.lock().fetching.remove(&self.url);
+        self.claims.settled.notify_all();
+    }
+}
+
 struct Importer {
     agent: ureq::Agent,
     store: Store,
-    known: Mutex<HashSet<String>>,
+    claims: Claims,
     import: Import,
+    embed_api: String,
+    fx_api: String,
 }
 
 impl Importer {
     fn import(&self, at: usize, target: &Target) -> Done {
-        let mut done = Done { at, label: target.label(), added: Vec::new(), skipped: 0, error: None };
+        let mut done = Done { at, label: target.label(), added: Vec::new(), skipped: 0, errors: Vec::new() };
         let found = match target {
             Target::Post(id) => self.post(id, &mut done),
-            Target::Link(url) => self.link(url, &mut done).or_else(|err| {
-                // The first address's failure is the one to report: the others only stand in for it.
-                let fallback = self.import.fallbacks.iter().find_map(|url| self.link(url, &mut done).ok());
-                fallback.ok_or(err)
-            }),
+            Target::Link(url) => self.link(url, &mut done),
         };
         if let Err(err) = found {
-            done.error = Some(format!("{err:#}"));
+            done.errors.push(format!("{err:#}"));
         }
         done
-    }
-
-    /// Claims a media address for this import: false when the library or another import already has it.
-    fn claim(&self, media_url: &str) -> bool {
-        self.known.lock().unwrap_or_else(PoisonError::into_inner).insert(media_url.to_string())
     }
 
     fn add(&self, item: NewItem, done: &mut Done) -> anyhow::Result<()> {
@@ -181,89 +236,118 @@ impl Importer {
         self.import.name.clone().unwrap_or(found)
     }
 
-    /// A post's photos, GIFs and videos, one item each.
+    /// A post's photos, GIFs and videos, one item each. One that fails doesn't keep the others out.
     fn post(&self, id: &str, done: &mut Done) -> anyhow::Result<()> {
         let post = self.fetch_post(id)?;
         if post.media.is_empty() {
             bail!("the post has no pictures or videos");
         }
+        let count = post.media.len();
+        for (at, media) in post.media.iter().enumerate() {
+            if let Err(err) = self.attachment(&post, at, media, done) {
+                let which = if count > 1 { format!("{} of {count}: ", at + 1) } else { String::new() };
+                done.errors.push(format!("{which}{err:#}"));
+            }
+        }
+        Ok(())
+    }
+
+    fn attachment(&self, post: &Post, at: usize, media: &Attachment, done: &mut Done) -> anyhow::Result<()> {
+        let url = media.url.as_deref().context("X gave no address for this picture or video")?;
+        let Some(claim) = self.claims.claim(url) else {
+            done.skipped += 1;
+            return Ok(());
+        };
         let title = self.named(post.title());
-        let item = |name: String| NewItem {
-            name,
+        let base = NewItem {
+            name: if post.media.len() > 1 { format!("{title} ({})", at + 1) } else { title },
             source: "x",
             url: Some(post.url.clone()),
+            media_url: Some(url.to_string()),
             author: post.author.clone(),
             author_handle: post.handle.clone(),
             author_avatar: post.avatar.clone(),
             text: Some(post.text.clone()).filter(|text| !text.is_empty()),
             posted: post.posted,
+            width: media.width,
+            height: media.height,
             ..NewItem::default()
         };
-        let several = post.media.len() > 1;
-        for (at, media) in post.media.iter().enumerate() {
-            if !self.claim(&media.url) {
-                done.skipped += 1;
-                continue;
+        let new = match media.kind {
+            Attached::Photo => {
+                let photo = |url: &str| {
+                    let mut response = self.get(url, "*/*")?;
+                    anyhow::Ok((read_picture(&mut response)?, content_type(&response)))
+                };
+                let (bytes, mime) = photo(url).or_else(|err| media.fallback.as_deref().map_or(Err(err), photo))?;
+                let ext = ext_from_mime(&mime).unwrap_or("jpg").to_string();
+                NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base }
             }
-            let name = if several { format!("{title} ({})", at + 1) } else { title.clone() };
-            let base =
-                NewItem { media_url: Some(media.url.clone()), width: media.width, height: media.height, ..item(name) };
-            let new = match media.kind {
-                Attached::Photo => {
-                    let (bytes, mime) = self.download(&media.url, PICTURE_BYTES).or_else(|err| {
-                        media.fallback.as_deref().map_or(Err(err), |url| self.download(url, PICTURE_BYTES))
-                    })?;
-                    let ext = ext_from_mime(&mime).unwrap_or("jpg").to_string();
-                    NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base }
-                }
-                Attached::Gif | Attached::Video => {
-                    let file = self.save_video(&media.url, None)?;
-                    NewItem {
-                        kind: Some(if media.kind == Attached::Gif { "gif" } else { "video" }),
-                        media: Some(Media::Download(file)),
-                        ext: "mp4".into(),
-                        mime: Some("video/mp4".into()),
-                        duration: media.duration,
-                        ..base
-                    }
-                }
-            };
-            self.add(new, done)?;
-        }
+            Attached::Gif | Attached::Video => NewItem {
+                kind: Some(if media.kind == Attached::Gif { "gif" } else { "video" }),
+                media: Some(Media::Download(self.save_video(self.get(url, "video/*,*/*")?, url)?)),
+                ext: "mp4".into(),
+                mime: Some("video/mp4".into()),
+                duration: media.duration,
+                ..base
+            },
+        };
+        self.add(new, done)?;
+        claim.keep();
         Ok(())
     }
 
     fn fetch_post(&self, id: &str) -> anyhow::Result<Post> {
-        let embed =
-            format!("https://cdn.syndication.twimg.com/tweet-result?id={id}&lang=en&token={}", syndication_token(id));
+        let embed = format!("{}/tweet-result?id={id}&lang=en&token={}", self.embed_api, syndication_token(id));
+        let mut incomplete = None;
         let first = match self.json(&embed) {
             Ok(json) if json["id_str"].is_string() && json["__typename"] != "TweetTombstone" => {
                 match Post::from_embed(&json) {
-                    Some(post) if !post.media.is_empty() => return Ok(post),
-                    _ => "unavailable".to_string(),
+                    Some(post) if post.complete() => return Ok(post),
+                    post => incomplete = post.filter(|post| !post.media.is_empty()),
                 }
+                "unavailable".to_string()
             }
             Ok(_) => "unavailable".to_string(),
             Err(err) => format!("{err:#}"),
         };
-        let second = match self.json(&format!("https://api.fxtwitter.com/status/{id}")) {
+        let second = match self.json(&format!("{}/status/{id}", self.fx_api)) {
             Ok(json) => match Post::from_fx(&json["tweet"]) {
-                Some(post) => return Ok(post),
-                None => json["message"].as_str().unwrap_or("no data").to_string(),
+                Some(post) if post.complete() || incomplete.is_none() => return Ok(post),
+                _ => json["message"].as_str().unwrap_or("no data").to_string(),
             },
             Err(err) => format!("{err:#}"),
         };
-        bail!("couldn't read the post (embed: {first}; fxtwitter: {second})")
+        // What the embed API did give is still worth having: the rest is reported as failed.
+        incomplete.with_context(|| format!("couldn't read the post (embed: {first}; fxtwitter: {second})"))
     }
 
-    /// A picture or a video by its address. Anything else, a page above all, is refused.
+    /// A picture or a video by its address, or by the first of the other addresses that works. What the library
+    /// refuses is final: another size of the same picture mustn't get in instead.
     fn link(&self, url: &str, done: &mut Done) -> anyhow::Result<()> {
+        // The first address's failure is the one to report: the others only stand in for it.
+        let mut failure = None;
+        for url in std::iter::once(url).chain(self.import.fallbacks.iter().map(String::as_str)) {
+            let Some(claim) = self.claims.claim(url) else {
+                done.skipped += 1;
+                return Ok(());
+            };
+            match self.fetch_link(url) {
+                Ok(item) => {
+                    self.add(item, done)?;
+                    claim.keep();
+                    return Ok(());
+                }
+                Err(err) => failure = failure.or(Some(err)),
+            }
+        }
+        failure.map_or(Ok(()), Err)
+    }
+
+    /// Downloads a picture or a video. Anything else, a page above all, is refused.
+    fn fetch_link(&self, url: &str) -> anyhow::Result<NewItem> {
         if Url::parse(url).is_err() {
             bail!("not a web address");
-        }
-        if !self.claim(url) {
-            done.skipped += 1;
-            return Ok(());
         }
         let referer = self.import.page.as_deref();
         let mut response = self.request(url, "image/*,video/*", referer)?;
@@ -279,18 +363,20 @@ impl Importer {
             ..NewItem::default()
         };
         if mime.starts_with("image/") {
-            let bytes = read_limited(&mut response, PICTURE_BYTES)?;
-            return self.add(NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base }, done);
+            let bytes = read_picture(&mut response)?;
+            return Ok(NewItem { media: Some(Media::Bytes(bytes)), ext, mime: Some(mime), ..base });
         }
         if mime.starts_with("video/") || (!mime.contains("html") && kind_of(&ext.to_ascii_lowercase()) == "video") {
-            drop(response);
-            let file = self.save_video(url, referer)?;
+            let file = self.save_video(response, url)?;
             let ext = if ext.is_empty() { "mp4".to_string() } else { ext };
             let mime = if mime.is_empty() { "video/mp4".to_string() } else { mime };
-            return self.add(
-                NewItem { kind: Some("video"), media: Some(Media::Download(file)), ext, mime: Some(mime), ..base },
-                done,
-            );
+            return Ok(NewItem {
+                kind: Some("video"),
+                media: Some(Media::Download(file)),
+                ext,
+                mime: Some(mime),
+                ..base
+            });
         }
         bail!("not a picture or a video ({})", if mime.is_empty() { "unknown type" } else { &mime })
     }
@@ -322,25 +408,45 @@ impl Importer {
         serde_json::from_slice(&bytes).with_context(|| format!("reading the answer from {url}"))
     }
 
-    fn download(&self, url: &str, limit: u64) -> anyhow::Result<(Vec<u8>, String)> {
-        let mut response = self.get(url, "*/*")?;
-        let mime = content_type(&response);
-        Ok((read_limited(&mut response, limit)?, mime))
-    }
-
-    /// Streams a video into a file beside the library's media, from where adding it moves it into place.
-    fn save_video(&self, url: &str, referer: Option<&str>) -> anyhow::Result<tempfile::NamedTempFile> {
-        let mut response = self.request(url, "video/*,*/*", referer)?;
+    /// Streams the answer into a file beside the library's media, from where adding it moves it into place. Its first
+    /// bytes must be a video's, whatever type the server gave it: an expired link can answer with a page.
+    fn save_video(
+        &self,
+        mut response: ureq::http::Response<ureq::Body>,
+        url: &str,
+    ) -> anyhow::Result<tempfile::NamedTempFile> {
+        let mut body = response.body_mut().as_reader().take(VIDEO_BYTES + 1);
+        let mut head = Vec::new();
+        body.by_ref().take(HEAD_BYTES).read_to_end(&mut head).with_context(|| format!("downloading {url}"))?;
+        if !is_video(&head) {
+            bail!("the file isn't a video, whatever {url} says");
+        }
         let dir = self.store.root().join("files");
         fs::create_dir_all(&dir).with_context(|| format!("creating {}", dir.display()))?;
         let mut file = tempfile::NamedTempFile::new_in(&dir)?;
-        let copied = std::io::copy(&mut response.body_mut().as_reader().take(VIDEO_BYTES + 1), &mut file)
-            .with_context(|| format!("downloading {url}"))?;
+        let copied =
+            std::io::copy(&mut head.as_slice().chain(body), &mut file).with_context(|| format!("downloading {url}"))?;
         if copied > VIDEO_BYTES {
             bail!("the video is larger than {} MB", VIDEO_BYTES >> 20);
         }
         Ok(file)
     }
+}
+
+/// Whether a file that starts with these bytes is a video, of the formats that are met on the web.
+fn is_video(head: &[u8]) -> bool {
+    let starts = |mark: &[u8]| head.starts_with(mark);
+    let at = |at: usize, mark: &[u8]| head.get(at..at + mark.len()) == Some(mark);
+    // MP4 and MOV; before `ftyp` was thought of, a MOV started with any of the others.
+    [b"ftyp", b"moov", b"mdat", b"wide", b"free", b"skip"].iter().any(|mark| at(4, *mark))
+        || starts(b"\x1a\x45\xdf\xa3") // WebM and MKV
+        || (starts(b"RIFF") && at(8, b"AVI "))
+        || starts(b"OggS")
+        || starts(b"FLV\x01")
+        || starts(b"\x30\x26\xb2\x75\x8e\x66\xcf\x11") // WMV
+        || starts(b"\x00\x00\x01\xba") // MPEG
+        || starts(b"\x00\x00\x01\xb3")
+        || (starts(b"G") && at(188, b"G")) // MPEG transport stream
 }
 
 fn agent() -> ureq::Agent {
@@ -372,6 +478,16 @@ fn read_limited(response: &mut ureq::http::Response<ureq::Body>, limit: u64) -> 
     Ok(bytes)
 }
 
+/// The whole picture, refused when the bytes aren't one, whatever type the server gave them.
+fn read_picture(response: &mut ureq::http::Response<ureq::Body>) -> anyhow::Result<Vec<u8>> {
+    let bytes = read_limited(response, PICTURE_BYTES)?;
+    // `ftyp` is HEIC, which the image crate doesn't know.
+    if image::guess_format(&bytes).is_err() && bytes.get(4..8) != Some(b"ftyp") {
+        bail!("the file isn't a picture, whatever its address says");
+    }
+    Ok(bytes)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Attached {
     Photo,
@@ -382,7 +498,8 @@ enum Attached {
 #[derive(Debug)]
 struct Attachment {
     kind: Attached,
-    url: String,
+    /// None when X lists it without an address that can be downloaded.
+    url: Option<String>,
     /// A photo's address at its usual size, for when the original won't come.
     fallback: Option<String>,
     width: Option<u32>,
@@ -391,11 +508,11 @@ struct Attachment {
 }
 
 impl Attachment {
-    fn photo(url: &str, width: Option<u32>, height: Option<u32>) -> Self {
+    fn photo(url: Option<&str>, width: Option<u32>, height: Option<u32>) -> Self {
         Self {
             kind: Attached::Photo,
-            url: original_photo(url),
-            fallback: Some(url.to_owned()),
+            url: url.map(original_photo),
+            fallback: url.map(str::to_owned),
             width,
             height,
             duration: None,
@@ -435,21 +552,20 @@ impl Post {
         };
         let media = details
             .iter()
-            .filter_map(|media| {
+            .map(|media| {
                 let width = number(&media["original_info"]["width"]);
                 let height = number(&media["original_info"]["height"]);
                 if media["type"] == "photo" {
-                    return Some(Attachment::photo(media["media_url_https"].as_str()?, width, height));
+                    return Attachment::photo(media["media_url_https"].as_str(), width, height);
                 }
-                let best = best_mp4(media["video_info"]["variants"].as_array()?)?;
-                Some(Attachment {
+                Attachment {
                     kind: if media["type"] == "animated_gif" { Attached::Gif } else { Attached::Video },
-                    url: best,
+                    url: media["video_info"]["variants"].as_array().and_then(|variants| best_mp4(variants)),
                     fallback: None,
                     width,
                     height,
                     duration: media["video_info"]["duration_millis"].as_f64().map(|millis| millis / 1000.),
-                })
+                }
             })
             .collect();
         let handle = json["user"]["screen_name"].as_str().map(str::to_string);
@@ -477,20 +593,20 @@ impl Post {
         };
         let media = all
             .iter()
-            .filter_map(|media| {
-                let url = media["url"].as_str()?;
+            .map(|media| {
+                let url = media["url"].as_str();
                 let (width, height) = (number(&media["width"]), number(&media["height"]));
                 if media["type"] == "photo" {
-                    return Some(Attachment::photo(url, width, height));
+                    return Attachment::photo(url, width, height);
                 }
-                Some(Attachment {
+                Attachment {
                     kind: if media["type"] == "gif" { Attached::Gif } else { Attached::Video },
-                    url: url.to_owned(),
+                    url: url.map(str::to_owned),
                     fallback: None,
                     width,
                     height,
                     duration: media["duration"].as_f64().filter(|seconds| *seconds > 0.),
-                })
+                }
             })
             .collect();
         let handle = tweet["author"]["screen_name"].as_str().map(str::to_string);
@@ -507,6 +623,11 @@ impl Post {
             handle,
             media,
         })
+    }
+
+    /// Whether it has media, all of it with an address.
+    fn complete(&self) -> bool {
+        !self.media.is_empty() && self.media.iter().all(|media| media.url.is_some())
     }
 
     /// The text without its links, shortened; a post without words is named after its author.
@@ -687,7 +808,287 @@ pub fn ext_from_mime(mime: &str) -> Option<&'static str> {
 
 #[cfg(test)]
 mod tests {
+    use std::{io::Write, sync::Arc};
+
+    use tiny_http::{Header, Response};
+
     use super::*;
+    use crate::catalog;
+
+    const MP4: &[u8] = include_bytes!("../tests/fixtures/red.mp4");
+    const PAGE: &[u8] = b"<html>expired</html>";
+
+    type Answer = (u16, &'static str, Vec<u8>);
+
+    /// A website on a free port, which can answer several requests at once, and the paths asked of it so far. The
+    /// answer depends on the path and on how many times it was asked before.
+    fn site(answer: impl Fn(&str, usize) -> Answer + Send + Sync + 'static) -> (String, Arc<Mutex<Vec<String>>>) {
+        let http = tiny_http::Server::http("127.0.0.1:0").unwrap();
+        let site = format!("http://127.0.0.1:{}", http.server_addr().to_ip().unwrap().port());
+        let asked = Arc::new(Mutex::new(Vec::new()));
+        let (seen, answer) = (asked.clone(), Arc::new(answer));
+        thread::spawn(move || {
+            for request in http.incoming_requests() {
+                let path = request.url().split('?').next().unwrap().to_string();
+                let before = {
+                    let mut seen = seen.lock().unwrap();
+                    seen.push(path.clone());
+                    seen.iter().filter(|have| **have == path).count() - 1
+                };
+                let answer = answer.clone();
+                thread::spawn(move || {
+                    let (status, kind, body) = answer(&path, before);
+                    let response = Response::from_data(body)
+                        .with_status_code(status)
+                        .with_header(Header::from_bytes("content-type", kind).unwrap());
+                    let _ = request.respond(response);
+                });
+            }
+        });
+        (site, asked)
+    }
+
+    fn png(shade: u8) -> Vec<u8> {
+        let mut png = Vec::new();
+        image::RgbImage::from_pixel(6, 4, image::Rgb([shade, 0, 0]))
+            .write_with_encoder(image::codecs::png::PngEncoder::new(&mut png))
+            .unwrap();
+        png
+    }
+
+    fn library() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        crate::store::create_library(dir.path()).unwrap();
+        dir
+    }
+
+    /// Imports the addresses as a paste does. The results come in the order they were done.
+    fn import(library: &tempfile::TempDir, urls: &[String], import: Import) -> Vec<Done> {
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let targets = urls.iter().cloned().map(Target::Link).collect();
+        let import = Import { root: library.path().to_path_buf(), ..import };
+        start(targets, import, move |done| sender.send(done).unwrap()).unwrap().join().unwrap();
+        receiver.iter().collect()
+    }
+
+    /// An importer whose X is the site.
+    fn importer(library: &tempfile::TempDir, site: &str) -> Importer {
+        Importer {
+            agent: agent(),
+            store: Store::open(library.path()),
+            claims: Claims::new(HashSet::new()),
+            import: Import::default(),
+            embed_api: format!("{site}/embed"),
+            fx_api: format!("{site}/fx"),
+        }
+    }
+
+    fn files(library: &tempfile::TempDir) -> Vec<String> {
+        let mut names: Vec<String> = fs::read_dir(library.path().join("files"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_video_is_saved_from_the_one_answer_that_was_checked() {
+        let (site, asked) = site(|_, before| match before {
+            0 => (200, "video/mp4", MP4.to_vec()),
+            _ => (200, "text/html", PAGE.to_vec()),
+        });
+        let library = library();
+        let done = import(&library, &[format!("{site}/sample.mp4")], Import::default()).remove(0);
+        assert_eq!((done.added.len(), done.errors), (1, vec![]));
+        assert_eq!(*asked.lock().unwrap(), ["/sample.mp4"]);
+        assert_eq!(done.added[0].kind, "video");
+        assert_eq!(fs::read(library.path().join("files/sample.mp4")).unwrap(), MP4);
+    }
+
+    #[test]
+    fn a_page_sent_as_a_video_or_a_picture_leaves_nothing_behind() {
+        let (site, _) = site(|path, _| match path {
+            "/video.mp4" => (200, "video/mp4", PAGE.to_vec()),
+            "/untyped.mp4" => (200, "application/octet-stream", PAGE.to_vec()),
+            "/empty.mp4" => (200, "video/mp4", Vec::new()),
+            _ => (200, "image/png", PAGE.to_vec()),
+        });
+        let library = library();
+        let urls = ["video.mp4", "untyped.mp4", "empty.mp4", "picture.png"].map(|name| format!("{site}/{name}"));
+        let mut done = import(&library, &urls, Import::default());
+        done.sort_by_key(|done| done.at);
+        for (done, kind) in done.iter().zip(["a video", "a video", "a video", "a picture"]) {
+            assert_eq!((done.added.len(), done.skipped, done.errors.len()), (0, 0, 1), "{}", done.label);
+            assert!(done.errors[0].contains(&format!("isn't {kind}")), "{:?}", done.errors);
+        }
+        assert!(files(&library).is_empty());
+        assert!(catalog::load(library.path(), None).unwrap().tiles.is_empty());
+    }
+
+    #[test]
+    fn a_video_cut_short_is_a_failure() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/cut.mp4", listener.local_addr().unwrap());
+        thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0; 4096]);
+            let length = MP4.len();
+            write!(stream, "HTTP/1.1 200 OK\r\ncontent-type: video/mp4\r\ncontent-length: {length}\r\n\r\n").unwrap();
+            stream.write_all(&MP4[..length - 100]).unwrap();
+        });
+        let library = library();
+        let done = import(&library, &[url], Import::default()).remove(0);
+        assert_eq!((done.added.len(), done.errors.len()), (0, 1));
+        assert!(files(&library).is_empty());
+    }
+
+    #[test]
+    fn video_formats_are_told_by_their_first_bytes() {
+        let mut stream = vec![0; 200];
+        (stream[0], stream[188]) = (b'G', b'G');
+        let videos: [&[u8]; 6] =
+            [MP4, b"\0\0\0\x08wide\0\0", b"\x1a\x45\xdf\xa3\x01", b"RIFF\0\0\0\0AVI LIST", b"OggS\0", &stream];
+        assert!(videos.iter().all(|head| is_video(head)));
+        let others: [&[u8]; 6] = [b"", b"ftyp", PAGE, b"#EXTM3U\n", b"{\"error\":1}", b"RIFF\0\0\0\0WEBPVP8 "];
+        assert!(others.iter().all(|head| !is_video(head)));
+    }
+
+    #[test]
+    fn a_slow_link_does_not_hold_up_the_others() {
+        let (release, released) = std::sync::mpsc::channel();
+        let (release, released) = (Mutex::new(release), Mutex::new(released));
+        let (site, _) = site(move |path, _| {
+            if path == "/slow.png" {
+                // Answered only once the fast one has been asked for.
+                let waited = released.lock().unwrap().recv_timeout(Duration::from_secs(5));
+                return (if waited.is_ok() { 200 } else { 504 }, "image/png", png(1));
+            }
+            release.lock().unwrap().send(()).unwrap();
+            (200, "image/png", png(2))
+        });
+        let done = import(&library(), &[format!("{site}/slow.png"), format!("{site}/fast.png")], Import::default());
+        assert!(done.iter().all(|done| done.errors.is_empty() && done.added.len() == 1));
+    }
+
+    #[test]
+    fn a_repeated_link_waits_for_the_first_and_stands_in_when_it_fails() {
+        let slow = Duration::from_millis(200);
+        let (site, asked) = site(move |path, before| {
+            thread::sleep(slow);
+            let status = if path == "/flaky.png" && before == 0 { 500 } else { 200 };
+            (status, "image/png", png(1))
+        });
+        let good = format!("{site}/good.png");
+        let done = import(&library(), &[good.clone(), good], Import::default());
+        let count = |done: &[Done]| {
+            let sum = |of: fn(&Done) -> usize| done.iter().map(of).sum::<usize>();
+            (sum(|done| done.added.len()), sum(|done| done.skipped), sum(|done| done.errors.len()))
+        };
+        assert_eq!(count(&done), (1, 1, 0));
+        assert_eq!(*asked.lock().unwrap(), ["/good.png"], "downloaded once");
+
+        let flaky = format!("{site}/flaky.png");
+        let done = import(&library(), &[flaky.clone(), flaky.clone(), flaky], Import::default());
+        assert_eq!(count(&done), (1, 1, 1), "a failure isn't media the library has");
+    }
+
+    #[test]
+    fn a_failed_link_repeated_among_its_fallbacks_is_still_a_failure() {
+        let (site, _) = site(|_, _| (404, "text/plain", Vec::new()));
+        let url = format!("{site}/gone.png");
+        let fallbacks = vec![url.clone()];
+        let done = import(&library(), &[url], Import { fallbacks, ..Import::default() }).remove(0);
+        assert_eq!((done.added.len(), done.skipped, done.errors.len()), (0, 0, 1));
+    }
+
+    #[test]
+    fn what_the_library_refuses_is_not_replaced_by_a_fallback() {
+        let (site, asked) = site(|_, _| (200, "image/png", png(1)));
+        let library = library();
+        // Metadata can't be written, so nothing can be added.
+        fs::remove_dir_all(library.path().join("metadata")).unwrap();
+        fs::write(library.path().join("metadata"), b"").unwrap();
+        let fallbacks = vec![format!("{site}/small.png")];
+        let done = import(&library, &[format!("{site}/big.png")], Import { fallbacks, ..Import::default() }).remove(0);
+        assert_eq!((done.added.len(), done.errors.len()), (0, 1));
+        assert_eq!(*asked.lock().unwrap(), ["/big.png"]);
+    }
+
+    /// What X's embed API says of a post with these attachments: videos by their address, or none, and photos.
+    fn embed(media: &[(&str, Option<String>)]) -> Vec<u8> {
+        let details: Vec<Value> = media
+            .iter()
+            .map(|(kind, url)| match *kind {
+                "photo" => serde_json::json!({ "type": "photo", "media_url_https": url }),
+                kind => {
+                    let variant = url.iter().map(|url| serde_json::json!({ "content_type": "video/mp4", "url": url }));
+                    serde_json::json!({ "type": kind, "video_info": { "variants": variant.collect::<Vec<_>>() } })
+                }
+            })
+            .collect();
+        serde_json::json!({ "id_str": "7", "text": "Post", "mediaDetails": details }).to_string().into_bytes()
+    }
+
+    #[test]
+    fn a_post_brings_what_it_can_and_reports_every_attachment_that_failed() {
+        let address = Arc::new(Mutex::new(String::new()));
+        let host = address.clone();
+        let (site, asked) = site(move |path, _| {
+            let media = |name: &str| Some(format!("{}/{name}", host.lock().unwrap()));
+            match path {
+                "/embed/tweet-result" => {
+                    let media = [
+                        ("video", media("page.mp4")),
+                        ("photo", media("gone.jpg")),
+                        ("photo", media("page.jpg")),
+                        ("video", None),
+                        ("photo", media("good.png")),
+                        ("animated_gif", media("good.mp4")),
+                    ];
+                    (200, "application/json", embed(&media))
+                }
+                "/good.png" => (200, "image/png", png(1)),
+                "/good.mp4" => (200, "video/mp4", MP4.to_vec()),
+                "/page.mp4" => (200, "video/mp4", PAGE.to_vec()),
+                "/page.jpg" => (200, "text/html", PAGE.to_vec()),
+                _ => (404, "text/plain", Vec::new()),
+            }
+        });
+        *address.lock().unwrap() = site.clone();
+        let library = library();
+        let importer = importer(&library, &site);
+        let done = importer.import(0, &Target::Post("7".into()));
+        let added: Vec<_> = done.added.iter().map(|tile| (tile.name.as_str(), tile.kind.as_str())).collect();
+        assert_eq!(added, [("Post (5)", "image"), ("Post (6)", "gif")]);
+        let which: Vec<_> = done.errors.iter().map(|err| err.split(':').next().unwrap()).collect();
+        assert_eq!(which, ["1 of 6", "2 of 6", "3 of 6", "4 of 6"], "{:?}", done.errors);
+        assert_eq!(files(&library).len(), 2);
+        assert_eq!(asked.lock().unwrap().iter().filter(|path| *path == "/good.mp4").count(), 1);
+
+        let again = importer.import(0, &Target::Post("7".into()));
+        assert_eq!((again.added.len(), again.skipped, again.errors.len()), (0, 2, 4), "only the failures are retried");
+    }
+
+    #[test]
+    fn media_the_embed_api_leaves_out_come_from_fxtwitter() {
+        let address = Arc::new(Mutex::new(String::new()));
+        let host = address.clone();
+        let (site, _) = site(move |path, _| match path {
+            "/embed/tweet-result" => (200, "application/json", embed(&[("video", None)])),
+            "/fx/status/7" => {
+                let url = format!("{}/good.mp4", host.lock().unwrap());
+                let media = serde_json::json!({ "all": [{ "type": "video", "url": url }] });
+                let tweet = serde_json::json!({ "tweet": { "id": "7", "text": "Post", "media": media } });
+                (200, "application/json", tweet.to_string().into_bytes())
+            }
+            _ => (200, "video/mp4", MP4.to_vec()),
+        });
+        *address.lock().unwrap() = site.clone();
+        let library = library();
+        let done = importer(&library, &site).import(0, &Target::Post("7".into()));
+        assert_eq!((done.added.len(), done.errors), (1, vec![]));
+    }
 
     #[test]
     fn a_paste_becomes_posts_then_links_each_once() {
@@ -755,10 +1156,10 @@ mod tests {
         assert_eq!(post.avatar.as_deref(), Some("https://pbs.twimg.com/p/a_bigger.jpg"));
         assert_eq!(post.posted, Some(1709287200000));
         assert_eq!(post.media.len(), 2);
-        assert_eq!(post.media[0].url, "https://pbs.twimg.com/media/ABC?format=jpg&name=orig");
+        assert_eq!(post.media[0].url.as_deref(), Some("https://pbs.twimg.com/media/ABC?format=jpg&name=orig"));
         assert_eq!((post.media[0].width, post.media[0].height), (Some(1200), Some(800)));
         assert_eq!(post.media[1].kind, Attached::Video);
-        assert_eq!(post.media[1].url, "https://video.twimg.com/high.mp4");
+        assert_eq!(post.media[1].url.as_deref(), Some("https://video.twimg.com/high.mp4"));
         assert_eq!(post.media[1].duration, Some(4.5));
     }
 
