@@ -426,8 +426,11 @@ impl Gallery {
 
     // Views and queries.
 
+    /// Stays where it is when the board on screen can't be saved.
     pub(super) fn set_view(&mut self, view: View, cx: &mut Context<Self>) {
-        self.close_board(cx);
+        if !self.release_board(cx) {
+            return;
+        }
         if let View::Folder(id) = &view
             && let Some(at) = self.tree.find(id)
         {
@@ -765,6 +768,7 @@ impl Gallery {
                     self.folders.retain(|folder| !ids.contains(&folder.id));
                 }
                 self.refresh();
+                self.close_deleted_boards(cx);
             }
         }
         cx.notify();
@@ -907,9 +911,88 @@ impl Gallery {
             self.close_board(cx);
             return;
         }
-        if let Some(board) = self.board_for_view(Place::Gallery, cx) {
+        // A folder has one live board: two would save over each other. The one floating comes back instead.
+        if let Some((window, overlay)) = self.floating_for_view(cx) {
+            let board = overlay.read(cx).board.clone();
+            self.close_floating(window, &overlay, cx);
+            board.update(cx, |board, _| board.move_to(Place::Gallery));
+            self.attach_board(board, cx);
+        } else if let Some(board) = self.board_for_view(Place::Gallery, cx) {
             self.attach_board(board, cx);
         }
+    }
+
+    /// The floating boards whose windows are still open. One whose window is being updated can't be reached.
+    fn floating_boards(&self, cx: &mut Context<Self>) -> Vec<(AnyWindowHandle, Entity<overlay::Overlay>)> {
+        let overlay = |window: &AnyWindowHandle| {
+            let view = window.update(cx, |view, _, _| view.downcast::<overlay::Overlay>());
+            Some((*window, view.ok()?.ok()?))
+        };
+        self.floating.iter().filter_map(overlay).collect()
+    }
+
+    /// Every open board, docked or floating.
+    fn live_boards(&self, cx: &mut Context<Self>) -> Vec<Entity<Board>> {
+        let floating = self.floating_boards(cx);
+        self.board.iter().cloned().chain(floating.iter().map(|(_, overlay)| overlay.read(cx).board.clone())).collect()
+    }
+
+    /// The floating board of the folder on screen, unless several selected items would make a board of their own.
+    fn floating_for_view(&self, cx: &mut Context<Self>) -> Option<(AnyWindowHandle, Entity<overlay::Overlay>)> {
+        let folder = self.open_folder().filter(|_| self.selection.len() < 2)?;
+        self.floating_boards(cx)
+            .into_iter()
+            .find(|(_, overlay)| overlay.read(cx).board.read(cx).folder() == Some(folder.as_str()))
+    }
+
+    /// Closes a floating board's window without saving the board.
+    fn close_floating(&mut self, window: AnyWindowHandle, overlay: &Entity<overlay::Overlay>, cx: &mut Context<Self>) {
+        let look = overlay.read(cx).look().clone();
+        self.remember_float(look, cx);
+        self.floating.retain(|have| *have != window);
+        // It was open a moment ago: closing it can only find it closed.
+        let _ = window.update(cx, |_, window, _| window.remove_window());
+    }
+
+    /// Closes the boards of folders that are gone. Their layouts went with the folders, so nothing is saved.
+    fn close_deleted_boards(&mut self, cx: &mut Context<Self>) {
+        let gone = |board: &Entity<Board>, folders: &HashSet<String>, cx: &App| {
+            board.read(cx).folder().is_some_and(|id| !folders.contains(id))
+        };
+        if self.board.as_ref().is_some_and(|board| gone(board, &self.folder_ids, cx)) {
+            self.board = None;
+            self.board_events = None;
+            cx.notify();
+        }
+        for (window, overlay) in self.floating_boards(cx) {
+            if gone(&overlay.read(cx).board, &self.folder_ids, cx) {
+                self.close_floating(window, &overlay, cx);
+            }
+        }
+    }
+
+    /// Saves and closes every board, docked and floating, while the store is still the one they came from. When one
+    /// can't be saved they all stay open and this is false: leaving the library would lose its changes.
+    pub(super) fn finish_boards(&mut self, cx: &mut Context<Self>) -> bool {
+        let (floating, open) = (self.floating_boards(cx), cx.windows());
+        if self.floating.iter().any(|window| open.contains(window) && !floating.iter().any(|(have, _)| have == window))
+        {
+            self.status = "A floating board is busy; try again".into();
+            cx.notify();
+            return false;
+        }
+        let mut saved = true;
+        for board in self.live_boards(cx) {
+            saved &= self.save_board(&board, cx);
+        }
+        if !saved {
+            return false;
+        }
+        self.close_board(cx);
+        for (window, overlay) in floating {
+            self.close_floating(window, &overlay, cx);
+        }
+        true
     }
 
     /// Start with the selection when several items are selected, otherwise the folder on screen.
@@ -980,16 +1063,23 @@ impl Gallery {
 
     /// Moves the board on screen, or a new one, into a window of its own that floats over other programs.
     pub(super) fn float_board(&mut self, cx: &mut Context<Self>) {
-        let board = match self.board.take() {
+        self.status = SharedString::default();
+        let docked = self.board.take();
+        let was_docked = docked.is_some();
+        let board = match docked {
             Some(board) => {
                 self.board_events = None;
-                board.update(cx, |board, _| {
-                    board.flush(self);
-                    board.move_to(Place::Window);
-                });
+                // Changes that can't be saved now go along with the board.
+                self.save_board(&board, cx);
+                board.update(cx, |board, _| board.move_to(Place::Window));
                 board
             }
             None => {
+                if let Some((window, _)) = self.floating_for_view(cx) {
+                    let _ = window.update(cx, |_, window, _| window.activate_window());
+                    cx.notify();
+                    return;
+                }
                 let Some(board) = self.board_for_view(Place::Window, cx) else { return };
                 board
             }
@@ -1009,9 +1099,14 @@ impl Gallery {
                     Ok(window) => {
                         this.floating.retain(|have| have.update(cx, |_, _, _| ()).is_ok());
                         this.floating.push(window);
-                        this.status = SharedString::default();
                     }
-                    Err(err) => this.status = format!("Couldn't open a floating board: {err:#}").into(),
+                    Err(err) => {
+                        this.status = format!("Couldn't open a floating board: {err:#}").into();
+                        if was_docked {
+                            board.update(cx, |board, _| board.move_to(Place::Gallery));
+                            this.attach_board(board, cx);
+                        }
+                    }
                 }
                 cx.notify();
             });
@@ -1019,16 +1114,20 @@ impl Gallery {
         cx.notify();
     }
 
-    /// Takes a floating board back into this window, as it was left.
-    pub(super) fn dock_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) {
+    /// Takes a floating board back into this window, as it was left. False when the board already here can't be saved
+    /// and has to stay.
+    pub(super) fn dock_board(&mut self, board: Entity<Board>, cx: &mut Context<Self>) -> bool {
+        if !self.release_board(cx) {
+            return false;
+        }
         if let Some(folder) = board.read(cx).folder().map(str::to_owned)
             && self.query.view != View::Folder(folder.clone())
         {
             self.set_view(View::Folder(folder), cx);
         }
-        self.close_board(cx);
         board.update(cx, |board, _| board.move_to(Place::Gallery));
         self.attach_board(board, cx);
+        true
     }
 
     /// Says how to get clicks back from a floating board that lets them through, since it can't be clicked.
@@ -1077,10 +1176,28 @@ impl Gallery {
     }
 
     fn close_board(&mut self, cx: &mut Context<Self>) {
-        self.board_events = None;
-        let Some(board) = self.board.take() else { return };
-        board.update(cx, |board, _| board.flush(self));
+        self.release_board(cx);
+    }
+
+    /// Saves and closes the docked board. It stays open, and this is false, when it can't be saved.
+    fn release_board(&mut self, cx: &mut Context<Self>) -> bool {
+        let Some(board) = self.board.clone() else { return true };
+        let saved = self.save_board(&board, cx);
+        if saved {
+            self.board = None;
+            self.board_events = None;
+        }
+        saved
+    }
+
+    /// False when the board's changes couldn't be saved and are only on the board.
+    pub(super) fn save_board(&mut self, board: &Entity<Board>, cx: &mut Context<Self>) -> bool {
+        let saved = board.update(cx, |board, cx| {
+            cx.notify();
+            board.flush(self)
+        });
         cx.notify();
+        saved
     }
 
     // Files.

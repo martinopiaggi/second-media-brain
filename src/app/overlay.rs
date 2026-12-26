@@ -109,10 +109,7 @@ impl Overlay {
         ];
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            if let Some(this) = this.upgrade() {
-                this.update(cx, |this, cx| this.keep(cx));
-            }
-            true
+            this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.keep(cx)))
         });
         subscriptions
     }
@@ -213,16 +210,18 @@ impl Overlay {
         self.through
     }
 
-    /// Saves what moved on the board, and how the window was left for the next one.
-    fn keep(&mut self, cx: &mut Context<Self>) {
+    /// Saves what moved on the board, and how the window was left for the next one. False when the board couldn't be
+    /// saved: closing the window would lose the changes.
+    fn keep(&mut self, cx: &mut Context<Self>) -> bool {
         let look = self.look.clone();
-        let _ = self.gallery.update(cx, |gallery, cx| {
-            self.board.update(cx, |board, _| board.flush(gallery));
-            gallery.remember_float(look, cx);
-        });
+        self.gallery
+            .update(cx, |gallery, cx| {
+                gallery.remember_float(look, cx);
+                gallery.save_board(&self.board, cx)
+            })
+            .unwrap_or(true)
     }
 
-    #[cfg(test)]
     pub(super) fn look(&self) -> &Float {
         &self.look
     }
@@ -233,15 +232,21 @@ impl Overlay {
     }
 
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.keep(cx);
-        window.remove_window();
+        if self.keep(cx) {
+            window.remove_window();
+        }
     }
 
-    /// Puts the board back in the gallery's window, as it is now.
+    /// Puts the board back in the gallery's window, as it is now, even with changes that couldn't be saved.
     pub(super) fn dock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.keep(cx);
-        let _ = self.gallery.update(cx, |gallery, cx| gallery.dock_board(self.board.clone(), cx));
-        window.remove_window();
+        let docked = self.gallery.update(cx, |gallery, cx| gallery.dock_board(self.board.clone(), cx)).unwrap_or(true);
+        if docked {
+            window.remove_window();
+        } else {
+            self.problem = Some("Couldn't dock: the board in the gallery isn't saved".into());
+            cx.notify();
+        }
     }
 
     /// Files dropped on a folder's board go into the folder, and so onto the board.
@@ -306,7 +311,9 @@ impl Overlay {
         let opacity = format!("Background {:.0}%   [ / ]", self.look.opacity * 100.);
         let wide = width >= px(320.);
         let desktop = self.frame == Frame::DesktopMenu;
-        let title = self.problem.clone().unwrap_or_else(|| self.title.clone());
+        let problem = self.board.read(cx).save_error().or_else(|| self.problem.clone());
+        let color = if problem.is_some() { DANGER } else { DIM };
+        let title = problem.unwrap_or_else(|| self.title.clone());
         div()
             .id("overlay-bar")
             .absolute()
@@ -341,7 +348,7 @@ impl Overlay {
                         }),
                     )
                     .text_xs()
-                    .text_color(paint(if self.problem.is_some() { DANGER } else { DIM }))
+                    .text_color(paint(color))
                     .child(div().truncate().child(title)),
             )
             .when(wide, |bar| {
@@ -508,7 +515,9 @@ impl Overlay {
 
 impl Render for Overlay {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let chrome = !self.through && (window.is_window_hovered() || self.menu.is_some() || self.drag.is_some());
+        let unsaved = self.board.read(cx).save_error().is_some();
+        let chrome =
+            !self.through && (window.is_window_hovered() || self.menu.is_some() || self.drag.is_some() || unsaved);
         let bounds = self.frame.bounds(window);
         self.board.update(cx, |board, _| board.set_window_stage(bounds, chrome));
         let menu = self.menu_layer(bounds, cx);

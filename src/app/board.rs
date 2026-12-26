@@ -1,5 +1,7 @@
 mod controls;
 mod interaction;
+#[cfg(test)]
+mod persistence_tests;
 mod wobble;
 
 pub use interaction::Action;
@@ -7,14 +9,14 @@ use interaction::{Gesture, History, Tool};
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
 };
 
 use gpui::{
     Bounds, Context, CursorStyle, Entity, EventEmitter, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent,
-    ObjectFit, Pixels, Point, RenderImage, ScrollEvent, Subscription, WeakEntity, Window, div, img, prelude::*, px,
-    size,
+    ObjectFit, Pixels, Point, RenderImage, ScrollEvent, SharedString, Subscription, WeakEntity, Window, div, img,
+    prelude::*, px, size,
 };
 use second_media_brain::{
     catalog::Tile,
@@ -22,7 +24,7 @@ use second_media_brain::{
     layout::{self, LAYOUT_GAP, Layout, TileSize},
     thumbs::Level,
 };
-use second_media_brain_core::{Board as SavedBoard, BoardSpot as Spot, BoardView};
+use second_media_brain_core::{Board as SavedBoard, BoardSpot as Spot, BoardView, Library};
 
 use super::{
     Gallery, command,
@@ -151,7 +153,10 @@ pub struct Board {
     history: History,
     wobble: Option<wobble::Wobble>,
     warped: [Vec<Arc<RenderImage>>; 2],
+    /// Edits the library doesn't have yet. A failed save leaves them here for the next one.
     changed: bool,
+    /// Why the last save failed, until one succeeds.
+    save_error: Option<SharedString>,
     pub(super) persisted: Option<SavedBoard>,
     planned: bool,
     _subscriptions: Vec<Subscription>,
@@ -210,6 +215,7 @@ impl Board {
             wobble: None,
             warped: Default::default(),
             changed: false,
+            save_error: None,
             persisted: None,
             planned: false,
             _subscriptions: subscriptions,
@@ -224,6 +230,7 @@ impl Board {
         self.wobble = None;
         self.history = History::default();
         self.changed = false;
+        self.save_error = None;
         if let Some(layout) = &self.persisted {
             self.mode = Mode::parse(&layout.mode);
             self.spots = layout.spots.iter().map(|(id, spot)| (id.clone(), *spot)).collect();
@@ -325,17 +332,41 @@ impl Board {
         }
     }
 
-    pub(super) fn flush(&mut self, gallery: &mut Gallery) {
-        let Some(id) = self.folder.as_deref() else { return };
+    pub(super) fn is_changed(&self) -> bool {
+        self.changed
+    }
+
+    pub(super) fn save_error(&self) -> Option<SharedString> {
+        self.save_error.clone()
+    }
+
+    /// Writes the changes to the library. False when they are still only on this board, which must then stay open.
+    /// If the layout changed on disk meanwhile, the board takes it over once these changes are in a conflict copy.
+    pub(super) fn flush(&mut self, gallery: &mut Gallery) -> bool {
+        let Some(id) = self.folder.as_deref() else { return true };
         if !self.changed {
-            return;
+            return true;
         }
         let next = self.snapshot();
-        match gallery.store.write_board(id, self.persisted.as_ref(), &next) {
-            Ok(()) => self.persisted = Some(next),
-            Err(err) => gallery.status = format!("Couldn't save board: {err:#}").into(),
+        let Err(err) = gallery.store.write_board(id, self.persisted.as_ref(), &next) else {
+            self.persisted = Some(next);
+            self.changed = false;
+            if self.save_error.take().is_some() {
+                gallery.status = "Board saved".into();
+            }
+            return true;
+        };
+        let problem: SharedString = format!("Couldn't save board: {err:#}").into();
+        gallery.status = problem.clone();
+        if let Ok(disk) = gallery.store.read_board(id)
+            && disk != self.persisted
+            && has_conflict_copy(gallery.store.root(), id, &next)
+        {
+            self.load_layout(disk);
+            return true;
         }
-        self.changed = false;
+        self.save_error = Some(problem);
+        false
     }
 
     pub(super) fn boxes(&self) -> Vec<Spot> {
@@ -683,6 +714,16 @@ impl Render for Board {
             .child(self.tracker(cx))
             .when(self.show_selection, |board| board.child(self.palette(width, scale, cx)))
     }
+}
+
+/// Whether `draft` is safe in a conflict copy: the store's error alone doesn't tell a conflict from a failed write.
+fn has_conflict_copy(root: &Path, folder: &str, draft: &SavedBoard) -> bool {
+    let prefix = format!("{folder}.sync-conflict-");
+    Library::open(root).conflicts().unwrap_or_default().into_iter().any(|path| {
+        path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
+            && std::fs::read(&path)
+                .is_ok_and(|json| serde_json::from_slice(&json).is_ok_and(|kept: SavedBoard| kept == *draft))
+    })
 }
 
 /// An image's original and its longest side, when it has one.

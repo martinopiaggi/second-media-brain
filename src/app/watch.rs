@@ -5,7 +5,7 @@ use std::{
     time::Duration,
 };
 
-use gpui::{AppContext, Context, Entity, Window};
+use gpui::{AppContext, AsyncWindowContext, Context, Entity, WeakEntity, Window};
 use notify::{RecursiveMode, Watcher};
 use second_media_brain::{
     appearance::Appearance,
@@ -15,7 +15,7 @@ use second_media_brain::{
 };
 use second_media_brain_core::{Board as Layout, Library, is_appledouble};
 
-use super::{Gallery, board::Board, overlay::Overlay};
+use super::{Gallery, board::Board};
 
 pub(super) struct Watch {
     pending: Arc<Mutex<Batch>>,
@@ -101,6 +101,16 @@ struct Update {
     appearance: Option<Appearance>,
 }
 
+/// Updates the gallery in the window the task was spawned in. `WeakEntity::update_in` would pick whichever window
+/// drew the gallery's state last, and that can be a floating board's.
+pub(super) fn update_in_own_window<R>(
+    gallery: &WeakEntity<Gallery>,
+    cx: &mut AsyncWindowContext,
+    update: impl FnOnce(&mut Gallery, &mut Window, &mut Context<Gallery>) -> R,
+) -> anyhow::Result<R> {
+    cx.update(|window, cx| gallery.update(cx, |gallery, cx| update(gallery, window, cx)))?
+}
+
 impl Gallery {
     pub(super) fn watch_metadata(&mut self, window: &Window, cx: &mut Context<Self>) {
         let root = self.library_path();
@@ -136,7 +146,7 @@ impl Gallery {
                 if queued.lock().unwrap().empty() {
                     continue;
                 }
-                let state = this.update_in(cx, |gallery, window, cx| {
+                let state = update_in_own_window(&this, cx, |gallery, window, cx| {
                     if gallery.renaming.is_some() || gallery.inspector.read(cx).editing_metadata(window, cx) {
                         return None;
                     }
@@ -154,7 +164,7 @@ impl Gallery {
                 let path = root.clone();
                 let ids = boards.iter().map(|(_, id, _)| id.clone()).collect();
                 let result = cx.background_spawn(async move { batch.read(&path, ids) }).await;
-                let applied = this.update_in(cx, |gallery, window, cx| {
+                let applied = update_in_own_window(&this, cx, |gallery, window, cx| {
                     if gallery.store.root() != root {
                         return;
                     }
@@ -191,8 +201,9 @@ impl Gallery {
                         gallery.wear(window);
                         cx.notify();
                     }
-                    for ((board, _, before), layout) in boards.into_iter().zip(update.layouts) {
-                        if before == layout || board.read(cx).persisted != before {
+                    for ((board, id, before), layout) in boards.into_iter().zip(update.layouts) {
+                        // The board of a deleted folder is closed already.
+                        if gallery.folder(&id).is_none() || before == layout || board.read(cx).persisted != before {
                             continue;
                         }
                         if board.read(cx).is_dragging() {
@@ -200,8 +211,12 @@ impl Gallery {
                             continue;
                         }
                         board.update(cx, |board, cx| {
-                            board.flush(gallery);
-                            board.load_layout(layout);
+                            // Saving sorts out the conflict, or keeps the changes here until it can.
+                            if board.is_changed() {
+                                board.flush(gallery);
+                            } else {
+                                board.load_layout(layout);
+                            }
                             cx.notify();
                         });
                         cx.notify();
@@ -216,15 +231,7 @@ impl Gallery {
     }
 
     fn open_layouts(&self, cx: &mut Context<Self>) -> Vec<(Entity<Board>, String, Option<Layout>)> {
-        let mut boards: Vec<_> = self.board.iter().cloned().collect();
-        for window in &self.floating {
-            let _ = window.update(cx, |view, _, cx| {
-                if let Ok(overlay) = view.downcast::<Overlay>() {
-                    boards.push(overlay.read(cx).board.clone());
-                }
-            });
-        }
-        boards
+        self.live_boards(cx)
             .into_iter()
             .filter_map(|entity| {
                 let board = entity.read(cx);
@@ -306,9 +313,7 @@ impl Gallery {
         {
             self.close_viewer(cx);
         }
-        if self.board.as_ref().and_then(|b| b.read(cx).folder()).is_some_and(|id| !self.folder_ids.contains(id)) {
-            self.close_board(cx);
-        }
+        self.close_deleted_boards(cx);
         self.index_colors(cx);
         cx.notify();
         true
