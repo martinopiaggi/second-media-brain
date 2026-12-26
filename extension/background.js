@@ -1,4 +1,4 @@
-import { getConfig, save } from './lib.js';
+import { describeJob, getConfig, save } from './lib.js';
 
 const isHttp = (url) => /^https?:\/\//i.test(url || '');
 // Links worth a "Save" entry: files of pictures and videos, and X posts, whose media Second Media Brain downloads itself.
@@ -56,6 +56,10 @@ function notify(title, message) {
 const waiting = () => badge('…', '#5b8cff');
 
 function done(job) {
+  if (job.failed) {
+    badge('!', '#e03131');
+    return notify("Some of it couldn't be saved", `Save it again to retry the rest. ${describeJob(job)}`);
+  }
   if (job.imported) return badge('✓', '#2f9e44');
   badge('=', '#868e96');
   notify('Already in Second Media Brain', 'This one is in your library already.');

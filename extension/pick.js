@@ -1,14 +1,13 @@
-import { getConfig, save, suggestFolders, tagList } from './lib.js';
+import { describeJob, getConfig, save, suggestFolders, tagList } from './lib.js';
 
 const $ = (id) => document.getElementById(id);
 const SMALL = 200; // pixels: under this, mostly icons and tracking pixels
 const AT_ONCE = 4;
-const MARKS = { saving: '…', saved: '✓', skipped: '=', failed: '!' };
+const MARKS = { saving: '…', saved: '✓', skipped: '=', partial: '!', failed: '!' };
 
-let config;
 let page;
 let saving = false;
-const items = []; // { media, card, mark, on, state }
+const items = []; // { media, card, mark, on, state, problem }
 
 function shown({ media: { kind, width, height } }) {
   // Only a size the page knew hides a picture: one not loaded yet stays.
@@ -16,6 +15,7 @@ function shown({ media: { kind, width, height } }) {
   return $(kind).checked && !($('small').checked && small);
 }
 
+const unfinished = (item) => item.state === 'partial' || item.state === 'failed';
 const available = (item) => item.state !== 'saved' && item.state !== 'skipped';
 const chosen = () => items.filter((item) => item.on && shown(item) && available(item));
 
@@ -60,7 +60,9 @@ function refresh() {
   $('all').disabled = saving || !remaining;
   $('clear').disabled = saving || !(count + hidden);
   $('save').disabled = saving || !count;
-  $('save').textContent = count ? `Save ${count}` : 'Save';
+  // A failed item stays selected, so after a run the button offers what is left.
+  const retry = count > 0 && chosen().every(unfinished);
+  $('save').textContent = count ? `${retry ? 'Retry' : 'Save'} ${count}` : 'Save';
 }
 
 function card(item) {
@@ -93,40 +95,66 @@ function card(item) {
   return button;
 }
 
+/** Saves one item, leaving its outcome in `state` and `problem`. */
+async function saveItem(item, options) {
+  const partial = item.state === 'partial';
+  // What a partial save lacks comes from the same address: a fallback could bring a second copy of what it saved.
+  const candidates = partial ? item.media.candidates.slice(0, 1) : item.media.candidates;
+  item.state = 'saving';
+  refresh();
+  try {
+    // Read each time: a retry may follow a new token in the options.
+    const job = await save(await getConfig(), { candidates, pageUrl: page.pageUrl, title: item.media.title }, options);
+    item.state = job.failed ? 'partial' : job.imported ? 'saved' : 'skipped';
+    item.problem = job.failed ? describeJob(job) : '';
+  } catch (err) {
+    item.state = partial ? 'partial' : 'failed';
+    item.problem = err.message;
+  }
+  item.on = unfinished(item);
+  item.card.title = item.problem || item.media.candidates[0];
+}
+
+function showOutcome() {
+  const count = (state) => items.filter((item) => item.state === state).length;
+  const parts = [`${count('saved')} saved`];
+  if (count('skipped')) parts.push(`${count('skipped')} already in Second Media Brain`);
+  if (count('partial')) parts.push(`${count('partial')} partly saved`);
+  if (count('failed')) parts.push(`${count('failed')} failed`);
+  const problem = items.find(unfinished)?.problem;
+  $('status').textContent = parts.join(' · ') + (problem ? ` — ${problem}` : '');
+  $('status').className = problem ? 'error' : 'ok';
+}
+
 async function saveChosen() {
   const queue = chosen();
+  const total = queue.length;
   saving = true;
   $('status').className = 'dim';
   const folder = $('folder').value.trim();
   const tags = tagList($('tags').value);
-  const errors = [];
   let finished = 0;
+  const progress = () => {
+    $('status').textContent = `${finished} of ${total} done. Keep this tab open.`;
+  };
+  progress();
   const worker = async () => {
     for (let item; (item = queue.shift()); ) {
-      item.state = 'saving';
-      refresh();
-      try {
-        const job = await save(config, { candidates: item.media.candidates, pageUrl: page.pageUrl, title: item.media.title }, { folder, tags });
-        item.state = job.imported ? 'saved' : 'skipped';
-        item.on = false;
-      } catch (err) {
-        item.state = 'failed';
-        item.card.title = err.message;
-        errors.push(err.message);
-      }
-      $('status').textContent = `${++finished} done…`;
+      await saveItem(item, { folder, tags });
+      finished++;
+      progress();
       refresh();
     }
   };
   await Promise.all(Array.from({ length: AT_ONCE }, worker));
   saving = false;
-  const count = (state) => items.filter((item) => item.state === state).length;
-  const parts = [`${count('saved')} saved`];
-  if (count('skipped')) parts.push(`${count('skipped')} already in Second Media Brain`);
-  if (errors.length) parts.push(`${errors.length} failed: ${errors[0]}`);
-  $('status').textContent = parts.join(' · ');
-  $('status').className = errors.length ? 'error' : 'ok';
+  showOutcome();
   refresh();
+}
+
+// The queue lives in this page, so closing it drops what hasn't started: have Chrome ask first.
+function onLeave(event) {
+  if (saving) event.preventDefault();
 }
 
 async function init() {
@@ -137,7 +165,7 @@ async function init() {
     $('empty').hidden = false;
     return;
   }
-  config = await getConfig();
+  const config = await getConfig();
   document.title = `Save to Second Media Brain — ${page.title || page.pageUrl}`;
   $('page').textContent = page.title || page.pageUrl;
   $('folder').value = config.folder;
@@ -153,6 +181,7 @@ async function init() {
   $('clear').addEventListener('click', () => selectAll(false));
   document.addEventListener('keydown', onKey);
   $('save').addEventListener('click', saveChosen);
+  window.addEventListener('beforeunload', onLeave);
   refresh();
   suggestFolders(config, $('folders')).catch(() => {});
 }

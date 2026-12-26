@@ -72,5 +72,5 @@ button:disabled { opacity: 0.45; cursor: default; }
 }
 .card .state:not(:empty) { background: var(--accent); border-color: var(--accent); }
 .card:is([data-state='saved'], [data-state='skipped']) .state { background: var(--ok); border-color: var(--ok); }
-.card[data-state='failed'] .state { background: var(--danger); border-color: var(--danger); }
+.card:is([data-state='partial'], [data-state='failed']) .state { background: var(--danger); border-color: var(--danger); }
 .empty { padding: 40px 20px; text-align: center; }

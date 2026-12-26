@@ -63,8 +63,19 @@ export async function suggestFolders(config, list) {
   list.replaceChildren(...names.map((value) => Object.assign(document.createElement('option'), { value })));
 }
 
+/** What a finished job did, for one that saved only part of its media: "2 saved, 1 already in the library, 1 failed: why". */
+export function describeJob({ imported, skipped, failed, errors }) {
+  const parts = [];
+  if (imported) parts.push(`${imported} saved`);
+  if (skipped) parts.push(`${skipped} already in the library`);
+  if (failed) parts.push(`${failed} failed: ${errors[0]}`);
+  return parts.join(', ');
+}
+
 /**
- * Saves one picture, GIF or video and resolves the finished job: { imported, skipped, failed, errors }.
+ * Saves one picture, GIF or video and resolves the finished job: { imported, skipped, failed, errors }. An X post
+ * brings several media, so a job can resolve with some `failed`: callers must check it. Rejects when nothing was
+ * saved or found in the library.
  * `media` is { candidates (addresses, best first), pageUrl, title }, or { blob, fileName, pageUrl, title } for what
  * only the page could read. `onWait` runs while Second Media Brain downloads.
  */
