@@ -85,6 +85,11 @@ impl Inspector {
         }
     }
 
+    #[cfg(test)]
+    pub(super) fn notes_input(&self) -> Entity<TextInput> {
+        self.notes.clone()
+    }
+
     pub(super) fn editing_metadata(&self, window: &Window, cx: &gpui::App) -> bool {
         [&self.name, &self.notes, &self.folder_name].iter().any(|field| field.read(cx).is_focused(window))
     }
