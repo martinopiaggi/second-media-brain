@@ -1,6 +1,6 @@
 use std::{collections::HashSet, path::PathBuf};
 
-use gpui::{Context, Modifiers, MouseButton, Window, prelude::*};
+use gpui::{Context, Modifiers, MouseButton, Window};
 use second_media_brain::{catalog::Tile, layout::Direction};
 
 use super::{Gallery, GalleryEvent, command};

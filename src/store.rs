@@ -85,6 +85,18 @@ impl std::fmt::Display for InTrash {
 
 impl std::error::Error for InTrash {}
 
+/// The draft survived a conflict on disk, either in the record itself or a separate copy.
+#[derive(Debug)]
+pub struct SavedConflict(String);
+
+impl std::fmt::Display for SavedConflict {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+impl std::error::Error for SavedConflict {}
+
 /// Held while an import is published and while items or folders are deleted, on any thread: an import can't land in a
 /// folder being deleted, or be skipped as a copy of media being deleted.
 static MEMBERSHIP: Mutex<()> = Mutex::new(());
@@ -173,9 +185,19 @@ impl Store {
                     Field::Trashed => next.trashed = edited.trashed.map(Millis),
                 }
                 if conflict {
-                    if matches!(field, Field::Name | Field::Notes) && next != item {
+                    if matches!(field, Field::Name | Field::Notes) {
+                        if next == item {
+                            bail!(SavedConflict(format!(
+                                "{} changed on disk; reload metadata before editing again",
+                                item.file
+                            )));
+                        }
                         let path = self.keep_conflict("items", &item.id, &next)?;
-                        bail!("{} changed on disk; your draft is in {}", item.file, path.display());
+                        bail!(SavedConflict(format!(
+                            "{} changed on disk; your draft is in {}",
+                            item.file,
+                            path.display()
+                        )));
                     }
                     bail!("{} changed on disk; reload metadata before editing again", item.file);
                 }
@@ -187,7 +209,11 @@ impl Store {
             .map(|(before, original, mut next)| {
                 if self.record(before)? != original {
                     let path = self.keep_conflict("items", &original.id, &next)?;
-                    bail!("{} changed during the edit; your version is in {}", original.file, path.display());
+                    bail!(SavedConflict(format!(
+                        "{} changed during the edit; your version is in {}",
+                        original.file,
+                        path.display()
+                    )));
                 }
                 next.updated = Millis::now();
                 self.library.update_item(&next)?;
@@ -276,7 +302,7 @@ impl Store {
         folder.name = clean_name(name, 80);
         if renamed {
             let path = self.keep_conflict("folders", &folder.id, &folder)?;
-            bail!("Folder renamed on disk; your draft is in {}", path.display());
+            bail!(SavedConflict(format!("Folder renamed on disk; your draft is in {}", path.display())));
         }
         self.library.update_folder(&stem, &folder)?;
         Ok(folder.name)
@@ -377,7 +403,7 @@ impl Store {
         }
         if current.as_ref() != before {
             let path = self.keep_conflict("boards", id, board)?;
-            bail!("layout changed on disk; your version is in {}", path.display());
+            bail!(SavedConflict(format!("layout changed on disk; your version is in {}", path.display())));
         }
         if before.is_none() {
             self.library.create_board(&stem, board)?;

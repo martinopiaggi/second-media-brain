@@ -5,7 +5,7 @@ use gpui::Context;
 use second_media_brain::{
     catalog::{Folder, Tile},
     query::View,
-    store::Field,
+    store::{Field, SavedConflict},
 };
 
 use super::Gallery;
@@ -74,15 +74,6 @@ impl Drafts {
 
 fn text_of(tile: &mut Tile, field: Field) -> &mut String {
     if field == Field::Name { &mut tile.name } else { &mut tile.notes }
-}
-
-/// Whether nothing would be lost by dropping the draft: the store wrote it to a conflict file, or the disk already
-/// holds the same text. Trying again would only make another copy.
-fn kept_by_store(err: &anyhow::Error) -> bool {
-    let message = err.to_string();
-    ["; your draft is in ", "; your version is in ", "; reload metadata before editing again"]
-        .iter()
-        .any(|kept| message.contains(kept))
 }
 
 impl Gallery {
@@ -223,7 +214,7 @@ impl Gallery {
 
     /// Reports a failed save, and returns whether the draft is safe elsewhere.
     fn settle_failure(&mut self, err: &anyhow::Error) -> bool {
-        let kept = kept_by_store(err);
+        let kept = err.is::<SavedConflict>();
         self.status = if kept {
             format!("{err:#}").into()
         } else {
@@ -449,14 +440,14 @@ mod tests {
         assert_eq!(shown(&field, cx), "Ideas");
         type_over(&field, "Light", cx);
         assert!(flush(&gallery, cx), "the field still has the keyboard");
-        assert_eq!(library.folders().unwrap(), ["Light"]);
+        assert_eq!(library.read_folder("Ideas").unwrap().name, "Light");
 
         type_over(&field, "Mine", cx);
         let renamed = catalog::load(dir.path(), None).unwrap().folders.remove(0);
         store.rename_folder(&renamed, "Theirs").unwrap();
         assert!(flush(&gallery, cx));
         assert!(flush(&gallery, cx));
-        assert_eq!(library.folders().unwrap(), ["Theirs"]);
+        assert_eq!(library.read_folder("Ideas").unwrap().name, "Theirs");
         assert_eq!(library.conflicts().unwrap().len(), 1);
     }
 
@@ -475,7 +466,7 @@ mod tests {
                 "Flushed" => assert!(flush(&gallery, cx)),
                 _ => cx.simulate_keystrokes("escape"),
             }
-            assert_eq!(library.folders().unwrap(), [saved]);
+            assert_eq!(library.read_folder("Ideas").unwrap().name, saved);
             assert!(rename_row(&gallery, cx).is_none());
             gallery.update_in(cx, |g, window, _| {
                 assert!(g.renaming.is_none());
@@ -507,7 +498,8 @@ mod tests {
         repair();
         gallery.update(cx, |g, cx| g.start_rename(&other.id, cx));
         cx.run_until_parked();
-        assert_eq!(library.folders().unwrap(), ["Light", "Other"]);
+        assert_eq!(library.folders().unwrap(), ["Ideas", "Other"]);
+        assert_eq!(library.read_folder("Ideas").unwrap().name, "Light");
         gallery.read_with(cx, |g, _| assert_eq!(g.renaming.as_ref(), Some(&other.id)));
     }
 

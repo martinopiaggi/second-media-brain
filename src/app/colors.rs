@@ -253,7 +253,9 @@ mod tests {
         let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
         gallery.update(cx, |gallery, cx| {
             gallery.select_only("item1", cx);
+            gallery.request_palette("item1", cx);
             gallery.set_color(Some(RED), cx);
+            assert!(gallery.selected_ids().is_empty(), "a pending colour search cannot act on hidden items");
         });
         cx.run_until_parked();
         gallery.read_with(cx, |gallery, _| {
@@ -264,6 +266,7 @@ mod tests {
         std::fs::write(&original, bytes).unwrap();
         gallery.update(cx, |gallery, cx| {
             gallery.reload_metadata(cx);
+            gallery.request_palette("item1", cx);
             assert_eq!(names(gallery), ["Tomato"], "what is known stays meanwhile");
         });
         cx.run_until_parked();
@@ -271,6 +274,7 @@ mod tests {
             assert!(!gallery.indexing_colors);
             assert_eq!(names(gallery).len(), 2);
             assert_eq!(gallery.colors.palette("item1").map(<[_]>::len), Some(1));
+            assert!(gallery.selection.is_empty(), "late matches must not silently restore a selection");
         });
     }
 

@@ -147,6 +147,22 @@ impl Viewer {
         self.thumbs.update(cx, |thumbs, _| images.into_iter().for_each(|image| thumbs.discard(image)));
     }
 
+    pub(super) fn reload_original(&mut self, cx: &mut Context<Self>) {
+        self.release(cx);
+        self.generation += 1;
+        self.requested = 0;
+        self.edge = 0;
+        self.failed = None;
+        self.unplayable = None;
+        let viewer = cx.entity().downgrade();
+        cx.defer(move |cx| {
+            let _ = viewer.update(cx, |viewer, cx| {
+                viewer.play(cx);
+                cx.notify();
+            });
+        });
+    }
+
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
         let Some(player) = &self.player else { return };
         if let Err(err) = player.toggle() {
@@ -742,6 +758,28 @@ mod tests {
             assert_eq!(viewer.geometry.unwrap().1, Size { w: 30., h: 40. });
         });
         assert_eq!(std::fs::read(record).unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn reload_retries_a_missing_original_in_an_open_viewer(cx: &mut TestAppContext) {
+        cx.executor().allow_parking();
+        let dir = color_pictures(&[("Late", [12, 34, 56])]);
+        let file = dir.path().join("files/Late.png");
+        let bytes = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        let catalog = catalog::load(dir.path(), None).unwrap();
+        let (gallery, cx) = cx.add_window_view(|window, cx| Gallery::new(catalog, window, cx));
+        gallery.update_in(cx, |g, window, cx| g.open_viewer("item0", window, cx));
+        cx.run_until_parked();
+        let viewer = gallery.read_with(cx, |g, _| g.viewer.clone().unwrap());
+        viewer.read_with(cx, |viewer, _| assert!(viewer.failed.is_some()));
+        std::fs::write(file, bytes).unwrap();
+        cx.simulate_keystrokes("ctrl-r");
+        cx.run_until_parked();
+        viewer.read_with(cx, |viewer, _| {
+            assert!(viewer.failed.is_none());
+            assert!(viewer.image.is_some());
+        });
     }
 
     #[gpui::test]

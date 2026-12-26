@@ -34,8 +34,7 @@ pub struct Inspector {
     editing: Option<String>,
     editing_folder: Option<String>,
     pub(super) drafts: Drafts,
-    /// Whether the previewed item had a sharp thumbnail at the last look, to redraw only when it gets one.
-    previewed: bool,
+    previewed: Option<gpui::ImageId>,
     details_open: bool,
     _subscriptions: Vec<Subscription>,
 }
@@ -60,7 +59,7 @@ impl Inspector {
                 cx.notify();
             }),
             cx.observe(&thumbs, |this, thumbs, cx| {
-                let sharp = this.editing.as_ref().is_some_and(|id| thumbs.read(cx).sharp(id).is_some());
+                let sharp = this.editing.as_ref().and_then(|id| thumbs.read(cx).sharp(id)).map(|image| image.id);
                 if sharp != this.previewed {
                     this.previewed = sharp;
                     cx.notify();
@@ -84,7 +83,7 @@ impl Inspector {
             editing: None,
             editing_folder: None,
             drafts: Drafts::default(),
-            previewed: false,
+            previewed: None,
             details_open: false,
             _subscriptions: subscriptions,
         }
@@ -142,7 +141,7 @@ impl Inspector {
             self.save(Fields::Notes, cx);
             self.editing = item;
             self.tag.update(cx, |tag, cx| tag.set_text("", cx));
-            self.previewed = false;
+            self.previewed = None;
             if let Some(id) = self.editing.clone() {
                 self.with_gallery(cx, |gallery, cx| gallery.request_palette(&id, cx));
             }

@@ -69,6 +69,29 @@ fn closing_with_a_focused_note_preserves_the_edit(cx: &mut TestAppContext) {
 }
 
 #[gpui::test]
+fn a_failed_note_save_blocks_switch_and_close_until_the_original_can_be_updated(cx: &mut TestAppContext) {
+    let first = color_pictures(&[("Original", [230, 12, 16])]);
+    let second = pictures(&["Another"]);
+    let (root, cx) = open(&first, cx);
+    let gallery = gallery(&root, cx);
+    type_note(&gallery, cx);
+    let file = first.path().join("metadata/items/Original.png.json");
+    let held = first.path().join("held.json");
+    std::fs::rename(&file, &held).unwrap();
+    finish_switch(&gallery, &second, cx);
+    gallery.read_with(cx, |g, _| {
+        assert_eq!(g.library_path(), first.path());
+        assert!(g.status.contains("Not saved"));
+    });
+    assert!(!cx.simulate_close());
+    std::fs::rename(held, file).unwrap();
+    finish_switch(&gallery, &second, cx);
+    assert_eq!(names(&gallery, cx), ["Another"]);
+    let original = Library::open(first.path()).read_item("Original.png").unwrap();
+    assert_eq!(original.notes.as_deref(), Some("for A only"));
+}
+
+#[gpui::test]
 fn a_filtered_rating_does_not_change_hidden_items(cx: &mut TestAppContext) {
     let dir = library(&["Alpha", "Beta"]);
     let (root, cx) = open(&dir, cx);

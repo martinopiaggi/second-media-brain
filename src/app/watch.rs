@@ -256,8 +256,22 @@ impl Gallery {
         self.rescan(true);
         self.thumbs.update(cx, |thumbs, cx| thumbs.retry(cx));
         self.retry_colors(cx);
+        self.reload_originals(None, cx);
         self.status = "Reloading metadata…".into();
         cx.notify();
+    }
+
+    fn reload_originals(&self, changed: Option<&[String]>, cx: &mut Context<Self>) {
+        if let Some(viewer) = &self.viewer
+            && changed.is_none_or(|ids| ids.iter().any(|id| id == viewer.read(cx).id()))
+        {
+            viewer.update(cx, |viewer, cx| viewer.reload_original(cx));
+        }
+        for board in self.live_boards(cx) {
+            if changed.is_none_or(|ids| ids.iter().any(|id| board.read(cx).ids().contains(id))) {
+                board.update(cx, |board, cx| board.reload_details(self, cx));
+            }
+        }
     }
 
     // Item edits are common, including our own. Only rescan the catalogue for structural changes.
@@ -308,6 +322,7 @@ impl Gallery {
         self.forget_colors(&replaced);
         self.refresh();
         if !forgotten.is_empty() || !replaced.is_empty() {
+            self.reload_originals(Some(&replaced), cx);
             self.thumbs.update(cx, |thumbs, cx| {
                 thumbs.forget(&forgotten);
                 thumbs.replace(replaced.iter().filter_map(|id| self.tile(id)));
@@ -383,7 +398,7 @@ mod tests {
 }
 
 #[cfg(test)]
-mod tests {
+mod metadata_tests {
     use super::*;
     use second_media_brain_core::{Item, Millis};
 

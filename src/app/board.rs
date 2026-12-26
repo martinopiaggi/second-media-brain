@@ -9,7 +9,7 @@ use interaction::{Gesture, History, Tool};
 
 use std::{
     collections::{BTreeMap, HashMap},
-    path::{Path, PathBuf},
+    path::PathBuf,
     sync::Arc,
 };
 
@@ -22,9 +22,10 @@ use second_media_brain::{
     catalog::Tile,
     decode::{self, Fit},
     layout::{self, LAYOUT_GAP, Layout, TileSize},
+    store::SavedConflict,
     thumbs::Level,
 };
-use second_media_brain_core::{Board as SavedBoard, BoardSpot as Spot, BoardView, Library};
+use second_media_brain_core::{Board as SavedBoard, BoardSpot as Spot, BoardView};
 
 use super::{
     Gallery, command,
@@ -145,6 +146,7 @@ pub struct Board {
     extra: serde_json::Map<String, serde_json::Value>,
     details: HashMap<String, Detail>,
     detail_bytes: usize,
+    detail_generation: u64,
     decoding: usize,
     frame: u64,
     tool: Tool,
@@ -206,6 +208,7 @@ impl Board {
             extra: Default::default(),
             details: HashMap::new(),
             detail_bytes: 0,
+            detail_generation: 0,
             decoding: 0,
             frame: 0,
             tool: Tool::Select,
@@ -358,9 +361,8 @@ impl Board {
         };
         let problem: SharedString = format!("Couldn't save board: {err:#}").into();
         gallery.status = problem.clone();
-        if let Ok(disk) = gallery.store.read_board(id)
-            && disk != self.persisted
-            && has_conflict_copy(gallery.store.root(), id, &next)
+        if err.is::<SavedConflict>()
+            && let Ok(disk) = gallery.store.read_board(id)
         {
             self.load_layout(disk);
             return true;
@@ -462,6 +464,19 @@ impl Board {
         }
     }
 
+    pub(super) fn reload_details(&mut self, gallery: &Gallery, cx: &mut Context<Self>) {
+        self.originals = self.ids.iter().filter_map(|id| original(gallery.tile(id)?)).collect();
+        self.detail_generation += 1;
+        self.detail_bytes = 0;
+        self.decoding = 0;
+        self.thumbs.update(cx, |thumbs, _| {
+            for image in self.details.drain().filter_map(|(_, detail)| detail.image) {
+                thumbs.discard(image);
+            }
+        });
+        cx.notify();
+    }
+
     /// Asks for the originals of images shown bigger than their thumbnails hold, at the next size up, and lets go of
     /// the least recently shown once they outgrow the budget.
     fn want_details(&mut self, shown: &[(usize, Spot)], scale: f64, device_scale: f32, cx: &mut Context<Self>) {
@@ -499,12 +514,17 @@ impl Board {
             });
             detail.asked = edge;
             self.decoding += 1;
+            let generation = self.detail_generation;
             let task = cx
                 .background_executor()
                 .spawn(async move { decode::decode_file(&path, Fit::Edge(edge)).ok().and_then(to_image) });
             cx.spawn(async move |board, cx| {
                 let image = task.await;
-                let _ = board.update(cx, |board, cx| board.detail_arrived(&id, edge, image, cx));
+                let _ = board.update(cx, |board, cx| {
+                    if generation == board.detail_generation {
+                        board.detail_arrived(&id, edge, image, cx);
+                    }
+                });
             })
             .detach();
         }
@@ -714,16 +734,6 @@ impl Render for Board {
             .child(self.tracker(cx))
             .when(self.show_selection, |board| board.child(self.palette(width, scale, cx)))
     }
-}
-
-/// Whether `draft` is safe in a conflict copy: the store's error alone doesn't tell a conflict from a failed write.
-fn has_conflict_copy(root: &Path, folder: &str, draft: &SavedBoard) -> bool {
-    let prefix = format!("{folder}.sync-conflict-");
-    Library::open(root).conflicts().unwrap_or_default().into_iter().any(|path| {
-        path.file_name().is_some_and(|name| name.to_string_lossy().starts_with(&prefix))
-            && std::fs::read(&path)
-                .is_ok_and(|json| serde_json::from_slice(&json).is_ok_and(|kept: SavedBoard| kept == *draft))
-    })
 }
 
 /// An image's original and its longest side, when it has one.
