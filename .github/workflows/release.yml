@@ -1,3 +1,5 @@
+# Packages for a release. Push the commit to main first, then the same commit to smb-release-<build>. Run it by hand to
+# try packages from any other branch. Nothing is published: the last job collects the files for a GitHub release.
 name: Desktop release builds
 on:
   push:
@@ -12,14 +14,37 @@ env:
   CARGO_PROFILE_RELEASE_STRIP: debuginfo
 
 jobs:
+  verify:
+    uses: ./.github/workflows/verify.yml
+  identity:
+    name: Version and source
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      build: ${{ steps.identity.outputs.build }}
+      tag: ${{ steps.identity.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Require a commit from main that upgrades every released build
+        if: startsWith(github.ref, 'refs/heads/smb-release-')
+        run: python3 packaging/release.py identity --release
+      - id: identity
+        shell: bash
+        run: python3 packaging/release.py identity | tee -a "$GITHUB_OUTPUT" "$GITHUB_STEP_SUMMARY"
   windows:
     name: Windows ${{ matrix.arch }}
+    needs: [verify, identity]
     runs-on: windows-2025
     timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
         arch: [x64, arm64]
+    env:
+      BUILD_NUMBER: ${{ needs.identity.outputs.build }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -41,45 +66,144 @@ jobs:
           path: |
             target/installer/*.msi
             target/installer/*.zip
-  macos:
-    name: macOS universal
-    runs-on: macos-latest
-    timeout-minutes: 120
+  windows-install:
+    name: Install on Windows ${{ matrix.arch }}
+    needs: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { arch: x64, runner: windows-2025 }
+          - { arch: arm64, runner: windows-11-arm }
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: 8.0.x
+      - uses: actions/download-artifact@v8
+        with:
+          name: windows-${{ matrix.arch }}
+          path: target/installer
+      - name: Install, upgrade, refuse a downgrade, run and uninstall
+        shell: pwsh
+        run: |
+          # Windows Server leaves Media Foundation out until it is asked for, like Windows N.
+          if (-not (Test-Path "$env:SystemRoot/System32/mfplat.dll")) { Install-WindowsFeature Server-Media-Foundation }
+          ./packaging/test-installer.ps1 -Arch ${{ matrix.arch }}
+  macos:
+    name: macOS universal
+    needs: [verify, identity]
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      BUILD_NUMBER: ${{ needs.identity.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Off unless the repository variable MACOS_NOTARIZE is "true": the app is ad-hoc signed without it. Turned on, a
+      # missing secret stops the build.
+      - name: Load the Developer ID certificate and notary key
+        if: vars.MACOS_NOTARIZE == 'true'
+        env:
+          CERTIFICATE: ${{ secrets.MACOS_CERTIFICATE_P12_BASE64 }}
+          CERTIFICATE_PASSWORD: ${{ secrets.MACOS_CERTIFICATE_PASSWORD }}
+          IDENTITY: ${{ secrets.MACOS_SIGN_IDENTITY }}
+          NOTARY_KEY: ${{ secrets.MACOS_NOTARY_KEY_P8 }}
+          NOTARY_KEY_ID: ${{ secrets.MACOS_NOTARY_KEY_ID }}
+          NOTARY_ISSUER: ${{ secrets.MACOS_NOTARY_ISSUER }}
+        run: |
+          : "${CERTIFICATE:?}" "${CERTIFICATE_PASSWORD:?}" "${IDENTITY:?}"
+          : "${NOTARY_KEY:?}" "${NOTARY_KEY_ID:?}" "${NOTARY_ISSUER:?}"
+          umask 077
+          keychain="$RUNNER_TEMP/signing.keychain-db"
+          password=$(uuidgen)
+          printf %s "$CERTIFICATE" | base64 --decode > "$RUNNER_TEMP/certificate.p12"
+          printf '%s\n' "$NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          security create-keychain -p "$password" "$keychain"
+          security set-keychain-settings -lut 21600 "$keychain"
+          security unlock-keychain -p "$password" "$keychain"
+          security import "$RUNNER_TEMP/certificate.p12" -k "$keychain" -P "$CERTIFICATE_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "$password" "$keychain" >/dev/null
+          security list-keychains -d user -s "$keychain" login.keychain-db
+          rm "$RUNNER_TEMP/certificate.p12"
+          {
+            echo "MACOS_SIGN_IDENTITY=$IDENTITY"
+            echo "MACOS_NOTARY_KEY=$RUNNER_TEMP/notary.p8"
+            echo "MACOS_NOTARY_KEY_ID=$NOTARY_KEY_ID"
+            echo "MACOS_NOTARY_ISSUER=$NOTARY_ISSUER"
+          } >> "$GITHUB_ENV"
       - name: Build, sign and verify both slices
         run: |
           rustup update stable --no-self-update
           rustup default stable
           rustup target add x86_64-apple-darwin aarch64-apple-darwin
           bash packaging/build-macos.sh
+      - name: Unpack the archive and run the app
+        run: bash packaging/test-macos.sh
       - uses: actions/upload-artifact@v7
         with:
           name: macos-universal
           if-no-files-found: error
           path: target/installer/*.zip
+      - name: Remove the certificate and notary key
+        if: always() && vars.MACOS_NOTARIZE == 'true'
+        run: |
+          security delete-keychain "$RUNNER_TEMP/signing.keychain-db" || true
+          rm -f "$RUNNER_TEMP/certificate.p12" "$RUNNER_TEMP/notary.p8"
   arch:
     name: Arch Linux x86-64
+    needs: [verify, identity]
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    env:
+      BUILD_NUMBER: ${{ needs.identity.outputs.build }}
     steps:
       - uses: actions/checkout@v7
         with:
-          fetch-depth: 0
           persist-credentials: false
       - name: Build in Arch Linux and verify the pacman package
         run: |
-          docker run --rm -v "$PWD:/repo" -w /repo -e BUILD_NUMBER="$(git rev-list --count HEAD)" archlinux:base-devel bash -euc '
+          docker run --rm -v "$PWD:/repo" -w /repo -e BUILD_NUMBER archlinux:base-devel bash -euc '
             pacman -Syu --noconfirm --needed rust clang git mpv ffmpeg libxkbcommon-x11 libxcb wayland fontconfig vulkan-icd-loader
             useradd -m builder
             chown -R builder /repo
             runuser -u builder -- env BUILD_NUMBER="$BUILD_NUMBER" CARGO_PROFILE_RELEASE_STRIP=debuginfo bash packaging/build-arch.sh
           '
+      - name: Install it in a clean Arch Linux and run the app
+        run: |
+          docker run --rm -v "$PWD:/repo:ro" -w /repo archlinux:base \
+            bash -c 'bash packaging/test-arch.sh target/installer/*.pkg.tar.zst'
       - uses: actions/upload-artifact@v7
         with:
           name: arch-x86_64
           if-no-files-found: error
           path: target/installer/*.pkg.tar.zst
+  collect:
+    name: Collect and check the release files
+    needs: [identity, windows-install, macos, arch]
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      BUILD_NUMBER: ${{ needs.identity.outputs.build }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          path: target/installer
+          merge-multiple: true
+      - name: Add the extension and skill, compare everything with this commit and write checksums
+        run: |
+          python3 packaging/release.py archives
+          python3 packaging/release.py checksums target/installer
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ needs.identity.outputs.tag }}
+          if-no-files-found: error
+          path: target/installer/*

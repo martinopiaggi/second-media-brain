@@ -4,11 +4,35 @@
 
 ## Installation
 
-Use Rust 1.95 or later. Run `cargo run --release --locked` from the repository root to start the app. Press **?** to search keyboard and mouse shortcuts.
+Install a [release build](#release-builds), or use Rust 1.95 or later and run `cargo run --release --locked` from the repository root. Press **?** to search keyboard and mouse shortcuts.
+
+### Release builds
+
+| System | File |
+| --- | --- |
+| Windows 10 or 11, Intel or AMD | `Second-Media-Brain-x64.msi` or `Second-Media-Brain-x64-portable.zip` |
+| Windows 11, ARM64 | `Second-Media-Brain-arm64.msi` or `Second-Media-Brain-arm64-portable.zip` |
+| macOS 13 or later, Intel or Apple silicon | `Second-Media-Brain-macOS-universal.zip` |
+| Arch Linux, x86-64 | `second-media-brain-<version>-<build>-x86_64.pkg.tar.zst` |
+| Chrome or Helium, beside the app | `Second-Media-Brain-extension.zip` |
+| AI agents, optional | `Second-Media-Brain-skill.zip` |
+
+Each release is tagged `v<version>-build.<build>`. The build number is that commit's position in the history, so a higher one is newer. Back up the library before upgrading, and upgrade every device that opens it. `SHA256SUMS.txt` lists the checksums. `sha256sum --check --ignore-missing SHA256SUMS.txt` checks the files beside it.
+
+Extract the extension ZIP into a folder you will keep and choose that folder in **Load unpacked**. See [Connect](../extension/README.md#connect). Extract the skill ZIP into your agent’s skills folder.
 
 ### Linux
 
-The app supports X11 and Wayland. Install `pkg-config` and the libmpv development package before building to enable video playback. Install FFmpeg for video thumbnails. On Arch Linux x86-64 install the release package with `sudo pacman -U ./second-media-brain-*.pkg.tar.zst`. To package locally run `bash packaging/build-arch.sh` as a regular user with `base-devel`, Rust and the dependencies in `packaging/arch/PKGBUILD`.
+The app supports X11 and Wayland. On Arch Linux x86-64 install the release package with `sudo pacman -U ./second-media-brain-*.pkg.tar.zst`. It brings its own dependencies.
+
+On other distributions build from source, with:
+
+- `pkg-config` and the libmpv development package for video playback. If you add them after a build, the next one finds them.
+- FFmpeg for video thumbnails.
+- `xdg-desktop-portal` and a backend with a file chooser, such as `xdg-desktop-portal-gtk`, to choose files and folders. The Hyprland and wlroots backends don't have one.
+- `xdg-utils` to open files, folders and links.
+
+To package locally run `bash packaging/build-arch.sh` as a regular user with `base-devel`, Rust and the dependencies in `packaging/arch/PKGBUILD`.
 
 ### macOS
 
@@ -21,7 +45,9 @@ rustup target add x86_64-apple-darwin aarch64-apple-darwin
 ./packaging/build-macos.sh
 ```
 
-Unzip the archive in `target/installer/` and drag **Second Media Brain.app** into Applications. The build is ad-hoc signed, not notarized. Playback uses AVFoundation.
+Unzip the archive in `target/installer/` and drag **Second Media Brain.app** into Applications. Playback uses AVFoundation.
+
+The app is ad-hoc signed, not notarized, so macOS blocks a downloaded copy the first time. After trying to open it, choose **System Settings → Privacy & Security → Open Anyway**. To sign and notarize your own build, set the variables described at the top of `packaging/build-macos.sh`.
 
 ### Windows
 
@@ -31,7 +57,9 @@ Build the x64 installer with the .NET SDK and the Visual Studio C++ build tools.
 powershell -File packaging/build-installer.ps1
 ```
 
-Open the MSI in `target\installer\` or extract the portable zip beside it. The installer installs for the current user and adds a Start menu shortcut. Uninstalling leaves your library and preferences in place. Playback uses Windows Media Engine.
+Open the MSI in `target\installer\` or extract the portable zip beside it. The installer installs for the current user and adds a Start menu shortcut. It replaces an older build and refuses to replace a newer one. To go back to an older build, uninstall first. Uninstalling leaves your library and preferences in place.
+
+The release files need no Visual C++ Redistributable. Playback uses Windows Media Engine. On Windows N, add the **Media Feature Pack** in **Settings → Optional features** and restart, or the app won’t start.
 
 ## Libraries
 

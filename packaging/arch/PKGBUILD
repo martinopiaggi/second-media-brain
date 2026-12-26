@@ -4,7 +4,10 @@ pkgrel=${BUILD_NUMBER:-1}
 pkgdesc="Local media library and reference boards"
 arch=(x86_64)
 license=(custom)
-depends=(gcc-libs glibc mpv ffmpeg libxcb libxkbcommon-x11 fontconfig wayland vulkan-icd-loader)
+# Files and folders are chosen through the desktop portal and opened with xdg-open. The GTK portal is named because some
+# desktops' own portals (Hyprland, wlroots) have no file chooser.
+depends=(gcc-libs glibc mpv ffmpeg libxcb libxkbcommon-x11 fontconfig wayland vulkan-icd-loader
+    xdg-utils xdg-desktop-portal xdg-desktop-portal-gtk)
 options=(!debug !strip)
 
 package() {

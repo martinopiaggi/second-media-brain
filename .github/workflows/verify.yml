@@ -1,0 +1,45 @@
+name: Verify
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  scripts:
+    name: Python, JavaScript and packaging scripts
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - run: bash packaging/verify.sh scripts
+  rust:
+    name: Rust ${{ matrix.check }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        check: [rust, minimum]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      # Arch Linux, like the package: its libmpv and FFmpeg run the native video test. Tests that make a folder
+      # unwritable need a regular user.
+      - name: Run packaging/verify.sh ${{ matrix.check }}
+        run: |
+          docker run --rm -v "$PWD:/repo" -w /repo -e CHECK="${{ matrix.check }}" archlinux:base-devel bash -euc '
+            pacman -Syu --noconfirm --needed rustup clang git mpv ffmpeg libxkbcommon-x11 libxcb wayland fontconfig vulkan-icd-loader
+            useradd -m builder
+            chown -R builder /repo
+            runuser -u builder -- rustup toolchain install stable --profile minimal --component rustfmt,clippy
+            runuser -u builder -- rustup default stable
+            runuser -u builder -- env CARGO_TERM_COLOR=always CARGO_INCREMENTAL=0 CARGO_PROFILE_DEV_DEBUG=0 bash packaging/verify.sh "$CHECK"
+          '

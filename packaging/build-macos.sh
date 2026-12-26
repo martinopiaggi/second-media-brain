@@ -1,6 +1,24 @@
 #!/bin/bash
+# Build the universal macOS app. It is ad-hoc signed unless these are set:
+#
+#   MACOS_SIGN_IDENTITY     a "Developer ID Application" certificate in the keychain: signs with the hardened runtime
+#   MACOS_NOTARY_KEY        an App Store Connect API key file (.p8), to notarize as well. It needs the identity above and
+#   MACOS_NOTARY_KEY_ID     the key's ID and
+#   MACOS_NOTARY_ISSUER     the issuer's ID
 set -euo pipefail
 cd "$(dirname "$0")/.."
+
+identity=${MACOS_SIGN_IDENTITY:--}
+notarize=
+if [[ -n ${MACOS_NOTARY_KEY:-}${MACOS_NOTARY_KEY_ID:-}${MACOS_NOTARY_ISSUER:-} ]]; then
+    : "${MACOS_SIGN_IDENTITY:?notarizing needs a Developer ID identity}" "${MACOS_NOTARY_KEY:?}"
+    : "${MACOS_NOTARY_KEY_ID:?}" "${MACOS_NOTARY_ISSUER:?}"
+    notarize=1
+fi
+if [[ -z ${BUILD_NUMBER:-} && $(git rev-parse --is-shallow-repository) != false ]]; then
+    echo 'The build number is the commit count: fetch the full Git history or set BUILD_NUMBER.' >&2
+    exit 1
+fi
 
 export MACOSX_DEPLOYMENT_TARGET=13.0
 export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-target}"
@@ -42,8 +60,21 @@ plutil -insert LSMinimumSystemVersion -string "$MACOSX_DEPLOYMENT_TARGET" "$plis
 plutil -insert NSHighResolutionCapable -bool YES "$plist"
 plutil -lint "$plist"
 
-codesign --force --sign - "$app"
+if [[ $identity == - ]]; then
+    codesign --force --sign - "$app"
+else
+    codesign --force --options runtime --timestamp --sign "$identity" "$app"
+fi
 codesign --verify --strict --all-architectures "$app"
+if [[ $notarize ]]; then
+    ditto -c -k --keepParent "$app" "$stage/notarize.zip"
+    xcrun notarytool submit "$stage/notarize.zip" --wait --timeout 45m \
+        --key "$MACOS_NOTARY_KEY" --key-id "$MACOS_NOTARY_KEY_ID" --issuer "$MACOS_NOTARY_ISSUER"
+    # Stapling fails unless Apple accepted the app, and lets it open without a network connection.
+    xcrun stapler staple "$app"
+    xcrun stapler validate "$app"
+    spctl --assess --type execute --verbose=2 "$app"
+fi
 archive=Second-Media-Brain-macOS-universal.zip
 ditto -c -k --keepParent "$app" "$stage/$archive"
 mv "$stage/$archive" "$out/$archive"

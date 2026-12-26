@@ -1,17 +1,28 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Per-user installer: no administrator rights, installs to %LOCALAPPDATA%\Programs\Second Media Brain.
-     Built by build-installer.ps1, which passes Version, ExePath and IconPath. -->
+     Built by build-installer.ps1, which passes Version, ExePath and IconPath. Windows compares only the first three
+     version fields, so Version is major.minor.build: the third field is the build number, not Cargo's patch. -->
 <Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
   <Package Name="Second Media Brain" Manufacturer="Second Media Brain" Version="$(Version)"
            UpgradeCode="19BE4F3F-84ED-43B6-B184-B322B0655E00" Scope="perUser" Language="1033">
-    <!-- The fixed UpgradeCode lets a newer MSI replace an older install in place; same-version upgrades let an MSI
-         rebuilt from the same version (a new ProductCode) replace one built earlier. -->
+    <!-- The fixed UpgradeCode lets a newer build replace an older one in place and refuses the reverse. Same-version
+         upgrades only cover an MSI rebuilt from the same commit (a new ProductCode): without them Windows would
+         install it as a second product. -->
     <MajorUpgrade AllowSameVersionUpgrades="yes"
                   DowngradeErrorMessage="A newer version of Second Media Brain is already installed." />
     <MediaTemplate EmbedCab="yes" />
 
     <Icon Id="SecondMediaBrain.ico" SourceFile="$(IconPath)" />
     <Property Id="ARPPRODUCTICON" Value="SecondMediaBrain.ico" />
+
+    <!-- The app doesn't start without Media Foundation, which Windows N leaves out. -->
+    <Property Id="MFPLAT">
+      <DirectorySearch Id="SystemFolder" Path="[System64Folder]" Depth="0">
+        <FileSearch Name="mfplat.dll" />
+      </DirectorySearch>
+    </Property>
+    <Launch Condition="Installed OR MFPLAT"
+            Message="Second Media Brain needs the Windows media components. On Windows N, add the Media Feature Pack in Settings, Optional features. Restart Windows, then open this installer again." />
 
     <StandardDirectory Id="LocalAppDataFolder">
       <Directory Id="ProgramsDir" Name="Programs">
