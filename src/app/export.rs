@@ -90,6 +90,7 @@ impl Gallery {
     }
 
     pub(super) fn export_selection(&mut self, cx: &mut Context<Self>) {
+        let generation = self.session.generation;
         let selection = self.visual_selection(cx);
         if selection.items.is_empty() {
             self.status = "Select images or videos outside the trash first".into();
@@ -108,7 +109,7 @@ impl Gallery {
                 Err(err) => Err(err),
                 Ok(Some(dir)) => {
                     let started = this.update(cx, |gallery, cx| {
-                        if gallery.store.root() != selection.root {
+                        if gallery.session.generation != generation {
                             return false;
                         }
                         gallery.status = "Making contact sheets…".into();
@@ -122,6 +123,9 @@ impl Gallery {
                 }
             };
             let _ = this.update(cx, |gallery, cx| {
+                if gallery.session.generation != generation {
+                    return;
+                }
                 gallery.status = match result {
                     Ok((path, missing)) => {
                         let warning = if missing == 0 { String::new() } else { format!(" ({missing} unavailable)") };
