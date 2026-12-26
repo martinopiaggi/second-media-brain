@@ -2,6 +2,8 @@
 
 A local library for images, GIFs and videos. Collect references, find them by colour or tag, and keep a board open over your work.
 
+I wrote about why I made it, and how the library works, in [Second Media Brain](https://martino.im/Second-Media-Brain) on my blog.
+
 ## Get started
 
 [Download a release](https://github.com/martinopiaggi/second-media-brain/releases) for Windows (x64 or ARM64), macOS 13+ (Intel or Apple silicon) or Arch Linux (x86-64). See [installation and prerequisites](docs/GUIDE.md#installation) for the right file, checksum verification and the optional browser extension.
@@ -46,4 +48,4 @@ For a particular build, check out its `v<version>-build.<number>` tag first. See
 
 Second Media Brain’s original code is available under the [Zero-Clause BSD license (0BSD)](LICENSE). You can use, modify and distribute it, including commercially, without attribution. Third-party dependencies and assets retain their own terms. Desktop packages include third-party notices in `NOTICE.txt`.
 
-[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Project background](https://martino.im)
+[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Blog post](https://martino.im/Second-Media-Brain)
