@@ -1,5 +1,7 @@
 use std::collections::{HashMap, HashSet};
 
+use unicode_normalization::UnicodeNormalization;
+
 use crate::catalog::{Folder, Tile};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -147,19 +149,54 @@ pub fn stats(tiles: &[Tile], folders: &HashSet<String>) -> Stats {
         if !in_some_folder(tile, folders) {
             stats.uncategorized += 1;
         }
-        if tile.tags.is_empty() {
+        if untagged(tile) {
             stats.untagged += 1;
         }
     }
     stats
 }
 
-/// Tags of items outside the trash, most used first. Tags differing only in case are one tag.
+/// Existing tags may be longer than the input limit. Never truncate their identity.
+pub(crate) fn tag_label(tag: &str) -> String {
+    tag.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect()
+}
+
+fn tag_key(tag: &str) -> String {
+    if tag.is_ascii() && !tag.contains(char::is_whitespace) {
+        return tag.to_ascii_lowercase();
+    }
+    tag_label(tag).to_lowercase()
+}
+
+pub fn same_tag(a: &str, b: &str) -> bool {
+    a == b || tag_key(a) == tag_key(b)
+}
+
+fn untagged(tile: &Tile) -> bool {
+    tile.tags.iter().all(|tag| tag.trim().is_empty())
+}
+
+pub(crate) fn distinct_labels(labels: impl Iterator<Item = String>) -> Vec<String> {
+    let mut seen = HashSet::new();
+    labels.filter(|label| !label.is_empty() && seen.insert(label.to_lowercase())).collect()
+}
+
+/// One chip per tag in first-seen order, keeping the first capitalization.
+pub fn tag_labels<'a>(tags: impl IntoIterator<Item = &'a String>) -> Vec<String> {
+    distinct_labels(tags.into_iter().map(|tag| tag_label(tag)))
+}
+
+/// Count items, not repeated spellings of a tag on the same item.
 pub fn tag_counts(tiles: &[Tile]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, (String, usize)> = HashMap::new();
+    let mut seen = HashSet::new();
     for tile in tiles.iter().filter(|tile| tile.trashed.is_none()) {
+        seen.clear();
         for tag in &tile.tags {
-            counts.entry(tag.to_lowercase()).or_insert_with(|| (tag.clone(), 0)).1 += 1;
+            let key = tag_key(tag);
+            if !key.is_empty() && seen.insert(key.clone()) {
+                counts.entry(key).or_insert_with(|| (tag_label(tag), 0)).1 += 1;
+            }
         }
     }
     let mut counts: Vec<_> = counts.into_values().collect();
@@ -270,9 +307,9 @@ fn in_view(tile: &Tile, folders: &HashSet<String>, view: &View) -> bool {
     match view {
         View::All | View::Trash => true,
         View::Uncategorized => !in_some_folder(tile, folders),
-        View::Untagged => tile.tags.is_empty(),
+        View::Untagged => untagged(tile),
         View::Folder(id) => tile.folders.iter().any(|folder| folder == id),
-        View::Tag(tag) => tile.tags.iter().any(|have| have.eq_ignore_ascii_case(tag)),
+        View::Tag(tag) => !tag.trim().is_empty() && tile.tags.iter().any(|have| same_tag(have, tag)),
     }
 }
 
@@ -283,7 +320,7 @@ fn in_some_folder(tile: &Tile, folders: &HashSet<String>) -> bool {
 enum Word {
     Pattern(regex::Regex),
     TagPrefix(String),
-    Text(String),
+    Text { text: String, tag: String },
 }
 
 impl Word {
@@ -301,14 +338,14 @@ impl Word {
                     || (!tile.ext.is_empty() && tile.name.rsplit_once('.').is_none_or(|(_, ext)| !ext.eq_ignore_ascii_case(&tile.ext))
                         && pattern.is_match(&format!("{}.{}", tile.name, tile.ext)))
             }
-            Word::TagPrefix(prefix) => tile.tags.iter().any(|tag| tag.to_lowercase().starts_with(prefix)),
-            Word::Text(text) => {
+            Word::TagPrefix(prefix) => tile.tags.iter().any(|tag| tag_key(tag).starts_with(prefix)),
+            Word::Text { text, tag } => {
                 tile.name.to_lowercase().contains(text)
                     || tile.notes.to_lowercase().contains(text)
                     || tile.fields.iter().any(|(_, value)| value.to_lowercase().contains(text))
                     || tile.about.contains(text)
                     || tile.ext == *text
-                    || tile.tags.iter().any(|tag| tag.to_lowercase().contains(text))
+                    || tile.tags.iter().any(|have| tag_key(have).contains(tag))
             }
         }
     }
@@ -316,10 +353,9 @@ impl Word {
 
 fn words(text: &str) -> Vec<Word> {
     text.split_whitespace()
-        .map(str::to_lowercase)
         .map(|word| match word.strip_prefix('#') {
-            Some(tag) if !tag.is_empty() => Word::TagPrefix(tag.to_string()),
-            _ => Word::Text(word),
+            Some(tag) if !tag.is_empty() => Word::TagPrefix(tag_key(tag)),
+            _ => Word::Text { text: word.to_lowercase(), tag: tag_key(word) },
         })
         .collect()
 }
@@ -406,6 +442,32 @@ mod tests {
         assert_eq!(run(View::Untagged), ["c", "a"]);
         assert_eq!(run(View::Tag("red".into())), ["b"]);
         assert_eq!(stats(&tiles, &folders), Stats { all: 3, uncategorized: 2, untagged: 2, trash: 1, bytes: 0 });
+    }
+
+    #[test]
+    fn unicode_tags_count_items_and_match_chips_views_and_search() {
+        let mut tiles = vec![tile("a", 1), tile("b", 2), tile("c", 3), tile("d", 4)];
+        tiles[0].tags = vec!["  CAFE\u{301}\tNOIR ".into(), "café noir".into()];
+        tiles[1].tags = vec!["café noir".into()];
+        tiles[2].tags = vec![" \t".into()];
+        tiles[2].notes = "cafe\u{301}".into();
+        tiles[3].tags = vec!["CAFÉ NOIR".into()];
+        tiles[3].trashed = Some(9);
+        assert_eq!(tag_counts(&tiles), [("CAFÉ NOIR".into(), 2)]);
+        assert_eq!(tag_labels(tiles.iter().flat_map(|tile| &tile.tags)), ["CAFÉ NOIR"]);
+        let folders = HashSet::new();
+        let run = |view, text: &str| {
+            let query = Query { view, text: text.into(), ..Query::default() };
+            ids(&tiles, &matching(&tiles, &folders, &query))
+        };
+        assert_eq!(run(View::Tag(" Café\u{a0} noir ".into()), ""), ["b", "a"]);
+        assert!(run(View::Tag("café".into()), "").is_empty());
+        assert_eq!(run(View::All, "#cafe\u{301}"), ["b", "a"]);
+        assert_eq!(run(View::All, "AFÉ"), ["b", "a"]);
+        assert_eq!(run(View::All, "afe\u{301}"), ["c", "b", "a"]);
+        assert_eq!(run(View::Untagged, ""), ["c"]);
+        assert_eq!(stats(&tiles, &folders).untagged, 1);
+        assert!(!same_tag("Straße", "STRASSE"));
     }
 
     #[test]

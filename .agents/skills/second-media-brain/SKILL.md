@@ -10,7 +10,7 @@ Use the smallest source the user authorized. A selection export is **not** permi
 
 ## Work directly in a library
 
-For a library task, read its `FORMAT.md` and [library reference](references/library.md). Use the supplied library root. A clear edit request is enough: make the change, verify it and report what changed. Ask if the target or intended outcome is ambiguous. For questions or suggestions, return findings instead.
+For a library task, read the [bundled library reference](references/library.md) and the library's `FORMAT.md` if present. For libraries without `FORMAT.md`, use the reference's [record layout](references/library.md#record-layout). Use the supplied library root. A clear edit request is enough: make the change, verify it and report what changed. Ask if the target or intended outcome is ambiguous. For questions or suggestions, return findings instead.
 
 - Edit the relevant JSON directly. The optional helper covers lookup and additive notes/tags batches, not the full range of edits. No app, MCP server or dedicated CLI is required.
 - Resolve records by permanent ID and exact filename. Keep `created` fixed, update `updated` on item changes and preserve unrelated data. Use the [write procedure](references/library.md#direct-edits) for custom fields, ratings, folders and saved boards.

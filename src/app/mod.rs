@@ -597,15 +597,16 @@ impl Gallery {
     }
 
     pub(super) fn add_tag(&mut self, ids: Vec<String>, tag: &str, cx: &mut Context<Self>) {
-        let tag = tag.trim().trim_start_matches('#').trim().to_string();
-        if tag.is_empty() || ids.is_empty() {
+        let tag = tag.trim().trim_start_matches('#');
+        let label = store::new_tag(tag);
+        if label.is_empty() || ids.is_empty() {
             return;
         }
-        let done = format!("Tagged {} with #{tag}", plural(ids.len()));
+        let done = format!("Tagged {} with #{label}", plural(ids.len()));
         self.edit(&ids, Field::Tags, done, |tile| {
-            let mut tags = tile.tags.clone();
-            tags.push(tag.clone());
-            tile.tags = store::normalize_tags(&tags);
+            if !tile.tags.iter().any(|have| query::same_tag(have, tag)) {
+                tile.tags.push(label.clone());
+            }
         });
         cx.notify();
     }
@@ -613,7 +614,7 @@ impl Gallery {
     pub(super) fn remove_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
         let ids = self.selected_ids();
         self.edit(&ids, Field::Tags, format!("Removed #{tag}"), |tile| {
-            tile.tags.retain(|have| !have.eq_ignore_ascii_case(tag))
+            tile.tags.retain(|have| !query::same_tag(have, tag))
         });
         cx.notify();
     }

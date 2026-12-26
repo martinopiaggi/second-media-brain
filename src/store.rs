@@ -15,6 +15,7 @@ use serde_json::{Map, Value};
 use crate::{
     appearance::{self, Change},
     catalog::{Folder, Tile, is_library, load_folders},
+    query,
     thumbs::Cache,
 };
 
@@ -164,9 +165,7 @@ impl Store {
                     Field::Name => next.name = edited.name,
                     Field::Notes => next.notes = (!edited.notes.is_empty()).then_some(edited.notes),
                     Field::Rating => next.rating = edited.rating.min(5),
-                    Field::Tags => {
-                        merge_membership(&mut next.tags, &before.tags, &edited.tags, str::eq_ignore_ascii_case)
-                    }
+                    Field::Tags => merge_membership(&mut next.tags, &before.tags, &edited.tags, query::same_tag),
                     Field::Folders => {
                         merge_membership(&mut next.folders, &before.folders, &edited.folders, str::eq);
                         drop_folder_dates(&mut next);
@@ -519,16 +518,20 @@ pub fn clean_name(name: &str, max: usize) -> String {
     }
 }
 
-/// Tags with single spaces, at most 40 characters, and no two that differ only in case.
-pub fn normalize_tags(tags: &[String]) -> Vec<String> {
-    let mut out: Vec<String> = Vec::new();
-    for tag in tags {
-        let tag: String = tag.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(40).collect();
-        if !tag.is_empty() && !out.iter().any(|have| have.eq_ignore_ascii_case(&tag)) {
-            out.push(tag);
+/// Apply the input limit only to new tags, after Unicode and whitespace normalization.
+pub fn new_tag(tag: &str) -> String {
+    let mut label = query::tag_label(tag);
+    if let Some((end, _)) = label.char_indices().nth(40) {
+        label.truncate(end);
+        if label.ends_with(' ') {
+            label.pop();
         }
     }
-    out
+    label
+}
+
+pub fn normalize_tags(tags: &[String]) -> Vec<String> {
+    query::distinct_labels(tags.iter().map(|tag| new_tag(tag)))
 }
 
 /// Millisecond timestamp in base 36 followed by 12 random hex digits.
@@ -615,6 +618,28 @@ mod tests {
         assert_eq!(saved.tags, ["night", "new"]);
         assert_eq!(saved.extra["folderAdded"], serde_json::json!({"c":2}));
         assert_eq!(saved.extra["ai"], disk.extra["ai"]);
+    }
+
+    #[test]
+    fn unicode_tag_edits_merge_by_identity_without_rewriting_other_tags() {
+        let root = metadata_library();
+        let store = Store::open(root.path());
+        let mut disk = store.library.read_item("Alpha.jpg").unwrap();
+        let long = "é".repeat(40);
+        let keep = format!("{long}a");
+        let remove = format!("{long}b");
+        disk.tags = vec!["CAFÉ noir".into(), keep.clone(), remove.clone()];
+        store.library.update_item(&disk).unwrap();
+        let tile = Tile::from_item(disk.clone(), Some(store.library.media_path(&disk.file).unwrap()), None);
+        disk.tags = vec!["cafe\u{301}\tNOIR".into(), keep.clone(), remove, "  ÉTÉ ".into()];
+        store.library.update_item(&disk).unwrap();
+        let edited = store
+            .save(&[&tile], Field::Tags, |t| {
+                t.tags = vec![keep.clone(), "été".into(), "new".into()];
+            })
+            .unwrap();
+        assert_eq!(edited[0].tags, [keep, "  ÉTÉ ".into(), "new".into()]);
+        assert_eq!(store.library.read_item(&disk.file).unwrap().tags, edited[0].tags);
     }
 
     #[test]
@@ -1026,6 +1051,9 @@ mod tests {
         assert_eq!(clean_name("  a/b:c  ", 120), "a b c");
         assert_eq!(clean_name("???", 120), "untitled");
         assert_eq!(normalize_tags(&["  x  y ".into(), "X Y".into(), "".into()]), ["x y"]);
+        assert_eq!(normalize_tags(&[" Cafe\u{301}  Noir".into(), "CAFÉ NOIR".into()]), ["Café Noir"]);
+        assert_eq!(normalize_tags(&["e\u{301}".repeat(41), "É".repeat(42)]), ["é".repeat(40)]);
+        assert_eq!(new_tag(&format!("{} more", "é".repeat(39))), "é".repeat(39));
         assert_eq!(kind_of("gif"), "gif");
     }
 }

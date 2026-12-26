@@ -4,7 +4,7 @@
 
 Use regular file tools to read and write the library. The helper below is optional.
 
-1. Read `FORMAT.md`. Match the item by ID and exact filename, including extension. For bulk writes, close other writers and back up the affected metadata outside the library.
+1. Read `FORMAT.md` if present. For older libraries without it, use the [record layout](#record-layout) here. Match the item by ID and exact filename, including extension. For bulk writes, close other writers and back up the affected metadata outside the library.
 2. Change only the requested keys. Merge custom properties into `fields`, preserving other keys. For example, setting `fields.lighting` to `"side light"` must not replace `fields.caption`. Use `notes` for **Add a note**, not the source `description`. Use existing folder IDs for membership. Validate references and avoid parent cycles.
 3. Keep IDs and `created` stable. For changed items set `updated` to the current UTC ISO timestamp. Recheck the original bytes before replacing each record atomically with a temporary file in the same directory. Stop on concurrent changes. Read back the saved records, verify the intended differences and report conflicts. There is no multi-file transaction or built-in batch undo.
 4. For requested imports, copy originals without overwriting existing files, then create the matching JSON with a new unique ID and both timestamps. Avoid changing originals for metadata work. Use `trashed` for moving an item to Trash and remove it for restore.
@@ -20,7 +20,7 @@ python3 -I scripts/catalog.py '/path/to/library' --tag cinematic --offset 12 --l
 python3 -I scripts/catalog.py '/path/to/library' --id img_123
 ```
 
-Lookup reads metadata and checks original availability without writing. It prints a JSON page sorted by record filename, with `total`, `skipped` (invalid records) and `results`. `--offset` starts at zero; `--limit` defaults to 24 and cannot exceed 100. Filters combine. Tags are exact, case-insensitive matches. A short page is not a representative sample of the whole collection. A duplicate ID is ambiguous: stop and report it, don't repair it.
+Lookup reads metadata and checks original availability without writing. It prints a JSON page sorted by record filename, with `total`, `skipped` (invalid records) and `results`. `--offset` starts at zero; `--limit` defaults to 24 and cannot exceed 100. Filters combine. Tags are exact matches using the [tag rules](#record-layout) below. Lookup returns one label per tag, without changing the stored strings. A short page is not a representative sample of the whole collection. A duplicate ID is ambiguous: stop and report it, don't repair it.
 
 ## Save a batch
 
@@ -44,8 +44,20 @@ Each changed record gets a UTC `updated` timestamp, an atomic replacement and a 
 ## Record layout
 
 - `metadata/items/<filename>.json` describes `files/<filename>`, including the extension. Only `id`, `created` and `updated` are required for an item. If present, `file` must exactly match the filename. Use the filename from lookup for changes even if the record omits `file`. `name` is only a display title. Use only regular files under the approved root. Skip symlinks, path traversal, `.sync-conflict-` copies and records with a `trashed` timestamp. Missing originals may still be syncing.
-- `id` is permanent. `folders` contains folder IDs; `tags` contains strings. `rating` ranges from 0 (unrated) to 5. Notes and source information are private; omit them unless needed and explicitly requested.
-- `metadata/folders/<label>.json` defines a folder. Resolve it by ID, not title. `parent` refers to another folder ID. Ask which one if multiple folders have the requested name.
-- `metadata/boards/<label>.json` uses the folder record's **exact filename** when present. Intersect `spots` and `zOrder` with current non-trashed members; stale positions are retained by design. Only use `spots` for `mode: free`. In `grid` or `masonry` mode the saved spots may be from an earlier arrangement. `view` is the camera. Temporary boards and current selections exist only in the app; request an export.
+- Use UTF-8 JSON. Item and folder IDs are permanent, unique strings of 1–80 ASCII letters, digits, `_` or `-`. Timestamps are UTC ISO 8601 strings such as `2026-12-25T10:00:00.000Z`. An item's `folders` contains folder IDs. `rating` ranges from 0 (unrated) to 5. Notes and source information are private; omit them unless needed and explicitly requested.
+- `tags` contains strings. Trim and collapse whitespace to single spaces, normalize to Unicode NFC, then compare by Unicode lowercase (not full case folding). `CAFÉ` matches `café`; `Straße` differs from `STRASSE`. Keep the first spelling. Limit new tags to 40 Unicode characters after normalization; leave existing tags intact when adding others.
+- `metadata/folders/Lighting.json` requires all three keys in this minimal example: `{"id":"light_01","name":"Lighting","created":"2026-12-25T10:00:00.000Z"}`. Resolve it by ID, not title. Ask which one if names repeat. Optional `parent` refers to another folder ID. For a label change edit `name`, keeping both filenames stable.
+- `metadata/boards/Lighting.json`, if present, uses the folder record's **exact filename**. A minimal board is `{"mode":"free"}`. Stored `mode` values are `free`, `grid` and `masonry`. The optional `view` requires numeric `x`, `y` and positive scale `s`. For example, for an item with `id` `frame_01` and `folders` containing `light_01`:
+
+```json
+{
+  "mode": "free",
+  "view": {"x": 0, "y": 0, "s": 1},
+  "spots": {"frame_01": {"x": 20, "y": 30, "w": 320, "h": 180}},
+  "zOrder": ["frame_01"]
+}
+```
+
+Intersect `spots` (rectangles keyed by item ID) and `zOrder` (stacking order) with current non-trashed members; preserve stale positions. Only use `spots` for `free` mode. In `grid` or `masonry` mode they may be from an earlier arrangement. Temporary boards and current selections exist only in the app; request an export. Export `layout` (`Free`, `Grid`, `Waterfall`) and per-item `spot` are not saved-board keys.
 
 If a file changes during review, verify the ID again or request a fresh export. Do not read extension tokens, device preferences or unrelated files.

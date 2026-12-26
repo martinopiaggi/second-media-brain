@@ -6,6 +6,7 @@ import re
 import stat
 import sys
 import tempfile
+import unicodedata
 
 
 def media_type(filename):
@@ -25,6 +26,7 @@ def records(root, folders):
         raise ValueError("Linked metadata directories are not supported")
     if folders and not directory.exists():
         return
+    timestamps = ("created",) if folders else ("created", "updated")
     seen = set()
     for path in sorted(directory.glob("*.json")):
         if ".sync-conflict-" in path.name or path.is_symlink() or not path.is_file():
@@ -36,14 +38,14 @@ def records(root, folders):
             key = record.get("id")
             if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_-]{1,80}", key):
                 raise ValueError
+            for field in timestamps:
+                stamp = record.get(field)
+                if not isinstance(stamp, str) or datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is None:
+                    raise ValueError
             if folders:
                 if "name" not in record:
                     raise ValueError
             else:
-                for field in ("created", "updated"):
-                    stamp = record.get(field)
-                    if not isinstance(stamp, str) or datetime.fromisoformat(stamp.replace("Z", "+00:00")).tzinfo is None:
-                        raise ValueError
                 if record.get("file", path.stem) != path.stem or "\\" in path.stem or path.stem in {".", ".."}:
                     raise ValueError
                 for field in ("tags", "folders"):
@@ -60,10 +62,26 @@ def records(root, folders):
             yield path, record
 
 
+def tag_label(tag):
+    # Python also treats four ASCII separators as whitespace; Rust uses Unicode White_Space.
+    spaced = re.sub(r"[^\S\x1c-\x1f]+", " ", tag).strip(" ")
+    return unicodedata.normalize("NFC", spaced)
+
+
+def tag_labels(tags):
+    labels = {}
+    for tag in tags:
+        label = tag_label(tag)
+        if label:
+            labels.setdefault(label.lower(), label)
+    return labels
+
+
 def lookup(args):
     root = args.library.resolve(strict=True)
     if not (root / "metadata" / "items").is_dir():
         raise ValueError("Expected a library containing metadata/items")
+    wanted = tag_label(args.tag).lower() if args.tag is not None else None
     total = skipped = 0
     results = []
     for pair in records(root, args.folders):
@@ -75,7 +93,8 @@ def lookup(args):
             continue
         if args.folder_id and args.folder_id not in item.get("folders", []):
             continue
-        if args.tag and not any(tag.casefold() == args.tag.casefold() for tag in item.get("tags", [])):
+        labels = {} if args.folders else tag_labels(item.get("tags", []))
+        if wanted is not None and wanted not in labels:
             continue
         total += 1
         if total <= args.offset or len(results) >= args.limit:
@@ -87,7 +106,7 @@ def lookup(args):
             source = root / "files" / path.stem
             available = source.is_file() and source.resolve() == source
             result.update(type=item.get("type") or media_type(path.stem), rating=item.get("rating", 0),
-                          tags=item.get("tags", []), file=path.stem if available else None)
+                          tags=list(labels.values()), file=path.stem if available else None)
         results.append(result)
     return {"total": total, "skipped": skipped, "results": results}
 
@@ -106,15 +125,20 @@ def merge_changes(item, change, filename):
             raise ValueError(f"Existing note differs: {item['id']}")
         updated["notes"] = note
     tags = change.get("tags", [])
-    if not isinstance(tags, list) or not all(isinstance(t, str) and t.strip() for t in tags):
+    if not isinstance(tags, list) or not all(isinstance(t, str) for t in tags):
         raise ValueError("Expected a list of non-empty tags")
     merged = list(item.get("tags", []))
-    seen = {tag.casefold() for tag in merged}
+    seen = set(tag_labels(merged))
     for tag in tags:
-        tag = tag.strip()
-        if tag.casefold() not in seen:
-            merged.append(tag)
-            seen.add(tag.casefold())
+        label = tag_label(tag)
+        if not label:
+            raise ValueError("Expected a list of non-empty tags")
+        if label.lower() in seen:
+            continue
+        label = label[:40].rstrip(" ")
+        if label.lower() not in seen:
+            merged.append(label)
+            seen.add(label.lower())
     if merged:
         updated["tags"] = merged
     return updated

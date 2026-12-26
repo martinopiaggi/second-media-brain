@@ -112,6 +112,27 @@ class LibrarySkill(unittest.TestCase):
         self.assertEqual(source.read_bytes(), b"original")
         self.assertEqual(list(self.items.iterdir()), [path])
 
+    def test_unicode_tag_lookup_and_additions_share_one_identity(self):
+        long_tag = "a" * 40 + "b"
+        original = ["  CAFE\u0301\tNOIR ", "café noir", "Straße", long_tag]
+        self.record("A", tags=original)
+        self.record("B", tags=["café noir", "STRASSE"])
+        (self.root / "files/A.jpg").touch()
+        found = self.run_helper("--tag", "  Café\u00a0 noir  ")
+        self.assertEqual(found["total"], 2)
+        self.assertEqual(found["results"][0]["tags"], ["CAFÉ NOIR", "Straße", long_tag])
+        self.assertEqual(self.run_helper("--tag", "café")["total"], 0)
+        self.assertEqual(self.run_helper("--tag", "strasse")["total"], 1)
+        self.assertEqual(self.run_helper("--tag", long_tag[:-1])["total"], 0)
+        args = self.changes({"id": "A", "file": "A.jpg", "tags": [
+            "café noir", "STRASSE", long_tag, "  E\u0301te\u0301\tbleu ", "ÉTÉ BLEU",
+            "e\u0301" * 41, "É" * 42, "x" * 39 + " more",
+        ]})
+        self.assertEqual(self.run_helper(*args, "--apply")["written"], 1)
+        saved = json.loads((self.items / "A.jpg.json").read_bytes())
+        self.assertEqual(saved["tags"], original + ["STRASSE", "Été bleu", "é" * 40, "x" * 39])
+        self.assertEqual(self.run_helper(*args)["changes"], 0)
+
     def test_batch_preflight_rejects_conflicts_before_writing(self):
         self.record("A")
         self.record("B", notes="private")
@@ -153,10 +174,23 @@ class LibrarySkill(unittest.TestCase):
     def test_folder_record_and_bounds(self):
         folders = self.root / "metadata/folders"
         folders.mkdir()
-        (folders / "Light (2).json").write_text(json.dumps({"id": "x", "name": "Light"}))
+        folder = {"id": "x", "name": "New label", "created": "2026-12-25T10:00:00.000Z"}
+        (folders / "Light (2).json").write_text(json.dumps(folder))
         page = self.run_helper("--folders", "--id", "x")
-        self.assertEqual(page["results"][0]["record"], "Light (2).json")
+        self.assertEqual(page["results"], [{"id": "x", "name": "New label", "parent": None, "record": "Light (2).json"}])
         self.run_helper("--limit", "101", success=False)
+
+    def test_folder_requires_a_timestamp_with_a_timezone(self):
+        folders = self.root / "metadata/folders"
+        folders.mkdir()
+        for name, fields in {
+            "missing": {}, "null": {"created": None}, "bad": {"created": "not a date"},
+            "naive": {"created": "2026-12-25T10:00:00"}, "offset": {"created": "2026-12-25T11:00:00+01:00"},
+        }.items():
+            (folders / (name + ".json")).write_text(json.dumps({"id": name, "name": name, **fields}))
+        page = self.run_helper("--folders")
+        self.assertEqual((page["total"], page["skipped"]), (1, 4))
+        self.assertEqual(page["results"][0]["id"], "offset")
 
 
 if __name__ == "__main__":

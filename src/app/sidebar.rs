@@ -2,7 +2,7 @@ use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, FocusHandle, Focusable, FontWeight, MouseButton,
     MouseDownEvent, SharedString, Stateful, Subscription, WeakEntity, Window, div, prelude::*, px,
 };
-use second_media_brain::query::View;
+use second_media_brain::query::{self, View};
 
 use super::{
     DragChip, DraggedFolder, DraggedItems, Gallery,
@@ -205,7 +205,7 @@ impl Sidebar {
             .take(MAX_TAGS)
             .enumerate()
             .map(|(index, (tag, count))| {
-                let on = matches!(&gallery.query.view, View::Tag(have) if have.eq_ignore_ascii_case(tag));
+                let on = matches!(&gallery.query.view, View::Tag(have) if query::same_tag(have, tag));
                 let (select, drop) = (tag.clone(), tag.clone());
                 row(("tag", index), on)
                     .child(icon(Icon::Hash, 16., if on { ACCENT_TEXT } else { FAINT }))

@@ -4,7 +4,11 @@ use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, Entity, FocusHandle, Focusable, FontWeight, ObjectFit,
     Subscription, WeakEntity, Window, div, img, prelude::*, px, relative, rgb,
 };
-use second_media_brain::{catalog::Tile, color, query::View};
+use second_media_brain::{
+    catalog::Tile,
+    color,
+    query::{self, View},
+};
 
 use super::{
     Gallery, INSPECTOR,
@@ -230,6 +234,7 @@ impl Inspector {
         let text = (!tile.text.is_empty()).then(|| tile.text.chars().take(600).collect::<String>());
         let trashed = tile.trashed.is_some();
         let has_file = tile.file.is_some();
+        let tags = query::tag_labels(&tile.tags);
 
         div()
             .flex()
@@ -291,7 +296,7 @@ impl Inspector {
                         cx.notify();
                     })),
             )
-            .when(!tile.tags.is_empty(), |panel| panel.child(self.tag_chips(&tile.tags, cx)))
+            .when(!tags.is_empty(), |panel| panel.child(self.tag_chips(&tags, cx)))
             .child(self.tag.clone())
             .child(self.notes.clone())
             .children(tile.fields.iter().map(|(key, value)| {
@@ -390,12 +395,7 @@ impl Inspector {
 
     fn selection_panel(&self, gallery: &Gallery, cx: &Context<Self>) -> Div {
         let tiles: Vec<&Tile> = gallery.selection.iter().filter_map(|id| gallery.tile(id)).collect();
-        let mut shared: Vec<String> = Vec::new();
-        for tag in tiles.iter().flat_map(|tile| &tile.tags) {
-            if !shared.iter().any(|have| have.eq_ignore_ascii_case(tag)) {
-                shared.push(tag.clone());
-            }
-        }
+        let shared = query::tag_labels(tiles.iter().flat_map(|tile| &tile.tags));
         let all_trashed = tiles.iter().all(|tile| tile.trashed.is_some());
         let members: Vec<HashSet<&str>> =
             tiles.iter().map(|tile| tile.folders.iter().map(String::as_str).collect()).collect();
