@@ -2,6 +2,10 @@ use std::path::Path;
 
 use crate::decode::Bgra;
 
+#[cfg(windows)]
+#[path = "app/system/windows_path.rs"]
+mod windows_path;
+
 /// The thumbnail Windows Explorer would show for the file, as BGRA fitted inside `edge`. It covers what the
 /// `image` crate can't read: videos, and AVIF or HEIC when their codecs are installed. Fails rather than
 /// returning a generic file icon.
@@ -24,8 +28,7 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
     };
 
     let edge = edge.clamp(16, 2560) as i32;
-    // The shell's parser rejects forward slashes, which library paths contain (`files\<id>/<name>`).
-    let path: std::path::PathBuf = path.components().collect();
+    let path = windows_path::for_shell(path);
     let path = path.as_path();
     // SAFETY: plain Win32 calls. Every handle made here is released before returning, and the pixel buffer
     // passed to GetDIBits holds exactly width * height 32-bit pixels, as the header describes.

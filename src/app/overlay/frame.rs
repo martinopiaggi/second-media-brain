@@ -39,7 +39,10 @@ pub(super) fn open(
         .unwrap_or_else(|| Bounds::centered(None, size(px(560.), px(420.)), cx));
     let options = || WindowOptions {
         window_bounds: Some(WindowBounds::Windowed(bounds)),
-        titlebar: None,
+        // GPUI only requests AppKit's resizable style when a titlebar is configured.
+        titlebar: cfg!(target_os = "macos")
+            .then_some(gpui::TitlebarOptions { appears_transparent: true, ..Default::default() }),
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
         window_decorations: Some(WindowDecorations::Client),
         window_background: WindowBackgroundAppearance::Transparent,
         window_min_size: Some(minimum()),
@@ -86,7 +89,13 @@ pub(super) fn open(
         }
         return Ok(cx.open_window(options(), |window, cx| build(frame, window, cx))?.into());
     }
-    Ok(cx.open_window(options(), |window, cx| build(Frame::Native, window, cx))?.into())
+    Ok(cx
+        .open_window(options(), |window, cx| {
+            #[cfg(target_os = "macos")]
+            window.set_native_titlebar_visibility(false);
+            build(Frame::Native, window, cx)
+        })?
+        .into())
 }
 
 impl Frame {

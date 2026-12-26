@@ -69,6 +69,12 @@ void *smb_movie_open(const char *path, bool muted) {
     @autoreleasepool {
         SMBMovie *movie = [SMBMovie new];
         AVPlayerItem *item = [AVPlayerItem playerItemWithURL:fileURL(path)];
+        AVAssetTrack *track = [item.asset tracksWithMediaType:AVMediaTypeVideo].firstObject;
+        if (track && !CGAffineTransformIsIdentity(track.preferredTransform)) {
+            // Have AVFoundation apply the preferred transform in the composition. Video output
+            // then delivers presentation-oriented buffers; smb_frame only scales them.
+            item.videoComposition = [AVVideoComposition videoCompositionWithPropertiesOfAsset:item.asset];
+        }
         movie.output = [[AVPlayerItemVideoOutput alloc] initWithPixelBufferAttributes:@{
             (__bridge NSString *)kCVPixelBufferPixelFormatTypeKey: @(kCVPixelFormatType_32BGRA)
         }];

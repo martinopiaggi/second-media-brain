@@ -4,6 +4,9 @@ use std::{
     process::Command,
 };
 
+#[cfg(any(windows, test))]
+mod windows_path;
+
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
 
@@ -30,11 +33,10 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
-        Command::new("explorer")
-            .raw_arg(format!("/select,\"{}\"", native(path).display()))
-            .creation_flags(NO_WINDOW)
-            .spawn()
-            .map(drop)
+        let mut select = std::ffi::OsString::from("/select,\"");
+        select.push(windows_path::for_shell(path));
+        select.push("\"");
+        Command::new("explorer").raw_arg(select).creation_flags(NO_WINDOW).spawn().map(drop)
     }
     #[cfg(target_os = "macos")]
     {
