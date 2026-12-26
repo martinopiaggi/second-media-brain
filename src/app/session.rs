@@ -14,6 +14,7 @@ use super::{Gallery, GalleryEvent, menu::Confirm, root, stored_appearance};
 pub(super) struct LibrarySession {
     pub generation: u64,
     pub opening: bool,
+    pub floating: bool,
 }
 
 pub(super) struct PendingConfirmation {
@@ -76,7 +77,7 @@ impl Gallery {
                 cx.notify();
             });
             let loaded = cx.background_spawn(async move { root::open_library(&dir, create) }).await;
-            let _ = this.update_in(cx, |this, window, cx| {
+            let _ = super::watch::update_in_own_window(&this, cx, |this, window, cx| {
                 this.session.opening = false;
                 match loaded {
                     Ok(catalog) => this.switch_library(catalog, window, cx),
@@ -89,6 +90,11 @@ impl Gallery {
     }
 
     pub(super) fn finish_session(&mut self, cx: &mut Context<Self>) -> bool {
+        if self.session.floating {
+            self.status = "A board is opening; try again".into();
+            cx.notify();
+            return false;
+        }
         if !self.flush_edits(cx) || !self.finish_boards(cx) {
             cx.notify();
             return false;

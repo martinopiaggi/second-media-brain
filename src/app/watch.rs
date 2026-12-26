@@ -268,9 +268,7 @@ impl Gallery {
             }
             let ids: HashSet<_> = catalog.tiles.iter().map(|item| &item.id).collect();
             forgotten.extend(self.tiles.iter().filter(|item| !ids.contains(&item.id)).map(|item| item.id.clone()));
-            if self.folders != catalog.folders
-                && matches!(self.confirm.as_ref().map(|pending| &pending.action), Some(super::Confirm::DeleteFolder(_)))
-            {
+            if self.folders != catalog.folders && matches!(self.confirmation(), Some(super::Confirm::DeleteFolder(_))) {
                 self.confirm = None;
                 self.status = "Folders changed on disk; review them before deleting".into();
             }

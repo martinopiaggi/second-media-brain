@@ -11,6 +11,7 @@ use super::{
     Gallery,
     board::{Action, Board, BoardEvent, Mode},
     command,
+    menu::Confirm,
     prefs::Float,
     system,
     theme::*,
@@ -109,7 +110,7 @@ impl Overlay {
         ];
         let this = cx.entity().downgrade();
         window.on_window_should_close(cx, move |_, cx| {
-            this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.keep(cx)))
+            this.upgrade().is_none_or(|this| this.update(cx, |this, cx| this.can_close(cx)))
         });
         subscriptions
     }
@@ -211,7 +212,7 @@ impl Overlay {
     }
 
     /// Saves what moved on the board, and how the window was left for the next one. False when the board couldn't be
-    /// saved: closing the window would lose the changes.
+    /// saved and its changes are only here.
     fn keep(&mut self, cx: &mut Context<Self>) -> bool {
         let look = self.look.clone();
         self.gallery
@@ -232,9 +233,19 @@ impl Overlay {
     }
 
     pub(super) fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.keep(cx) {
+        if self.can_close(cx) {
             window.remove_window();
         }
+    }
+
+    /// Whether closing loses nothing. If it would, the gallery asks whether to discard the changes.
+    fn can_close(&mut self, cx: &mut Context<Self>) -> bool {
+        let saved = self.keep(cx);
+        if !saved {
+            let board = self.board.clone();
+            let _ = self.gallery.update(cx, |gallery, cx| gallery.ask(Confirm::DiscardBoards(vec![board]), cx));
+        }
+        saved
     }
 
     /// Puts the board back in the gallery's window, as it is now, even with changes that couldn't be saved.
@@ -311,7 +322,8 @@ impl Overlay {
         let opacity = format!("Background {:.0}%   [ / ]", self.look.opacity * 100.);
         let wide = width >= px(320.);
         let desktop = self.frame == Frame::DesktopMenu;
-        let problem = self.board.read(cx).save_error().or_else(|| self.problem.clone());
+        let unsaved = self.board.read(cx).save_error().map(|error| format!("Unsaved, see the gallery: {error}").into());
+        let problem = unsaved.or_else(|| self.problem.clone());
         let color = if problem.is_some() { DANGER } else { DIM };
         let title = problem.unwrap_or_else(|| self.title.clone());
         div()

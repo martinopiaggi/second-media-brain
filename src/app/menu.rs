@@ -1,13 +1,18 @@
 use gpui::{
-    AnyElement, ClipboardItem, Context, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString, Window,
-    div, prelude::*, px,
+    AnyElement, ClipboardItem, Context, Entity, FontWeight, MouseButton, MouseDownEvent, Pixels, Point, SharedString,
+    Window, div, prelude::*, px,
 };
 use second_media_brain::{
     layout::Layout,
     query::{KINDS, SortKey, View},
 };
 
-use super::{Gallery, board::Action, system::is_web, theme::*};
+use super::{
+    Gallery,
+    board::{Action, Board},
+    system::is_web,
+    theme::*,
+};
 
 const MENU_WIDTH: f32 = 256.;
 const ROW: f32 = 28.0;
@@ -49,6 +54,8 @@ pub enum Confirm {
     DeleteForever(Vec<String>),
     EmptyTrash(Vec<String>),
     DeleteFolder(String),
+    /// Boards that couldn't be saved when they, or the library, were to close.
+    DiscardBoards(Vec<Entity<Board>>),
 }
 
 type Run = Box<dyn Fn(&mut Gallery, &mut Window, &mut Context<Gallery>)>;
@@ -583,7 +590,7 @@ impl Gallery {
     }
 
     pub(super) fn confirm_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let confirm = &self.confirm.as_ref()?.action;
+        let confirm = self.confirmation()?;
         let (title, message, verb) = match confirm {
             Confirm::DeleteForever(ids) => (
                 format!("Delete {} for good?", plural(ids.len())),
@@ -603,6 +610,25 @@ impl Gallery {
                     "Delete folder",
                 )
             }
+            Confirm::DiscardBoards(boards) => {
+                let name = match boards.as_slice() {
+                    [board] => board.read(cx).folder().and_then(|id| self.folder(id)).map(|folder| &folder.name),
+                    _ => None,
+                };
+                let boards =
+                    name.map_or_else(|| format!("{} boards", boards.len()), |n| format!("\u{201c}{n}\u{201d}"));
+                (
+                    format!("Discard unsaved changes to {boards}?"),
+                    "They couldn't be saved. Keep the board open to try again later, or close it and lose what \
+                     changed since it was last saved. This can't be undone.",
+                    "Discard changes",
+                )
+            }
+        };
+        // Enter keeps the edits: a key pressed to close a board mustn't go on to lose it.
+        let (cancel, ok) = match confirm {
+            Confirm::DiscardBoards(_) => ("Keep editing  (Enter)", verb.to_string()),
+            _ => ("Cancel  (Esc)", format!("{verb}  (Enter)")),
         };
         Some(
             scrim("confirm")
@@ -618,7 +644,7 @@ impl Gallery {
                                 .gap(px(8.))
                                 .child(button(
                                     "confirm-cancel",
-                                    "Cancel  (Esc)",
+                                    cancel,
                                     false,
                                     cx.listener(|this, _, _, cx| {
                                         this.dismiss(cx);
@@ -626,7 +652,7 @@ impl Gallery {
                                 ))
                                 .child(danger_button(
                                     "confirm-ok",
-                                    format!("{verb}  (Enter)"),
+                                    ok,
                                     cx.listener(|this, _, _, cx| this.run_confirmed(cx)),
                                 )),
                         ),

@@ -744,6 +744,10 @@ impl Gallery {
         self.ask(Confirm::EmptyTrash(ids), cx);
     }
 
+    fn confirmation(&self) -> Option<&Confirm> {
+        self.confirm.as_ref().map(|pending| &pending.action)
+    }
+
     fn run_confirmed(&mut self, cx: &mut Context<Self>) {
         let Some(confirm) = self.confirm.take() else { return };
         if self.session.opening || confirm.generation != self.session.generation {
@@ -772,6 +776,7 @@ impl Gallery {
                 self.refresh();
                 self.close_deleted_boards(cx);
             }
+            Confirm::DiscardBoards(boards) => self.discard_boards(boards, cx),
         }
         cx.notify();
     }
@@ -954,23 +959,38 @@ impl Gallery {
 
     /// Closes the boards of folders that are gone. Their layouts went with the folders, so nothing is saved.
     fn close_deleted_boards(&mut self, cx: &mut Context<Self>) {
-        let gone = |board: &Entity<Board>, folders: &HashSet<String>, cx: &App| {
-            board.read(cx).folder().is_some_and(|id| !folders.contains(id))
-        };
-        if self.board.as_ref().is_some_and(|board| gone(board, &self.folder_ids, cx)) {
+        let mut gone = self.live_boards(cx);
+        gone.retain(|board| board.read(cx).folder().is_some_and(|id| !self.folder_ids.contains(id)));
+        self.drop_boards(&gone, cx);
+    }
+
+    /// Closes these boards, docked or floating, without saving them.
+    fn drop_boards(&mut self, boards: &[Entity<Board>], cx: &mut Context<Self>) {
+        if self.board.as_ref().is_some_and(|board| boards.contains(board)) {
             self.board = None;
             self.board_events = None;
+            self.reconcile_selection();
             cx.notify();
         }
         for (window, overlay) in self.floating_boards(cx) {
-            if gone(&overlay.read(cx).board, &self.folder_ids, cx) {
+            if boards.contains(&overlay.read(cx).board) {
                 self.close_floating(window, &overlay, cx);
             }
         }
     }
 
+    /// Closes the boards that still can't be saved. One that can be by now is saved and stays open.
+    fn discard_boards(&mut self, mut boards: Vec<Entity<Board>>, cx: &mut Context<Self>) {
+        boards.retain(|board| !self.save_board(board, cx));
+        if !boards.is_empty() {
+            self.drop_boards(&boards, cx);
+            self.status = "Unsaved board changes discarded".into();
+        }
+    }
+
     /// Saves and closes every board, docked and floating, while the store is still the one they came from. When one
-    /// can't be saved they all stay open and this is false: leaving the library would lose its changes.
+    /// can't be saved they all stay open and this is false: leaving the library would lose its changes. The user is
+    /// asked whether to discard them, and can then leave again.
     pub(super) fn finish_boards(&mut self, cx: &mut Context<Self>) -> bool {
         let (floating, open) = (self.floating_boards(cx), cx.windows());
         if self.floating.iter().any(|window| open.contains(window) && !floating.iter().any(|(have, _)| have == window))
@@ -979,11 +999,10 @@ impl Gallery {
             cx.notify();
             return false;
         }
-        let mut saved = true;
-        for board in self.live_boards(cx) {
-            saved &= self.save_board(&board, cx);
-        }
-        if !saved {
+        let mut unsaved = self.live_boards(cx);
+        unsaved.retain(|board| !self.save_board(board, cx));
+        if !unsaved.is_empty() {
+            self.ask(Confirm::DiscardBoards(unsaved), cx);
             return false;
         }
         self.close_board(cx);
@@ -1061,12 +1080,16 @@ impl Gallery {
 
     /// Moves the board on screen, or a new one, into a window of its own that floats over other programs.
     pub(super) fn float_board(&mut self, cx: &mut Context<Self>) {
+        if self.session.floating {
+            return;
+        }
         self.status = SharedString::default();
         let docked = self.board.take();
         let was_docked = docked.is_some();
         let board = match docked {
             Some(board) => {
                 self.board_events = None;
+                self.reconcile_selection();
                 // Changes that can't be saved now go along with the board.
                 self.save_board(&board, cx);
                 board.update(cx, |board, _| board.move_to(Place::Window));
@@ -1089,10 +1112,12 @@ impl Gallery {
         };
         let look = self.prefs.float.clone();
         let gallery = cx.entity().downgrade();
+        self.session.floating = true;
         // A new window draws at once, and its board reads the gallery: open it once this update is over.
         cx.defer(move |cx| {
             let opened = overlay::show(&gallery, &board, &title, &look, false, cx);
             let _ = gallery.update(cx, |this, cx| {
+                this.session.floating = false;
                 match opened {
                     Ok(window) => {
                         this.floating.retain(|have| have.update(cx, |_, _, _| ()).is_ok());
@@ -1177,13 +1202,17 @@ impl Gallery {
         self.release_board(cx);
     }
 
-    /// Saves and closes the docked board. It stays open, and this is false, when it can't be saved.
+    /// Saves and closes the docked board. When it can't be saved it stays open, this is false, and the user is asked
+    /// whether to discard the changes.
     fn release_board(&mut self, cx: &mut Context<Self>) -> bool {
         let Some(board) = self.board.clone() else { return true };
         let saved = self.save_board(&board, cx);
         if saved {
             self.board = None;
             self.board_events = None;
+            self.reconcile_selection();
+        } else {
+            self.ask(Confirm::DiscardBoards(vec![board]), cx);
         }
         saved
     }
@@ -1194,6 +1223,9 @@ impl Gallery {
             cx.notify();
             board.flush(self)
         });
+        if saved && matches!(self.confirmation(), Some(Confirm::DiscardBoards(boards)) if boards.contains(board)) {
+            self.confirm = None;
+        }
         cx.notify();
         saved
     }
@@ -1304,8 +1336,8 @@ impl Gallery {
         let command = command(&keystroke.modifiers);
         if self.confirm.is_some() {
             match key {
-                "enter" => self.run_confirmed(cx),
-                "escape" => {
+                "enter" if !matches!(self.confirmation(), Some(Confirm::DiscardBoards(_))) => self.run_confirmed(cx),
+                "enter" | "escape" => {
                     self.dismiss(cx);
                 }
                 _ => {}

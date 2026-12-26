@@ -309,3 +309,59 @@ fn finishing_from_within_a_floating_window_does_not_skip_its_board(cx: &mut Test
     assert!(cx.update(|_, cx| finish(cx)));
     assert_eq!(cx.windows().len(), 1);
 }
+
+#[gpui::test]
+fn changes_that_can_never_be_saved_are_lost_only_on_request(cx: &mut TestAppContext) {
+    let (dir, [first, second, third]) = library(["First", "Second", "Third"]);
+    let (gallery, cx) = open(&dir, cx);
+    let (_, saved) = float(&gallery, &first, cx);
+    let (window, floating) = float(&gallery, &second, cx);
+    let docked = dock(&gallery, &third, cx);
+    let asked = |cx: &mut VisualTestContext| {
+        gallery.read_with(cx, |g, _| match g.confirmation() {
+            Some(Confirm::DiscardBoards(boards)) => boards.clone(),
+            _ => Vec::new(),
+        })
+    };
+    block(&dir);
+    set_mode(&floating, Mode::Grid, cx);
+    set_mode(&docked, Mode::Grid, cx);
+
+    // Closing asks, and neither key that dismisses the question discards anything.
+    for key in ["enter", "escape"] {
+        cx.simulate_keystrokes("escape");
+        assert_eq!(asked(cx), std::slice::from_ref(&docked));
+        cx.simulate_keystrokes(key);
+        assert!(asked(cx).is_empty());
+        docked.read_with(cx, |board, _| assert!(board.is_changed()));
+        gallery.read_with(cx, |g, _| assert_eq!(g.board.as_ref(), Some(&docked)));
+    }
+    VisualTestContext::from_window(window, cx).simulate_keystrokes("ctrl-w");
+    assert_eq!(asked(cx), std::slice::from_ref(&floating));
+
+    // Leaving asks about both, and discarding them leaves the saved board alone.
+    assert!(!gallery.update(cx, |g, cx| g.finish_boards(cx)));
+    assert_eq!(asked(cx), [docked, floating]);
+    gallery.update(cx, |g, cx| {
+        g.run_confirmed(cx);
+        assert_eq!(g.live_boards(cx), [saved]);
+        assert_eq!(g.status.as_ref(), "Unsaved board changes discarded");
+        assert!(g.finish_boards(cx), "nothing is in the way of leaving any more");
+    });
+    cx.run_until_parked();
+    assert_eq!(cx.windows().len(), 1);
+}
+
+#[gpui::test]
+fn discarding_saves_what_can_be_saved_by_then(cx: &mut TestAppContext) {
+    let (dir, [folder]) = library(["Folder"]);
+    let (gallery, cx) = open(&dir, cx);
+    let board = dock(&gallery, &folder, cx);
+    block(&dir);
+    set_mode(&board, Mode::Grid, cx);
+    gallery.update(cx, |g, cx| g.close_board(cx));
+    unblock(&dir);
+    gallery.update(cx, |g, cx| g.run_confirmed(cx));
+    gallery.read_with(cx, |g, _| assert!(g.board_open()));
+    assert_eq!(saved_mode(&dir, &folder), "grid");
+}
