@@ -1,7 +1,7 @@
 # Second Media Brain
 
 <p align="center">
-    <img alt="Browsing stills from Alien, arranging a lighting board and floating it beside scene notes" src="./docs/second-media-brain.gif">
+    <img alt="Browsing stills from Alien, arranging a lighting board and floating it beside scene notes" src="./docs/second-media-brain.webp">
 </p>
 
 > Collect images, GIFs and videos in a local library. Find a frame by colour and keep it in sight while you write, draw or edit.
