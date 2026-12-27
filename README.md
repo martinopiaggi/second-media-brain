@@ -19,29 +19,11 @@
 
 ## Background
 
-[Why I built Second Media Brain](https://martino.im/Second-Media-Brain) · [Watch the full tour with *Alien*](https://martino.im/smb-00-tour.mp4)
+[More about this project](https://martino.im/Second-Media-Brain)
 
 ## Quick Start
 
 [Download the latest release](https://github.com/martinopiaggi/second-media-brain/releases/latest) for Windows (x64 or ARM64), macOS 13+ (Intel or Apple silicon) or Arch Linux (x86-64). The [installation guide](docs/GUIDE.md#installation) covers prerequisites, checksums and browser setup.
-
-**Before upgrading:** Quit the app on all devices and back up the entire library. Build 58 introduced compact records that older readers such as Build 55 cannot open. Upgrade every device and library tool before importing or syncing new items. To roll back, restore the backup as well as the old app.
-
-1. Create a library in an empty folder or open an existing one.
-2. Drop in a few images. Select two or more and press **B** to open a board.
-3. Press **Shift+B** to float the board beside your work. Press **T** to pin it above other windows where supported.
-
-| Task | Shortcut |
-| --- | --- |
-| Import files or paste media and links | **Ctrl+O** or **Ctrl+V** |
-| Search names, notes and tags | **/** |
-| Preview a selection | **Space** |
-| Rate an item or clear its rating | **1–5** or **0** |
-| [Export contact sheets and selection metadata](docs/GUIDE.md#visual-review) | **Ctrl+E** |
-| Reload metadata from disk | **Ctrl+R** |
-| Find any shortcut | **?** |
-
-On macOS, use **Command** instead of **Ctrl**.
 
 ## Build from source
 
