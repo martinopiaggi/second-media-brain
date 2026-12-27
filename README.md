@@ -1,16 +1,16 @@
 # Second Media Brain
 
 <p align="center">
-    <img alt="Browsing stills from Alien, arranging a lighting board and floating it beside scene notes" src="./docs/second-media-brain.webp">
+    <img src="./docs/second-media-brain.webp" alt="Browsing film stills and arranging them on a floating board">
 </p>
 
-> A local library for images, GIFs and videos. Find a frame by colour and keep it in sight while you write, draw or edit.
+> A local library for images, GIFs and videos. Think [Obsidian](https://obsidian.md/), but for media files.
 
-- **Collect**: Drop in files, paste links or save from your [browser](extension/README.md) or [Telegram](telegram/README.md).
+- **Collect**: Drag and drop files, paste from your clipboard or save media with the [browser extension](extension/README.md) or [Telegram bot](telegram/README.md).
 - **Find**: Search titles, notes and custom fields. Filter by colour, tag or rating.
 - **Arrange**: Put references on a board and float it above another app.
 - **Review**: Export numbered contact sheets or ask an [agent](.agents/skills/second-media-brain/SKILL.md) to tag and organize your collection.
-- **Keep your files**: Each original has a matching JSON file. Folders and boards share the same original.
+- **Keep your files**: Your originals are in `files/`, and their metadata is in plain JSON files under `metadata/items/`. You can read both without the app.
 
 ## Quick Start
 
@@ -18,7 +18,9 @@
 
 ## Documentation
 
-[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Telegram setup](telegram/README.md) · [Agent Skill](.agents/skills/second-media-brain/SKILL.md)
+[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md)<br>
+[Browser extension](extension/README.md) · [Telegram setup](telegram/README.md)<br>
+[Agent Skill](.agents/skills/second-media-brain/SKILL.md)
 
 ## Background
 
