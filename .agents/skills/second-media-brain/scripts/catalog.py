@@ -168,7 +168,7 @@ def edit_items(args):
     root = args.library.resolve(strict=True)
     batch = json.loads(args.changes.read_text(encoding="utf-8"))
     if not isinstance(batch, dict) or batch.get("version") != 1 or not isinstance(batch.get("items"), list):
-        raise ValueError("Expected version 1 changes with an items array")
+        raise ValueError("Invalid changes file. Use the template in references/changes.json.")
     pending = {}
     for change in batch["items"]:
         key = change.get("id") if isinstance(change, dict) else None

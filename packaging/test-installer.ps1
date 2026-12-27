@@ -66,7 +66,6 @@ try {
     $built = [version](Get-Item $exe).VersionInfo.FileVersion
     $current = "$($built.Major).$($built.Minor).$($built.Revision)"
 
-    # Builds up to 58 all shipped as 0.1.0.
     $older = Join-Path $work 'older.msi'
     dotnet tool restore --add-source https://api.nuget.org/v3/index.json
     if ($LASTEXITCODE -ne 0) { throw 'Could not restore WiX.' }
@@ -89,7 +88,7 @@ try {
     Invoke-Installer '/i' $msi 0
     Assert-Installed $current
     Invoke-Installer '/x' $msi 0
-    Write-Host "Second Media Brain $current installs, upgrades 0.1.0, refuses a downgrade and uninstalls."
+    Write-Host "Second Media Brain $current passed install, upgrade, downgrade prevention and uninstall checks."
 }
 finally {
     Pop-Location

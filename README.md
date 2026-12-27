@@ -4,14 +4,17 @@
     <img alt="Browsing stills from Alien, arranging a lighting board and floating it beside scene notes" src="./docs/second-media-brain.webp">
 </p>
 
-> Collect images, GIFs and videos in a local library. Find a frame by colour and keep it in sight while you write, draw or edit.
+> A local library for images, GIFs and videos. Find a frame by colour and keep it in sight while you write, draw or edit.
 
-- **Import**: Drop in files, paste images and links, or save from your browser with the [extension](extension/README.md).
-- **[Telegram inbox](telegram/README.md)**: Send photos, GIFs and videos from your phone. Run your own bot on Linux or queue deliveries on a server while your PC is offline.
-- **Search and filter**: Search titles, notes and custom fields. Narrow the results by colour, tag or rating.
-- **Floating boards**: Arrange references on a canvas and pin it above another app.
-- **Plain files and JSON**: Originals live in `files/`, with one JSON record per item in `metadata/items/`. A photo can appear in several folders and boards without extra copies.
-- **Visual review**: Export numbered contact sheets or let an agent tag items and arrange boards directly in JSON. No MCP server required.
+- **Collect**: Drop in files, paste links or save from your [browser](extension/README.md) or [Telegram](telegram/README.md).
+- **Find**: Search titles, notes and custom fields. Filter by colour, tag or rating.
+- **Arrange**: Put references on a board and float it above another app.
+- **Review**: Export numbered contact sheets or ask an [agent](.agents/skills/second-media-brain/SKILL.md) to tag and organize your collection.
+- **Keep your files**: Each original has a matching JSON file. Folders and boards share the same original.
+
+## Quick Start
+
+[Download Second Media Brain](https://github.com/martinopiaggi/second-media-brain/releases/latest) for Windows, macOS or Arch Linux. See the [installation guide](docs/GUIDE.md#installation) for the right file.
 
 ## Documentation
 
@@ -21,13 +24,9 @@
 
 [More about this project](https://martino.im/Second-Media-Brain)
 
-## Quick Start
-
-[Download the latest release](https://github.com/martinopiaggi/second-media-brain/releases/latest) for Windows (x64 or ARM64), macOS 13+ (Intel or Apple silicon) or Arch Linux (x86-64). The [installation guide](docs/GUIDE.md#installation) covers prerequisites, checksums and browser setup.
-
 ## Build from source
 
-Install Rust 1.95 or later and the [platform dependencies](docs/GUIDE.md#installation), then run:
+Install Rust 1.95+ and the [platform dependencies](docs/RELEASING.md#build-from-source), then run:
 
 ```sh
 git clone https://github.com/martinopiaggi/second-media-brain.git
@@ -35,8 +34,8 @@ cd second-media-brain
 cargo run --release --locked
 ```
 
-For a particular build, check out its `v<version>-build.<number>` tag first. See [release checks and distribution](docs/RELEASING.md) for testing and packaging.
+[Testing and packaging](docs/RELEASING.md)
 
 ## License
 
-Second Media Brain’s original code is available under the [Zero-Clause BSD license (0BSD)](LICENSE). You can use, modify and distribute it, including commercially, without attribution. Third-party dependencies and assets retain their own terms. Desktop packages include third-party notices in `NOTICE.txt`.
+[0BSD](LICENSE). Use, modify and distribute the code, including commercially, without attribution. Third-party assets and dependencies have their own terms. Desktop packages include `NOTICE.txt`.

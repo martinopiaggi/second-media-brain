@@ -1,51 +1,52 @@
 # Telegram inbox
 
-Send a photo, GIF or video to a bot you own. It appears in Second Media Brain with the `telegram` tag, even if the desktop app was closed. This is an optional Linux companion, not a hosted service. It never needs a public port, webhook or browser extension token.
+Send photos, GIFs and videos to your own bot. Search for `#telegram` in Second Media Brain to find them. The desktop app can be closed.
 
-| Mode | Where the bot runs | What happens when the PC is off |
+| Choose | Where the bot runs | When your PC is off |
 | --- | --- | --- |
-| [Local](#local) | Your PC | Telegram holds undelivered updates for **at most 24 hours**. |
-| [Relay](#relay) | Your own always-on server | The server queues files until your PC syncs and imports them. Only the PC needs access to the library. |
+| [Local](#local) | Your Linux PC | Telegram holds messages for up to 24 hours. |
+| [Relay](#relay) | Your Linux server | The server queues files until your PC syncs. |
 
-## Requirements
+**Privacy:** Bot chats aren't end-to-end encrypted. Only your paired private chat can submit files. Captions are off by default. Add `--captions` to `bot.py` to save them. The download limit is **20 MB** per file.
 
-- Linux, Python 3.11+ (standard library only), FFmpeg including `ffprobe`, and a filesystem supporting hard links. For the relay, install these on **both** machines and set up [Syncthing](https://syncthing.net/) or equivalent two-way file sync.
-- An existing library created with Second Media Brain, and a backup. Use one receiver per bot and one importer per inbox. Stop any previous integration first.
-- Extract `Second-Media-Brain-telegram.zip` or use the repository's `telegram/` directory. Run the commands below from that directory. The desktop packages do not install or start these scripts.
+## Before you start
+
+- Create a library in Second Media Brain and back it up.
+- Install Python 3.11+ and FFmpeg with `ffprobe` on each machine. Use a filesystem that supports hard links.
+- Extract `Second-Media-Brain-telegram.zip` or use the repository's `telegram/` folder. Run the commands from that folder.
 
 ## Pair once
 
-On the machine that will **receive Telegram messages** (the PC for local mode, the server for relay mode):
+On the computer that runs the bot:
 
-1. In Telegram, open [BotFather](https://t.me/BotFather), use `/newbot` and create a dedicated bot. Don't reuse a bot with a webhook or another poller.
-2. In a private interactive terminal, run `python3 -B setup.py`. For a server, log in with SSH first. Paste only the bot token at the hidden prompt. Never put it in a command, service file, repository or shared directory.
-3. Open the five-minute link in your own Telegram account. Check the bot name, press **Start**, then confirm the account ID in the terminal only if you initiated the request. Don't share the link. Start the receiver before sending media; pairing ignores earlier messages.
+1. Open [BotFather](https://t.me/BotFather) and send `/newbot` to create a dedicated bot.
+2. Run `python3 -B setup.py` in a private terminal. Paste the token at the hidden prompt. Keep it out of commands, Git and synced folders.
+3. Open the five-minute link in your own Telegram account. Check the bot name, press **Start**, then confirm your ID in the terminal. Don't share the link.
 
-Only messages from that account in its matching private chat are processed. Other users, groups and channels get no reply. Pairing never enables a service.
+Start **one** receiver below before sending files. Replace the example library path with the folder containing `files/` and `metadata/`.
 
 ## Local
-
-Use the actual library directory, not its `files/` subdirectory. For example:
 
 ```sh
 python3 -B bot.py --library "$HOME/Pictures/References"
 ```
 
-Send a photo to the bot and look for `#telegram` in the desktop app. A successful reply means the files were written. Use **Ctrl+R** if needed. Leave the command running or install the optional service below. **Ctrl+C** stops it.
+Leave this running. Send a photo to the bot. **Saved** means it's in the library. Press **Ctrl+R** in the app if needed. Stop the receiver with **Ctrl+C**.
 
 ## Relay
 
-1. Create a dedicated empty directory on both machines, for example `mkdir -m 700 "$HOME/TelegramInbox"`. Share **only that directory** in send/receive mode. Keep the library, configuration and source code outside it. Use trusted devices only.
-2. On the paired server, run:
+Create an empty folder on both machines with `mkdir -m 700 "$HOME/TelegramInbox"`. Use [Syncthing](https://syncthing.net/) to sync **only this folder** in both directions. Keep your library, code and bot configuration outside it.
 
-   ```sh
-   python3 -B bot.py --inbox "$HOME/TelegramInbox"
-   ```
+**On the paired server:**
 
-3. On one desktop, run the importer. It needs no Telegram credentials and makes no network requests:
+```sh
+python3 -B bot.py --inbox "$HOME/TelegramInbox"
+```
 
-   ```sh
-   python3 -B importer.py --inbox "$HOME/TelegramInbox" --library "$HOME/Pictures/References"
-   ```
+**On one desktop** (no token needed):
 
-The bot's reply means **queued**, not imported. The inbox holds a `.media` file named by SHA-256 and a matching `.json` containing only the message date and optional caption. The desktop checks the bytes, probes the media again, writes the original followed by its item record, then removes the delivered pair. Deletions sync back to the server. Missing or damaged files stay pending for retry. `--once` scans once and exits nonzero if a manifest is still pending. Don't share an inbox between multiple importers.
+```sh
+python3 -B importer.py --inbox "$HOME/TelegramInbox" --library "$HOME/Pictures/References"
+```
+
+**Queued** means the server received the file. The desktop checks each delivery, imports it and removes the inbox copy from both machines through sync. Incomplete files stay queued for retry.

@@ -19,8 +19,7 @@ pub const MICRO: Fit = Fit::Area(48 * 48);
 const QUALITY: u8 = 82;
 const MICRO_QUALITY: u8 = 75;
 const PACK_MAGIC: &[u8; 8] = b"ABMICRO2";
-/// The folder of everything cached. Rename it when originals decode differently, so every picture is made again:
-/// v1 had no folder of its own, mixed up libraries and ignored EXIF orientation.
+/// Change this cache directory name when decoding changes so thumbnails are rebuilt.
 const VERSION: &str = "v2";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]

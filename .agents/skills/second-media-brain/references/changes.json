@@ -1,0 +1,11 @@
+{
+  "version": 1,
+  "items": [
+    {
+      "id": "frame_01",
+      "file": "Frame.jpg",
+      "notes": "Light catches the cat's ear.",
+      "tags": ["lighting"]
+    }
+  ]
+}

@@ -90,6 +90,16 @@ class LibrarySkill(unittest.TestCase):
         path.write_text(json.dumps({"version": 1, "items": rows}), encoding="utf-8")
         return ["--changes", path]
 
+    def test_changes_template_previews_without_writing(self):
+        template = SCRIPT.parents[1] / "references/changes.json"
+        self.record("Frame", id="frame_01")
+        path = self.items / "Frame.jpg.json"
+        (self.root / "files/Frame.jpg").touch()
+        before = path.read_bytes()
+        result = self.run_helper("--changes", template)
+        self.assertEqual(result, {"matched": 1, "changes": 1, "written": 0})
+        self.assertEqual(path.read_bytes(), before)
+
     def test_preview_apply_and_repeat(self):
         self.record("A", rating=4, folders=["x"], tags=["Light"], description="source", extra={"x": 1})
         source = self.root / "files/A.jpg"

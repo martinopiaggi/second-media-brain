@@ -194,8 +194,9 @@ class Archives(Repository):
 
     def test_an_executable_from_another_build_is_refused(self):
         ident = release.identity(self.root)
-        self.write_release(ident, "58")
-        with self.assertRaisesRegex(SystemExit, r"x64-portable.zip holds .*\.58, not"):
+        other_build = str(int(ident["build"]) + 1)
+        self.write_release(ident, other_build)
+        with self.assertRaisesRegex(SystemExit, rf"x64-portable.zip holds .*\.{other_build}, not"):
             release.write_checksums(self.output, ident, self.root)
 
 
