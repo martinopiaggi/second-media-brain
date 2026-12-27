@@ -4,7 +4,7 @@
   python3 packaging/release.py identity [--release]   Print the version, build number, tag and commit, after checking
                                                       that every version in the source agrees. --release also needs a
                                                       commit on origin/main that is newer than every released build.
-  python3 packaging/release.py archives               Write the browser extension and Agent Skill ZIPs.
+  python3 packaging/release.py archives               Write the extension, Agent Skill and Telegram inbox ZIPs.
   python3 packaging/release.py checksums FOLDER       Check that FOLDER holds exactly this commit's release files,
                                                       then write SHA256SUMS.txt.
 """
@@ -26,11 +26,17 @@ import zipfile
 ROOT = Path(__file__).resolve().parents[1]
 EXTENSION = "Second-Media-Brain-extension.zip"
 SKILL = "Second-Media-Brain-skill.zip"
+TELEGRAM = "Second-Media-Brain-telegram.zip"
+TELEGRAM_FILES = {
+    "README.md", "setup.py", "bot.py", "inbox.py", "importer.py", "tests/test_inbox.py",
+    "services/second-media-brain-telegram.service", "services/second-media-brain-import.service",
+}
 # Each archive's folder in the source, and the folder its files get in the ZIP. Chrome loads the folder that holds
 # manifest.json, so the extension has none; a skill is installed as a folder of its own name.
 ARCHIVES = {
     EXTENSION: ("extension/", ""),
     SKILL: (".agents/skills/second-media-brain/", "second-media-brain/"),
+    TELEGRAM: ("telegram/", "telegram/"),
 }
 
 
@@ -91,8 +97,16 @@ def archive_files(name, root=ROOT):
     for entry in git("ls-tree", "-r", "-z", "HEAD", "--", source, root=root).stdout.decode().split("\0"):
         if entry:
             mode, _, blob, path = re.split(r"[ \t]", entry, maxsplit=3)
+            relative = path.removeprefix(source)
+            if name == TELEGRAM:
+                if relative == ".gitignore":
+                    continue
+                if relative not in TELEGRAM_FILES or mode not in ("100644", "100755"):
+                    sys.exit("Unexpected Telegram file or link: review the committed files before distribution.")
             contents = git("cat-file", "blob", blob, root=root).stdout
-            files[folder + path.removeprefix(source)] = (int(mode, 8), contents)
+            files[folder + relative] = (int(mode, 8), contents)
+    if name == TELEGRAM and not all(folder + path in files for path in TELEGRAM_FILES):
+        sys.exit("Telegram inbox is missing required files")
     return files
 
 
@@ -125,7 +139,7 @@ def write_archives(folder, root=ROOT):
         files = archive_files(name, root)
         if name == EXTENSION:
             check_extension(files)
-        elif "second-media-brain/SKILL.md" not in files:
+        elif name == SKILL and "second-media-brain/SKILL.md" not in files:
             sys.exit("the skill has no SKILL.md")
         with zipfile.ZipFile(folder / name, "w", zipfile.ZIP_DEFLATED) as archive:
             for path, (mode, contents) in files.items():

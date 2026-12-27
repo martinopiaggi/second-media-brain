@@ -16,10 +16,17 @@ Choose a [download](https://github.com/martinopiaggi/second-media-brain/releases
 | Arch Linux, x86-64 | `second-media-brain-<version>-<build>-x86_64.pkg.tar.zst` |
 | Chrome or Helium, beside the app | `Second-Media-Brain-extension.zip` |
 | AI agents, optional | `Second-Media-Brain-skill.zip` |
+| Telegram inbox, optional Linux companion | `Second-Media-Brain-telegram.zip` |
 
 Each release is tagged `v<version>-build.<build>`. The build number is that commit's position in the history, so a higher one is newer. Close the app on all devices, back up the entire library, then upgrade all readers before resuming imports or sync. Build 55 cannot read Build 58’s compact records. Downgrading the app alone does not convert your library: keep the pre-upgrade backup. `SHA256SUMS.txt` lists the checksums. `sha256sum --check --ignore-missing SHA256SUMS.txt` checks the files beside it.
 
 Extract the extension ZIP into a folder you will keep and choose that folder in **Load unpacked**. If your release has no extension ZIP, extract its source archive and choose the `extension/` folder. See [Connect](../extension/README.md#connect). Extract the skill ZIP into your agent’s skills folder.
+
+### Telegram inbox
+
+The [optional Telegram inbox](../telegram/README.md) runs separately from the desktop app. Extract the Telegram ZIP or use the repository's `telegram/` folder. Pair a dedicated bot, then run the receiver against an existing library on Linux. For offline delivery through a server, sync just the inbox and run the importer on one desktop.
+
+Search for `#telegram` to see deliveries. Telegram bot chats are not end-to-end encrypted. Captions are off by default. Keep the bot configuration outside the library, synced folders and Git. The hosted Bot API limits downloads to 20 MB.
 
 ### Linux
 

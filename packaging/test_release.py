@@ -35,6 +35,10 @@ class Repository(unittest.TestCase):
             shutil.copy(release.ROOT / path, self.root / path)
         for path in ("extension", ".agents"):
             shutil.copytree(release.ROOT / path, self.root / path, ignore=shutil.ignore_patterns("__pycache__"))
+        for name in release.TELEGRAM_FILES | {".gitignore"}:
+            path = Path("telegram") / name
+            (self.root / path).parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy(release.ROOT / path, self.root / path)
         self.git("init", "--quiet", "--initial-branch=main")
         self.commit()
         self.version = release.identity(self.root)["version"]
@@ -115,6 +119,7 @@ class Archives(Repository):
 
     def test_archives_hold_the_committed_files_and_nothing_else(self):
         (self.root / "extension/untracked.js").touch()
+        (self.root / "telegram/config.json").write_text("private")
         self.replace("extension/manifest.json", "{", "{ ")
         release.write_archives(self.output, self.root)
         with zipfile.ZipFile(self.output / release.EXTENSION) as archive:
@@ -126,6 +131,27 @@ class Archives(Repository):
             self.assertEqual(archive.read("second-media-brain/LICENSE"), (self.root / "LICENSE").read_bytes())
             self.assertIn("second-media-brain/SKILL.md", archive.namelist())
             self.assertIn("second-media-brain/scripts/catalog.py", archive.namelist())
+
+        with zipfile.ZipFile(self.output / release.TELEGRAM) as archive:
+            self.assertEqual(archive.read("telegram/LICENSE"), (self.root / "LICENSE").read_bytes())
+            self.assertIn("telegram/bot.py", archive.namelist())
+            self.assertIn("telegram/importer.py", archive.namelist())
+            self.assertNotIn("telegram/config.json", archive.namelist())
+            self.assertNotIn("telegram/.gitignore", archive.namelist())
+
+    def test_telegram_does_not_package_unexpected_tracked_files(self):
+        (self.root / "telegram/config.json").write_text("private")
+        self.git("add", "-f", "telegram/config.json")
+        self.commit()
+        with self.assertRaisesRegex(SystemExit, "Unexpected Telegram"):
+            release.write_archives(self.output, self.root)
+        self.assertFalse((self.output / release.TELEGRAM).exists())
+
+    def test_telegram_requires_all_scripts(self):
+        (self.root / "telegram/setup.py").unlink()
+        self.commit()
+        with self.assertRaisesRegex(SystemExit, "Telegram inbox is missing"):
+            release.write_archives(self.output, self.root)
 
     def test_an_archive_from_another_commit_is_refused(self):
         release.write_archives(self.output, self.root)
@@ -159,7 +185,8 @@ class Archives(Repository):
         self.write_release(ident, ident["build"])
         release.write_checksums(self.output, ident, self.root)
         lines = (self.output / "SHA256SUMS.txt").read_text().splitlines()
-        self.assertEqual(len(lines), 8)
+        self.assertEqual(len(lines), 9)
+        self.assertTrue(any(line.endswith(release.TELEGRAM) for line in lines))
         release.write_checksums(self.output, ident, self.root)
         (self.output / "Second-Media-Brain-arm64.msi").unlink()
         with self.assertRaisesRegex(SystemExit, "missing: .*arm64.msi"):

@@ -222,7 +222,7 @@ jobs:
           path: target/installer
           pattern: '!notices'
           merge-multiple: true
-      - name: Add the extension and skill, compare everything with this commit and write checksums
+      - name: Add the extension, skill and Telegram inbox, compare with this commit and write checksums
         run: |
           python3 packaging/release.py archives
           python3 packaging/release.py checksums target/installer

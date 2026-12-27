@@ -1,0 +1,21 @@
+[Unit]
+Description=Import synced Telegram deliveries into Second Media Brain
+After=syncthing.service
+
+[Service]
+ExecStart=/usr/bin/python3 -B %h/.local/share/second-media-brain-telegram/importer.py --inbox %h/TelegramInbox --library "%h/Pictures/References"
+ReadWritePaths=%h/TelegramInbox "%h/Pictures/References"
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=15
+UMask=0077
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=read-only
+RestrictSUIDSGID=yes
+LockPersonality=yes
+LimitCORE=0
+
+[Install]
+WantedBy=default.target

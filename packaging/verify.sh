@@ -3,7 +3,7 @@
 #
 #   bash packaging/verify.sh [scripts] [rust] [minimum]
 #
-# scripts: Python, JavaScript, shell syntax and versions. Needs Python 3.11+, Node.js 22+ and Git.
+# scripts: Python, JavaScript, shell syntax and versions. Needs Python 3.11+, FFmpeg, Node.js 22+ and Git.
 # rust:    formatting, lint, debug tests and the example library. Needs libmpv and FFmpeg, so no video test is skipped.
 # minimum: a build check with the oldest Rust that Cargo.toml allows, which rustup downloads.
 set -euo pipefail
@@ -13,6 +13,7 @@ export PYTHONDONTWRITEBYTECODE=1
 scripts() {
     python3 -m unittest discover -s tests -v
     python3 -m unittest discover -s packaging -v
+    (cd telegram && python3 -m unittest discover -s tests -v)
     local file
     for file in extension/*.js; do
         echo "syntax: $file"

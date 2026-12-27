@@ -1,0 +1,12 @@
+*
+!.gitignore
+!README.md
+!bot.py
+!importer.py
+!inbox.py
+!setup.py
+!services/
+!services/second-media-brain-telegram.service
+!services/second-media-brain-import.service
+!tests/
+!tests/test_inbox.py

@@ -7,6 +7,7 @@
 > Collect images, GIFs and videos in a local library. Find a frame by colour and keep it in sight while you write, draw or edit.
 
 - **Import**: Drop in files, paste images and links, or save from your browser with the [extension](extension/README.md).
+- **[Telegram inbox](telegram/README.md)**: Send photos, GIFs and videos from your phone. Run your own bot on Linux or queue deliveries on a server while your PC is offline.
 - **Search and filter**: Search titles, notes and custom fields. Narrow the results by colour, tag or rating.
 - **Floating boards**: Arrange references on a canvas and pin it above another app.
 - **Plain files and JSON**: Originals live in `files/`, with one JSON record per item in `metadata/items/`. A photo can appear in several folders and boards without extra copies.
@@ -14,7 +15,7 @@
 
 ## Documentation
 
-[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Agent Skill](.agents/skills/second-media-brain/SKILL.md)
+[Desktop guide](docs/GUIDE.md) · [Library format](docs/FORMAT.md) · [Browser extension](extension/README.md) · [Telegram setup](telegram/README.md) · [Agent Skill](.agents/skills/second-media-brain/SKILL.md)
 
 ## Background
 
