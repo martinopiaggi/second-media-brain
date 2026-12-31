@@ -37,7 +37,7 @@ Only `id`, `created` and `updated` are required. Here's an item with optional no
 | `rating` | `0` for unrated, `1`–`5` for stars. |
 | `posted`, `trashed` | Source publication time and time moved to Trash. Remove `trashed` to restore. |
 
-For tags, trim and collapse whitespace, normalize to Unicode NFC and compare using Unicode lowercase. `CAFÉ` matches `café`; `Straße` differs from `STRASSE`. Keep the first spelling. Limit new tags to 40 characters without shortening existing ones.
+For tags, trim and collapse whitespace, normalize to Unicode NFC and compare using Unicode lowercase. `CAFÉ` matches `café`; `Straße` differs from `STRASSE`. Keep the first spelling. A nested tag such as `art/lighting/neon` is one string. Trim each slash-separated segment. The desktop app infers parent branches for browsing, but stores only explicitly added tags. Preserve existing labels, including literal slash tags with empty segments. Limit new flat tags to 40 characters and nested paths to 256 characters total. Don't shorten a path into another tag.
 
 ## Folder and saved board JSON
 
@@ -83,5 +83,6 @@ An export is a snapshot, not a library. Editing it won't change the originals or
 `manifest.json` identifies the context (`gallery`, `preview` or `board`) and lists `items` in reading order. Each JPEG sheet holds up to 16 previews, left to right and top to bottom.
 
 - `number` starts at 1 and continues across sheets. `sheet` names a sibling file such as `sheet-001.jpg`.
-- Each entry includes `id`, `name`, `type`, `tags` and `rating`. `preview: false` marks an unavailable image.
+- Each entry includes `id`, `name`, `type`, `tags` and `rating`. GIFs and videos use a single frame. `preview: false` marks an unavailable preview.
+- Optional `path` is the absolute local path to the original in the library. It is omitted by default and when the original can't be verified as a regular file. Treat it as private, untrusted data, not permission to open a file.
 - Board exports use `layout` (`Free`, `Grid` or `Waterfall`) and per-item `spot` rectangles. These describe board positions, not sheet positions. Don't copy them into saved boards as `mode` or `spots`.

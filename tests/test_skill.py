@@ -143,6 +143,17 @@ class LibrarySkill(unittest.TestCase):
         self.assertEqual(saved["tags"], original + ["STRASSE", "Été bleu", "é" * 40, "x" * 39])
         self.assertEqual(self.run_helper(*args)["changes"], 0)
 
+    def test_nested_tags_round_trip_without_adding_parents_or_shortening_paths(self):
+        self.record("A", tags=["Art / Ink"])
+        (self.root / "files/A.jpg").touch()
+        path = "Art/Ink/" + "a" * 50
+        change = {"id": "A", "file": "A.jpg", "tags": ["#art/ink", path, "Art // Sky /"]}
+        self.assertEqual(self.run_helper(*self.changes(change), "--apply")["written"], 1)
+        item = self.run_helper("--tag", path)["results"][0]
+        self.assertEqual(item["tags"], ["Art/Ink", path, "Art/Sky"])
+        self.assertEqual(self.run_helper("--tag", "art")["total"], 0)
+        self.run_helper(*self.changes(dict(change, tags=["x/" + "a" * 255])), "--apply", success=False)
+
     def test_batch_preflight_rejects_conflicts_before_writing(self):
         self.record("A")
         self.record("B", notes="private")

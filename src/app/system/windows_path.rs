@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 /// Explorer and the shell thumbnail provider expect backslashes and ordinary Win32 paths.
-pub(super) fn for_shell(path: &Path) -> PathBuf {
+pub(crate) fn for_shell(path: &Path) -> PathBuf {
     if let Some(ordinary) = path.to_str().and_then(ordinary_path) {
         // Win32 can reinterpret verbatim names (e.g. trailing dots). Only pass a different
         // spelling to the shell if it resolves back to the exact canonical path we checked.

@@ -65,7 +65,9 @@ def records(root, folders):
 def tag_label(tag):
     # Python also treats four ASCII separators as whitespace; Rust uses Unicode White_Space.
     spaced = re.sub(r"[^\S\x1c-\x1f]+", " ", tag).strip(" ")
-    return unicodedata.normalize("NFC", spaced)
+    label = unicodedata.normalize("NFC", spaced)
+    parts = [part.strip(" ") for part in label.split("/")]
+    return "/".join(parts) if all(parts) else label
 
 
 def tag_labels(tags):
@@ -131,11 +133,16 @@ def merge_changes(item, change, filename):
     seen = set(tag_labels(merged))
     for tag in tags:
         label = tag_label(tag)
-        if not label:
-            raise ValueError("Expected a list of non-empty tags")
         if label.lower() in seen:
             continue
-        label = label[:40].rstrip(" ")
+        parts = (part.strip(" ") for part in label.lstrip("#").split("/"))
+        label = "/".join(part for part in parts if part)
+        if not label:
+            raise ValueError("Expected a list of non-empty tags")
+        if "/" not in label:
+            label = label[:40].rstrip(" ")
+        elif len(label) > 256:
+            raise ValueError("Nested tags must be at most 256 characters")
         if label.lower() not in seen:
             merged.append(label)
             seen.add(label.lower())

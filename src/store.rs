@@ -561,9 +561,16 @@ pub fn clean_name(name: &str, max: usize) -> String {
     }
 }
 
-/// Apply the input limit only to new tags, after Unicode and whitespace normalization.
+pub const MAX_TAG_PATH_CHARS: usize = 256;
+
+/// Apply limits only to new tags. Never shorten a path into a different branch.
 pub fn new_tag(tag: &str) -> String {
-    let mut label = query::tag_label(tag);
+    let tag = tag.trim().trim_start_matches('#');
+    let parts: Vec<_> = tag.split('/').map(str::trim).filter(|part| !part.is_empty()).collect();
+    let mut label = query::tag_label(&parts.join("/"));
+    if label.contains('/') {
+        return if label.chars().count() > MAX_TAG_PATH_CHARS { String::new() } else { label };
+    }
     if let Some((end, _)) = label.char_indices().nth(40) {
         label.truncate(end);
         if label.ends_with(' ') {
@@ -1100,6 +1107,26 @@ mod tests {
         assert_eq!(folders[4].name, "Gone");
         assert_eq!(Some(&folders[4].id), leaf.as_ref());
         assert_eq!(load_folders(dir.path()).unwrap(), folders);
+    }
+
+    #[test]
+    fn new_tag_normalizes_paths_without_adding_ancestors_or_truncating_segments() {
+        let tags = [" # / Cafe\u{301}  Noir // 海 / ".into(), "café noir/海".into(), " / / ".into()];
+        assert_eq!(normalize_tags(&tags), ["Café Noir/海"]);
+        let path = format!("a/{}", "海".repeat(MAX_TAG_PATH_CHARS - 2));
+        assert_eq!(new_tag(&path), path);
+        assert!(new_tag(&format!("{path}b")).is_empty());
+        assert_eq!(new_tag(&"海".repeat(41)), "海".repeat(40));
+    }
+
+    #[test]
+    fn tag_edits_do_not_merge_explicit_parents_with_descendants() {
+        let before = ["Art".into(), "Art/Ink".into()];
+        let mut disk = vec!["art".into(), "ART / ink".into(), "Art/Ink/Wash".into()];
+        merge_membership(&mut disk, &before, &["art/ink".into()], query::same_tag);
+        assert_eq!(disk, ["ART / ink", "Art/Ink/Wash"]);
+        merge_membership(&mut disk, &["art/ink".into()], &["Art".into()], query::same_tag);
+        assert_eq!(disk, ["Art/Ink/Wash", "Art"]);
     }
 
     #[test]

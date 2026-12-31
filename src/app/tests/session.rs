@@ -10,7 +10,7 @@ fn a_filter_scopes_exports_and_trash_even_when_nothing_matches(cx: &mut TestAppC
     let gallery = gallery(&root, cx);
     cx.simulate_keystrokes("ctrl-a ctrl-f");
     cx.simulate_input("Red");
-    cx.simulate_keystrokes("enter ctrl-e");
+    cx.simulate_keystrokes("enter ctrl-e enter");
     cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
     cx.run_until_parked();
     let folder = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
@@ -33,6 +33,22 @@ fn a_filter_scopes_exports_and_trash_even_when_nothing_matches(cx: &mut TestAppC
         assert!(g.anchor.is_none());
     });
     assert!(dir.path().join("files/Red.png").exists());
+}
+
+#[gpui::test]
+fn switching_libraries_rejects_a_late_export_destination(cx: &mut TestAppContext) {
+    let first = color_pictures(&[("First", [255, 0, 0])]);
+    let second = color_pictures(&[("Second", [0, 255, 0])]);
+    let out = tempfile::tempdir().unwrap();
+    let (root, cx) = open(&first, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-e enter");
+    assert!(cx.did_prompt_for_paths());
+    gallery.update_in(cx, |g, window, cx| g.switch_library(catalog::load(second.path(), None).unwrap(), window, cx));
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    cx.run_until_parked();
+    assert_eq!(names(&gallery, cx), ["Second"]);
+    assert_eq!(std::fs::read_dir(out.path()).unwrap().count(), 0);
 }
 
 #[gpui::test]

@@ -6,6 +6,8 @@ use std::{
 
 #[cfg(any(windows, test))]
 mod windows_path;
+#[cfg(windows)]
+pub(super) use windows_path::for_shell;
 
 #[cfg(windows)]
 const NO_WINDOW: u32 = 0x0800_0000;
@@ -34,7 +36,7 @@ pub fn reveal(path: &Path) -> io::Result<()> {
     {
         use std::os::windows::process::CommandExt;
         let mut select = std::ffi::OsString::from("/select,\"");
-        select.push(windows_path::for_shell(path));
+        select.push(for_shell(path));
         select.push("\"");
         Command::new("explorer").raw_arg(select).creation_flags(NO_WINDOW).spawn().map(drop)
     }

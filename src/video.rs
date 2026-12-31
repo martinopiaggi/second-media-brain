@@ -2,11 +2,30 @@
 
 pub use imp::Player;
 
+/// One decoded frame for an export, not a file icon or a cached Explorer thumbnail.
+pub fn preview(path: &std::path::Path, edge: u32) -> anyhow::Result<crate::decode::Bgra> {
+    use std::io::Read;
+
+    // In particular, ffmpeg would accept a still or a playlist renamed to .mp4.
+    let mut head = [0; 192];
+    let len = std::fs::File::open(path)?.read(&mut head)?;
+    anyhow::ensure!(crate::links::is_video(&head[..len]), "not a video");
+    #[cfg(windows)]
+    {
+        imp::preview(path, edge.clamp(1, 4096))
+    }
+    #[cfg(not(windows))]
+    {
+        crate::shell::thumbnail(path, edge)
+    }
+}
+
 #[cfg(windows)]
 mod imp {
     use std::{
         path::{Path, PathBuf},
-        sync::{Arc, Mutex, OnceLock, PoisonError},
+        sync::{Arc, Mutex, OnceLock, PoisonError, mpsc},
+        time::Duration,
     };
 
     use anyhow::{Context, anyhow};
@@ -23,6 +42,7 @@ mod imp {
             Media::MediaFoundation::{
                 CLSID_MFMediaEngineClassFactory, IMFAttributes, IMFMediaEngine, IMFMediaEngineClassFactory,
                 IMFMediaEngineNotify, IMFMediaEngineNotify_Impl, MF_MEDIA_ENGINE_CALLBACK, MF_MEDIA_ENGINE_EVENT_ERROR,
+                MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY, MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC,
                 MF_MEDIA_ENGINE_VIDEO_OUTPUT_FORMAT, MF_VERSION, MFARGB, MFCreateAttributes, MFSTARTUP_FULL, MFStartup,
             },
             System::Com::{CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED, CoCreateInstance, CoInitializeEx},
@@ -41,10 +61,22 @@ mod imp {
         failure: Arc<Mutex<Option<String>>>,
     }
 
-    /// What the engine reports from its own threads: only failures matter here.
+    /// Wait for a decoded frame without starting playback, even for clips with audio.
+    pub(super) fn preview(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
+        let (ready, frame) = mpsc::sync_channel(1);
+        let mut player = Player::load(path, true, Some(ready))?;
+        frame.recv_timeout(Duration::from_secs(2)).context("no video frame available")?;
+        if let Some(error) = player.failure() {
+            return Err(anyhow!(error));
+        }
+        let size = player.size().context("missing video dimensions")?;
+        player.transfer_frame(size, (edge, edge))
+    }
+
     #[implement(IMFMediaEngineNotify)]
     struct Events {
         failure: Arc<Mutex<Option<String>>>,
+        first_frame: Option<mpsc::SyncSender<()>>,
     }
 
     impl IMFMediaEngineNotify_Impl for Events_Impl {
@@ -52,6 +84,11 @@ mod imp {
             if event == MF_MEDIA_ENGINE_EVENT_ERROR.0 as u32 {
                 let message = format!("Windows can't play it (error {code}, 0x{result:08x})");
                 *self.failure.lock().unwrap_or_else(PoisonError::into_inner) = Some(message);
+            } else if event != MF_MEDIA_ENGINE_EVENT_FIRSTFRAMEREADY.0 as u32 {
+                return Ok(());
+            }
+            if let Some(ready) = &self.first_frame {
+                let _ = ready.try_send(());
             }
             Ok(())
         }
@@ -60,6 +97,10 @@ mod imp {
     impl Player {
         /// Starts playing the file from the start, looping; `muted` for a clip that stands in for a GIF.
         pub fn open(path: &Path, muted: bool) -> anyhow::Result<Player> {
+            Self::load(path, muted, None)
+        }
+
+        fn load(path: &Path, muted: bool, first_frame: Option<mpsc::SyncSender<()>>) -> anyhow::Result<Player> {
             start_media_foundation()?;
             // Library paths mix separators (`files\<id>/<name>`), which the engine's resolver rejects.
             let path: PathBuf = path.components().collect();
@@ -69,7 +110,8 @@ mod imp {
             unsafe {
                 // Joining COM again is harmless; a thread already in another mode keeps it, and the engine works there.
                 let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-                let events: IMFMediaEngineNotify = Events { failure: failure.clone() }.into();
+                let play = first_frame.is_none();
+                let events: IMFMediaEngineNotify = Events { failure: failure.clone(), first_frame }.into();
                 let mut attributes: Option<IMFAttributes> = None;
                 MFCreateAttributes(&mut attributes, 2)?;
                 let attributes = attributes.context("Media Foundation made no attribute store")?;
@@ -78,10 +120,18 @@ mod imp {
                 let factory: IMFMediaEngineClassFactory =
                     CoCreateInstance(&CLSID_MFMediaEngineClassFactory, None, CLSCTX_INPROC_SERVER)?;
                 let engine = factory.CreateInstance(0, &attributes)?;
-                engine.SetLoop(true.into())?;
-                engine.SetMuted(muted.into())?;
+                if play {
+                    engine.SetLoop(true)?;
+                } else {
+                    engine.SetPreload(MF_MEDIA_ENGINE_PRELOAD_AUTOMATIC)?;
+                }
+                engine.SetMuted(muted)?;
                 engine.SetSource(&BSTR::from(path.to_string_lossy().as_ref()))?;
-                engine.Play()?;
+                if play {
+                    engine.Play()?;
+                } else {
+                    engine.Load()?;
+                }
                 let imaging = CoCreateInstance(&CLSID_WICImagingFactory, None, CLSCTX_INPROC_SERVER)?;
                 Ok(Player { engine, imaging, canvas: None, failure })
             }
@@ -105,7 +155,7 @@ mod imp {
 
         pub fn set_muted(&self, muted: bool) -> anyhow::Result<()> {
             // SAFETY: a COM call on the engine this player owns.
-            unsafe { self.engine.SetMuted(muted.into())? };
+            unsafe { self.engine.SetMuted(muted)? };
             Ok(())
         }
 
@@ -153,6 +203,10 @@ mod imp {
             if due != S_OK {
                 return Ok(None);
             }
+            self.transfer_frame((width, height), bounds).map(Some)
+        }
+
+        fn transfer_frame(&mut self, (width, height): (u32, u32), bounds: (u32, u32)) -> anyhow::Result<Bgra> {
             let scale = (bounds.0 as f64 / width as f64).min(bounds.1 as f64 / height as f64).min(1.);
             let size =
                 (((width as f64 * scale).round() as u32).max(1), ((height as f64 * scale).round() as u32).max(1));
@@ -196,7 +250,7 @@ mod imp {
                 for pixel in pixels.as_chunks_mut::<4>().0 {
                     pixel[3] = 255;
                 }
-                Ok(Some(Bgra { width: size.0, height: size.1, pixels }))
+                Ok(Bgra { width: size.0, height: size.1, pixels })
             }
         }
     }

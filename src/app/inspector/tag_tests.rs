@@ -3,7 +3,7 @@
 use gpui::{Entity, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent, TestAppContext, VisualTestContext};
 use second_media_brain::{
     catalog,
-    query::{View, same_tag},
+    query::{View, tag_search},
     store::Store,
 };
 use second_media_brain_core::Library;
@@ -60,8 +60,12 @@ fn shown(gallery: &Entity<Gallery>, cx: &mut VisualTestContext) -> Vec<String> {
 
 fn assert_shows_tag(gallery: &Entity<Gallery>, tag: &str, ids: &[&str], cx: &mut VisualTestContext) {
     gallery.read_with(cx, |g, _| {
-        assert!(matches!(&g.query.view, View::Tag(have) if same_tag(have, tag)), "{:?}", g.query.view);
-        assert!(g.selection.is_empty());
+        assert_eq!(g.query.view, View::All);
+        assert_eq!(g.query.text.to_lowercase(), tag_search(tag).to_lowercase());
+        assert!(!g.query.regex);
+        assert_eq!(g.query.filters(), 0);
+        assert!(!g.selection.is_empty());
+        assert!(g.selection.iter().all(|id| g.place(id).is_some()));
     });
     assert_eq!(shown(gallery, cx), ids);
 }
@@ -85,8 +89,74 @@ fn a_chip_name_filters_by_the_exact_tag_and_keeps_it(cx: &mut TestAppContext) {
     assert_shows_tag(&gallery, "caf\u{e9}", &["item0", "item1"], cx);
     assert_gallery_has_keyboard(&gallery, cx);
     assert_eq!(saved_tags(&dir), before);
+    assert!(cx.debug_bounds("tag-show-0").is_some(), "search keeps the matching selection's chips visible");
     let notes = ["Red.png", "Green.png"].map(|file| Library::open(dir.path()).read_item(file).unwrap().notes);
     assert_eq!(notes, [Some("warm".into()), None], "the note typed before the click stays with its item");
+}
+
+#[gpui::test]
+fn clicking_a_branch_starts_a_fresh_editable_search_and_x_only_removes_the_explicit_tag(cx: &mut TestAppContext) {
+    let dir = tagged([&["Art/Soft light", "Art/Soft light/Sky"], &["art/soft light/Sea"], &["Art/Soft lights"]]);
+    let (gallery, cx) = open(&dir, cx);
+    gallery.update(cx, |g, cx| {
+        g.set_query(
+            |q| {
+                q.view = View::Tag("Art".into());
+                q.regex = true;
+                q.text = "^Red".into();
+                q.kinds.push("image".into());
+            },
+            cx,
+        );
+    });
+    select(&gallery, &["item0"], cx);
+    click("tag-show-0", cx);
+    assert_shows_tag(&gallery, "Art/Soft light", &["item0", "item1"], cx);
+    gallery.read_with(cx, |g, _| assert_eq!(g.query.text, r#"#"Art/Soft light""#));
+    click("tag-remove-0", cx);
+    assert_eq!(saved_tags(&dir)[0], ["Art/Soft light/Sky"]);
+    assert_eq!(shown(&gallery, cx), ["item0", "item1"]);
+    cx.simulate_keystrokes("ctrl-f escape");
+    cx.run_until_parked();
+    assert_eq!(shown(&gallery, cx), ["item0", "item1", "item2"]);
+}
+
+#[gpui::test]
+fn nested_tag_rows_collapse_independently_and_select_the_whole_path(cx: &mut TestAppContext) {
+    let dir = tagged([&["Art/Red"], &["art/Blue"], &["Artist"]]);
+    let (gallery, cx) = open(&dir, cx);
+    assert!(center("tag-row-1", cx).y > center("tag-row-0", cx).y);
+    click("tag-toggle-0", cx);
+    assert!(cx.debug_bounds("tag-row-1").is_none());
+    assert!(cx.debug_bounds("tag-row-3").is_some());
+    assert_eq!(shown(&gallery, cx).len(), 3);
+    click("tag-row-0", cx);
+    assert_eq!(shown(&gallery, cx), ["item0", "item1"]);
+    click("tag-toggle-0", cx);
+    click("tag-row-1", cx);
+    assert_eq!(shown(&gallery, cx), ["item1"]);
+    gallery.read_with(cx, |g, _| assert_eq!(g.query.view, View::Tag("art/Blue".into())));
+}
+
+#[gpui::test]
+fn entering_a_nested_tag_saves_one_path_and_rejects_an_overlong_draft(cx: &mut TestAppContext) {
+    let dir = tagged([&[], &[], &[]]);
+    let (gallery, cx) = open(&dir, cx);
+    select(&gallery, &["item0"], cx);
+    let input = gallery.read_with(cx, |g, cx| g.inspector.read(cx).tag.clone());
+    input.update_in(cx, |field, window, cx| field.focus(window, cx));
+    cx.simulate_input("#Art / Color / Blue");
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    assert_eq!(saved_tags(&dir)[0], ["Art/Color/Blue"]);
+    gallery.read_with(cx, |g, _| assert_eq!(g.tag_tree.rows(|_| true), [(0, 0), (1, 1), (2, 2)]));
+    let long = format!("Art/{}", "x".repeat(256));
+    input.update_in(cx, |field, window, cx| field.focus(window, cx));
+    cx.simulate_input(&long);
+    cx.simulate_keystrokes("enter");
+    cx.run_until_parked();
+    input.read_with(cx, |field, _| assert_eq!(field.text(), long));
+    assert_eq!(saved_tags(&dir)[0], ["Art/Color/Blue"]);
 }
 
 #[gpui::test]

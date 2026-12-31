@@ -8,6 +8,7 @@ use second_media_brain::{
     catalog::Tile,
     color,
     query::{self, View},
+    store,
 };
 
 use super::{
@@ -53,7 +54,7 @@ impl Inspector {
     pub fn new(gallery: &Entity<Gallery>, thumbs: Entity<Thumbs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| TextInput::new("Name", window, cx));
         let notes = cx.new(|cx| TextInput::new("Add a note", window, cx));
-        let tag = cx.new(|cx| TextInput::new("Add a tag", window, cx));
+        let tag = cx.new(|cx| TextInput::new("Add a tag, e.g. art/lighting", window, cx));
         let folder_name = cx.new(|cx| TextInput::new("Folder name", window, cx));
         let mut subscriptions = vec![
             cx.observe_in(gallery, window, |this, _, window, cx| {
@@ -203,7 +204,16 @@ impl Inspector {
                 return;
             }
             (Fields::Tag, InputEvent::Submitted) => {
-                let tag = self.tag.read(cx).text().to_string();
+                let input = self.tag.read(cx).text();
+                let tag = store::new_tag(input);
+                if tag.is_empty() && input.contains('/') {
+                    gallery.update(cx, |gallery, cx| {
+                        gallery.status =
+                            format!("Enter a tag path of 1–{} characters", store::MAX_TAG_PATH_CHARS).into();
+                        cx.notify();
+                    });
+                    return;
+                }
                 self.tag.update(cx, |input, cx| input.set_text("", cx));
                 gallery.update(cx, |gallery, cx| {
                     let ids = gallery.selected_ids();
@@ -638,7 +648,7 @@ impl Inspector {
                         .corner(10.)
                         .cursor_pointer()
                         .hover(|style| style.bg(fade(ACCENT, 0.24)))
-                        .tooltip(hint(format!("Show items tagged #{tag}")))
+                        .tooltip(hint(format!("Search for #{tag} and its subtags")))
                         .child(tag.clone())
                         .on_click(cx.listener(move |this, _, window, cx| this.show_tag(&show, window, cx))),
                 )
@@ -671,13 +681,7 @@ impl Inspector {
     }
 
     fn show_tag(&self, tag: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.with_gallery(cx, |gallery, cx| {
-            gallery.set_view(View::Tag(tag.to_string()), cx);
-            // A board that can't be saved stays, and asks what to do first: leave everything as it was.
-            if !gallery.board_open() {
-                gallery.close_viewer(cx);
-            }
-        });
+        self.with_gallery(cx, |gallery, cx| gallery.search_tag(tag, cx));
         self.focus_gallery(window, cx);
     }
 

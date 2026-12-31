@@ -92,7 +92,8 @@ pub fn thumbnail(path: &Path, edge: u32) -> anyhow::Result<Bgra> {
         .arg(path)
         .args([
             "-map",
-            "0:v:0",
+            // Uppercase V skips album art and attached thumbnails in a movie.
+            if crate::decode::is_video(path) { "0:V:0" } else { "0:v:0" },
             "-frames:v",
             "1",
             "-vf",

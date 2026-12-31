@@ -240,17 +240,48 @@ impl Sidebar {
     }
 
     fn tag_rows(&self, gallery: &Gallery, cx: &Context<Self>) -> Vec<AnyElement> {
-        gallery
-            .tags
-            .iter()
+        let tree = &gallery.tag_tree;
+        let open = |at: usize| {
+            gallery.collapsed_tags.is_empty() || !gallery.collapsed_tags.contains(&query::tag_key(&gallery.tags[at].0))
+        };
+        tree.rows(open)
+            .into_iter()
             .take(MAX_TAGS)
-            .enumerate()
-            .map(|(index, (tag, count))| {
+            .map(|(at, depth)| {
+                let (tag, count) = &gallery.tags[at];
+                let label = if depth == 0 { tag } else { tag.rsplit('/').next().unwrap_or(tag) };
                 let on = matches!(&gallery.query.view, View::Tag(have) if query::same_tag(have, tag));
                 let (select, drop) = (tag.clone(), tag.clone());
-                row(("tag", index), on)
-                    .child(icon(Icon::Hash, 16., if on { ACCENT_TEXT } else { FAINT }))
-                    .child(div().flex_1().min_w_0().truncate().child(tag.clone()))
+                let marker = if tree.children(at).is_empty() {
+                    icon(Icon::Hash, 16., if on { ACCENT_TEXT } else { FAINT }).into_any_element()
+                } else {
+                    let key = query::tag_key(tag);
+                    div()
+                        .id((ElementId::from("tag-toggle"), key.clone()))
+                        .debug_selector(move || format!("tag-toggle-{at}"))
+                        .flex()
+                        .items_center()
+                        .h(px(26.))
+                        .corner(5.)
+                        .hover(|style| style.bg(paint(HOVER)))
+                        .child(icon(if open(at) { Icon::Down } else { Icon::Right }, 16., DIM))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            cx.stop_propagation();
+                            this.with_gallery(cx, |gallery, cx| {
+                                if !gallery.collapsed_tags.remove(&key) {
+                                    gallery.collapsed_tags.insert(key.clone());
+                                }
+                                cx.notify();
+                            });
+                        }))
+                        .into_any_element()
+                };
+                row((ElementId::from("tag"), tag.clone()), on)
+                    .debug_selector(move || format!("tag-row-{at}"))
+                    .pl(px((16 + depth.min(6) * 14) as f32))
+                    .tooltip(hint(format!("#{tag}")))
+                    .child(marker)
+                    .child(div().flex_1().min_w_0().truncate().child(label.to_owned()))
                     .child(counter(*count))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let tag = select.clone();

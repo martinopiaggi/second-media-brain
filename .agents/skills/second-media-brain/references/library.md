@@ -45,7 +45,7 @@ Use regular files under the approved root. Skip symlinks, path traversal, `.sync
 
 - **JSON:** UTF-8. Use unique IDs of 1–80 ASCII letters, digits, `_` or `-`. Times are UTC with milliseconds, for example `2026-12-25T10:00:00.000Z`.
 - **Items:** `metadata/items/Frame.jpg.json` describes `files/Frame.jpg`. Required: `id`, `created` and `updated`. If present, `file` must match exactly. `name` is a title. `folders` lists folder IDs. `rating` ranges from 0 (unrated) to 5.
-- **Tags:** Trim and collapse whitespace, normalize to NFC and compare using Unicode lowercase. Keep the first spelling. Limit new tags to 40 characters. Preserve existing labels.
+- **Tags:** Trim and collapse whitespace, normalize to NFC and compare using Unicode lowercase. Keep the first spelling. Use `art/lighting/neon` for nested tags; don't add parent tags unless explicitly requested. Trim each segment. Limit new flat tags to 40 characters and full nested paths to 256. Preserve existing labels.
 - **Folders:** `metadata/folders/Lighting.json` requires `id`, `name` and `created`. Optional `parent` is a folder ID. Rename via `name`, not the filename.
 - **Boards:** `metadata/boards/Lighting.json` uses the folder's exact filename. Only `mode` is required: `free`, `grid` or `masonry`.
 

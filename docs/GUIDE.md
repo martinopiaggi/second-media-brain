@@ -70,7 +70,7 @@ The app picks up [metadata changes](FORMAT.md) automatically. Finish editing the
 | Edit | **I** opens the inspector. Use **1–5** to rate the selection or **0** to clear ratings. |
 | Organize | Drag items onto a folder or tag. Drag folders to nest them or onto **Folders** to move them to the top level. Double-click to rename. |
 | Search | Press **/** and type a title, note, tag or [custom value](FORMAT.md#item-json). Use `#tag` for tags only. **Alt+R** toggles regular expressions. |
-| Filter by tag | Click the tag name in the inspector for an exact match. The **×** removes the tag from selected items. |
+| Search by tag | Click a tag name in the inspector to start a fresh library search. Matching items stay selected. Only **×** removes that tag from the selection. |
 | Filter by colour | Pick a swatch in **Filter**, enter a hex code or click an inspector colour. **Alt+click** copies its code. |
 | Change layout | Choose **Grid**, **Justified** or **Waterfall**. Adjust rating-based sizing in **Settings → On this device**. |
 | Zoom | **Ctrl+scroll**, pinch or use **+** and **−**. **Ctrl+0** resets tile size. |
@@ -80,6 +80,18 @@ The app picks up [metadata changes](FORMAT.md) automatically. Finish editing the
 **What gets edited?** Search and filters deselect hidden items. A preview targets only the current item. Boards have their own selection.
 
 You can browse while a large rating change saves. Wait for it to finish before editing, closing or switching libraries. If a text save fails, fix the problem and retry. **Esc** in the field discards the draft.
+
+### Nested tags
+
+Type `art/lighting/neon` in **Add a tag** and press **Enter**. In the sidebar, expand or collapse a branch with its arrow. Click **art** to see everything below it, or **lighting** to narrow the results. Counts include each item only once. Dragging onto a tag adds its full path. Removing an explicit parent tag doesn't remove its children.
+
+| Search | Matches |
+| --- | --- |
+| `#art` | Tags starting with `art`, including `artist` |
+| `#art/` | `art` and its descendants, not `artist` |
+| `#art/lighting` | That branch, including `art/lighting/neon` |
+| `#=art/lighting` | Only items tagged directly with `art/lighting` |
+| `#"art/soft light" #night/` | Both branches, including a label with a space |
 
 ## Boards
 
@@ -122,10 +134,11 @@ You can't undo navigation, search, settings, folder creation or permanent deleti
 ## Visual review
 
 1. Select items in the gallery or on a docked board. Press **Ctrl+E**. In preview this exports only the current item.
-2. Choose a folder **outside the library**. The app creates a `Selection-…` folder with numbered JPEG sheets and `manifest.json`. Nothing is uploaded.
-3. Check the folder before sharing it. Videos and GIFs show one frame. A cross means no preview was available.
+2. Choose **Omit paths** (Enter) for sharing, or **Include paths** to add the absolute paths of available originals to `manifest.json`. Paths can reveal your username and folders. The app asks every time.
+3. Choose a folder **outside the library**. The app creates a `Selection-…` folder with numbered JPEG sheets and `manifest.json`. Nothing is uploaded.
+4. Check the folder before sharing it. Videos and GIFs show one frame. A cross means no preview was available.
 
-The export includes thumbnails, titles (possibly filenames), tags, ratings, types, IDs and board positions when applicable. It excludes originals, notes, URLs, library paths and search text. It's a snapshot: editing or deleting it doesn't change your library.
+The export includes thumbnails, titles (possibly filenames), tags, ratings, types, IDs and board positions when applicable. It never copies original files, notes, URLs or search text. The JPEG sheets don't print paths. It's a snapshot: editing or deleting it doesn't change your library.
 
 ### Agent Skill
 

@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, ensure};
-use gpui::{App, AppContext, Context};
+use gpui::{AnyElement, App, Context, FontWeight, div, prelude::*, px};
 use image::{Rgb, RgbImage};
 use second_media_brain::{
     decode::{self, Fit},
@@ -15,7 +15,7 @@ use second_media_brain::{
 use second_media_brain_core::{BoardSpot, Library, to_json};
 use serde::Serialize;
 
-use super::{Gallery, root, system};
+use super::{Confirm, Gallery, root, system, theme::*};
 
 const COLUMNS: u32 = 4;
 const PAGE: usize = 16;
@@ -23,8 +23,9 @@ const SIDE: u32 = 320;
 const WIDTH: u32 = SIDE + 16;
 const HEIGHT: u32 = SIDE + 48;
 
-struct Selection {
+pub(super) struct Selection {
     root: PathBuf,
+    include_paths: bool,
     context: &'static str,
     layout: Option<&'static str>,
     items: Vec<Selected>,
@@ -50,6 +51,8 @@ struct Entry {
     number: usize,
     sheet: String,
     preview: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    path: Option<String>,
     id: String,
     name: String,
     #[serde(rename = "type")]
@@ -86,17 +89,61 @@ impl Gallery {
                 Some(Selected { spot: spots.get(&id).copied(), id, file })
             })
             .collect();
-        Selection { root: self.library_path(), context, layout, items }
+        Selection { root: self.library_path(), include_paths: false, context, layout, items }
     }
 
     pub(super) fn export_selection(&mut self, cx: &mut Context<Self>) {
-        let generation = self.session.generation;
         let selection = self.visual_selection(cx);
         if selection.items.is_empty() {
             self.status = "Select images or videos outside the trash first".into();
             cx.notify();
             return;
         }
+        self.ask(Confirm::Export(selection), cx);
+    }
+
+    pub(super) fn export_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
+        let include = button(
+            "export-include-paths",
+            "Include paths",
+            false,
+            cx.listener(|this, _, _, cx| {
+                if let Some(Confirm::Export(selection)) = this.confirm.as_mut().map(|pending| &mut pending.action) {
+                    selection.include_paths = true;
+                    this.run_confirmed(cx);
+                }
+            }),
+        )
+        .debug_selector(|| "export-include-paths".into());
+        let omit = button(
+            "export-omit-paths",
+            "Omit paths  (Enter)",
+            true,
+            cx.listener(|this, _, _, cx| this.run_confirmed(cx)),
+        );
+        let cancel = button(
+            "export-cancel",
+            "Cancel  (Esc)",
+            false,
+            cx.listener(|this, _, _, cx| {
+                this.dismiss(cx);
+            }),
+        );
+        scrim("confirm")
+            .child(
+                dialog(460.)
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Include local file paths?"))
+                    .child(div().text_sm().text_color(paint(DIM)).child(
+                        "Paths to the original files in manifest.json can reveal your username and folders. \
+                         Omit them if you plan to share the export.",
+                    ))
+                    .child(div().flex().flex_row().justify_end().gap(px(8.)).child(cancel).child(include).child(omit)),
+            )
+            .into_any_element()
+    }
+
+    pub(super) fn choose_export_folder(&mut self, selection: Selection, cx: &mut Context<Self>) {
+        let generation = self.session.generation;
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
             directories: true,
@@ -178,11 +225,16 @@ impl Selection {
                     "selection changed; reselect and try again"
                 );
                 let path = library.media_path(&item.file)?;
-                let picture = path
-                    .canonicalize()
-                    .ok()
-                    .filter(|file| file == &path && file.is_file())
-                    .and_then(|file| decode::decode_file(&file, Fit::Edge(SIDE)).ok());
+                let original = path.canonicalize().ok().filter(|file| file == &path && file.is_file());
+                #[cfg(windows)]
+                let original = original.map(|file| system::for_shell(&file));
+                let picture = original.as_deref().and_then(|file| {
+                    if item.kind == "video" {
+                        second_media_brain::video::preview(file, SIDE).ok()
+                    } else {
+                        decode::decode_file(file, Fit::Edge(SIDE)).ok()
+                    }
+                });
                 let preview = picture.is_some();
                 missing += usize::from(!preview);
                 let number = manifest.items.len() + 1;
@@ -191,6 +243,9 @@ impl Selection {
                     number,
                     sheet: sheet.clone(),
                     preview,
+                    path: original
+                        .filter(|_| self.include_paths)
+                        .and_then(|file| file.into_os_string().into_string().ok()),
                     id: item.id,
                     name: item.name,
                     kind: item.kind,

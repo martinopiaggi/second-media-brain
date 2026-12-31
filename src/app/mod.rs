@@ -100,6 +100,8 @@ pub struct Gallery {
     places: HashMap<String, usize>,
     pub(super) stats: Stats,
     pub(super) tags: Vec<(String, usize)>,
+    tag_tree: Tree,
+    collapsed_tags: HashSet<String>,
     pub(super) folder_counts: HashMap<String, usize>,
     /// The item each folder shows on its card: the newest one with a picture.
     pub(super) covers: HashMap<String, usize>,
@@ -196,6 +198,8 @@ impl Gallery {
             places: HashMap::new(),
             stats: Stats::default(),
             tags: Vec::new(),
+            tag_tree: Tree::default(),
+            collapsed_tags: HashSet::new(),
             folder_counts: HashMap::new(),
             covers: HashMap::new(),
             colors: color::Index::default(),
@@ -314,6 +318,7 @@ impl Gallery {
         self.places = self.shown.iter().enumerate().map(|(place, &at)| (self.tiles[at].id.clone(), place)).collect();
         self.stats = query::stats(&self.tiles, &self.folder_ids);
         self.tags = query::tag_counts(&self.tiles);
+        self.tag_tree = Tree::tags(&self.tags);
         self.folder_counts = query::folder_counts(&self.tiles);
         self.covers.clear();
         for (at, tile) in self.tiles.iter().enumerate().filter(|(_, tile)| tile.trashed.is_none() && tile.is_visual()) {
@@ -481,6 +486,26 @@ impl Gallery {
         );
     }
 
+    fn search_tag(&mut self, tag: &str, cx: &mut Context<Self>) {
+        if !self.release_board(cx) {
+            return;
+        }
+        self.close_viewer(cx);
+        self.color_code.update(cx, |input, cx| input.set_text("", cx));
+        self.set_query(
+            |q| {
+                *q = Query {
+                    text: query::tag_search(tag),
+                    sort: q.sort,
+                    descending: q.descending,
+                    seed: q.seed,
+                    ..Query::default()
+                };
+            },
+            cx,
+        );
+    }
+
     pub(super) fn set_search(&mut self, text: String, cx: &mut Context<Self>) {
         if text != self.query.text {
             self.set_query(|query| query.text = text, cx);
@@ -642,16 +667,14 @@ impl Gallery {
         self.save_text(id, Field::Notes, base, notes.trim().to_string(), "Notes saved", cx)
     }
 
-    pub(super) fn add_tag(&mut self, ids: Vec<String>, tag: &str, cx: &mut Context<Self>) {
-        let tag = tag.trim().trim_start_matches('#');
-        let label = store::new_tag(tag);
+    pub(super) fn add_tag(&mut self, ids: Vec<String>, label: &str, cx: &mut Context<Self>) {
         if label.is_empty() || ids.is_empty() {
             return;
         }
         let done = format!("Tagged {} with #{label}", plural(ids.len()));
         self.edit(&ids, Field::Tags, done, |tile| {
-            if !tile.tags.iter().any(|have| query::same_tag(have, tag)) {
-                tile.tags.push(label.clone());
+            if !tile.tags.iter().any(|have| query::same_tag(have, label)) {
+                tile.tags.push(label.to_owned());
             }
         });
         cx.notify();
@@ -785,7 +808,7 @@ impl Gallery {
         cx.notify();
     }
 
-    pub(super) fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
+    fn ask(&mut self, confirm: Confirm, cx: &mut Context<Self>) {
         self.menu = None;
         if !self.session.opening {
             self.confirm = Some(PendingConfirmation { generation: self.session.generation, action: confirm });
@@ -809,6 +832,7 @@ impl Gallery {
             return;
         }
         match confirm.action {
+            Confirm::Export(selection) => self.choose_export_folder(selection, cx),
             Confirm::DeleteForever(ids) | Confirm::EmptyTrash(ids) => self.delete_forever(ids, cx),
             Confirm::DeleteFolder(id) => {
                 let ids: Vec<String> = match self.tree.find(&id) {

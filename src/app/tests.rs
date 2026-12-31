@@ -266,8 +266,10 @@ fn export_captures_the_board_selection_not_the_folder_or_later_clicks(cx: &mut T
     cx.simulate_keystrokes("ctrl-a b");
     gallery.update(cx, |g, cx| g.set_selection(["item0".into(), "item1".into()].into(), cx));
     cx.simulate_keystrokes("ctrl-e");
-    assert!(cx.did_prompt_for_paths());
+    assert!(!cx.did_prompt_for_paths());
     gallery.update(cx, |g, cx| g.select_only("item2", cx));
+    cx.simulate_keystrokes("enter");
+    assert!(cx.did_prompt_for_paths());
     cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
     cx.run_until_parked();
     let path = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
@@ -275,7 +277,7 @@ fn export_captures_the_board_selection_not_the_folder_or_later_clicks(cx: &mut T
     let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
     assert_eq!(manifest["context"], "board");
     assert_eq!(manifest["items"].as_array().unwrap().len(), 2);
-    for key in ["item2", "Private", "private", "hidden", "Red.png", "url", "notes"] {
+    for key in ["item2", "Private", "private", "hidden", "Red.png", "url", "notes", "\"path\""] {
         assert!(!text.contains(key), "leaked {key}");
     }
     let first = &manifest["items"][0];
@@ -291,18 +293,106 @@ fn export_captures_the_board_selection_not_the_folder_or_later_clicks(cx: &mut T
 }
 
 #[gpui::test]
+#[cfg_attr(not(debug_assertions), ignore = "Needs GPUI debug bounds")]
+fn export_paths_require_a_fresh_opt_in_for_each_export(cx: &mut TestAppContext) {
+    let dir = color_pictures(&[("Red 夜", [255, 0, 0]), ("Missing", [0, 0, 255])]);
+    let missing = dir.path().join("files/Missing.png");
+    std::fs::remove_file(&missing).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path().join("files/Red 夜.png"), missing).unwrap();
+    let (_root, cx) = open(&dir, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-e escape");
+    assert!(!cx.did_prompt_for_paths());
+    for include in [true, false] {
+        let out = tempfile::tempdir().unwrap();
+        cx.simulate_keystrokes("ctrl-e");
+        cx.run_until_parked();
+        assert!(!cx.did_prompt_for_paths());
+        if include {
+            click_on(cx, "export-include-paths");
+        } else {
+            cx.simulate_keystrokes("enter");
+        }
+        cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+        cx.run_until_parked();
+        let folder = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
+        let text = std::fs::read_to_string(folder.join("manifest.json")).unwrap();
+        let manifest: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let items = manifest["items"].as_array().unwrap();
+        assert_eq!(items.len(), 2);
+        let missing = items.iter().find(|item| item["name"] == "Missing").unwrap();
+        assert_eq!(missing["preview"], false);
+        assert!(missing.get("path").is_none());
+        let red = items.iter().find(|item| item["name"] == "Red 夜").unwrap();
+        if include {
+            let path = std::path::Path::new(red["path"].as_str().unwrap());
+            assert!(path.is_absolute());
+            assert_eq!(path.canonicalize().unwrap(), dir.path().join("files/Red 夜.png").canonicalize().unwrap());
+            #[cfg(windows)]
+            assert!(!path.to_str().unwrap().starts_with(r"\\?\"));
+        } else {
+            assert!(red.get("path").is_none());
+            assert!(!text.contains("Red 夜.png"));
+        }
+    }
+}
+
+#[gpui::test]
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn export_uses_a_real_video_frame_and_marks_unavailable_videos(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let library = Library::open(dir.path());
+    std::fs::create_dir_all(library.files_dir()).unwrap();
+    let clip = include_bytes!("../../tests/fixtures/red.mp4");
+    for (index, name) in ["Red clip", "Broken", "Missing"].into_iter().enumerate() {
+        let file = format!("{name}.mp4");
+        let path = library.media_path(&file).unwrap();
+        match name {
+            "Red clip" => std::fs::write(path, clip).unwrap(),
+            "Broken" => std::fs::write(path, &clip[..32]).unwrap(),
+            _ => {}
+        }
+        library.create_item(&Item { file, kind: "video".into(), ..item(name, index as i64 + 1) }).unwrap();
+    }
+    let out = tempfile::tempdir().unwrap();
+    let (root, cx) = open(&dir, cx);
+    let gallery = gallery(&root, cx);
+    cx.simulate_keystrokes("ctrl-a ctrl-e enter");
+    cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
+    cx.run_until_parked();
+    let folder = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.join("manifest.json")).unwrap()).unwrap();
+    let items = manifest["items"].as_array().unwrap();
+    assert_eq!(items.len(), 3);
+    for (slot, item) in items.iter().enumerate() {
+        assert_eq!(item["number"], slot + 1);
+        assert!(item.get("path").is_none());
+        assert_eq!(item["preview"], item["name"] == "Red clip", "{item}");
+        if item["preview"] == true {
+            let sheet = image::open(folder.join(item["sheet"].as_str().unwrap())).unwrap().into_rgb8();
+            let x = slot as u32 * 336 + 168;
+            let [r, g, b] = sheet.get_pixel(x, 168).0;
+            assert!(r > 225 && g < 30 && b < 30, "expected a red video frame, got {r}, {g}, {b}");
+            assert!(sheet.get_pixel(x, 48)[0] < 80, "the wide frame should be letterboxed");
+        }
+    }
+    gallery.read_with(cx, |g, _| assert!(g.status.contains("2 unavailable")));
+}
+
+#[gpui::test]
 fn export_rejects_library_destinations_and_newly_trashed_items(cx: &mut TestAppContext) {
     let dir = color_pictures(&[("Red", [255, 0, 0])]);
     let out = tempfile::tempdir().unwrap();
     let library = Library::open(dir.path());
     let (root, cx) = open(&dir, cx);
     let gallery = gallery(&root, cx);
-    cx.simulate_keystrokes("ctrl-a ctrl-e");
+    cx.simulate_keystrokes("ctrl-a ctrl-e enter");
     cx.simulate_path_prompt_response(|_| Some(vec![dir.path().join("files")]));
     cx.run_until_parked();
     gallery.read_with(cx, |g, _| assert!(g.status.contains("outside the library")));
     assert_eq!(std::fs::read_dir(dir.path().join("files")).unwrap().count(), 1);
-    cx.simulate_keystrokes("ctrl-e");
+    cx.simulate_keystrokes("ctrl-e enter");
     let mut red = library.read_item("Red.png").unwrap();
     red.trashed = Some(Millis(456));
     library.update_item(&red).unwrap();
@@ -317,7 +407,7 @@ fn paginated_sheets_keep_numbers_when_originals_are_missing(cx: &mut TestAppCont
     let dir = pictures(&["Unsynced"; 17]);
     let out = tempfile::tempdir().unwrap();
     let (_root, cx) = open(&dir, cx);
-    cx.simulate_keystrokes("ctrl-a ctrl-e");
+    cx.simulate_keystrokes("ctrl-a ctrl-e enter");
     cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
     cx.run_until_parked();
     let path = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();

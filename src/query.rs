@@ -124,10 +124,14 @@ pub fn try_matching(tiles: &[Tile], folders: &HashSet<String>, query: &Query) ->
     } else {
         words(&query.text)
     };
+    let view = match &query.view {
+        View::Tag(tag) => View::Tag(tag_key(tag)),
+        view => view.clone(),
+    };
     let mut shown: Vec<usize> = tiles
         .iter()
         .enumerate()
-        .filter(|(_, tile)| in_view(tile, folders, &query.view))
+        .filter(|(_, tile)| in_view(tile, folders, &view))
         .filter(|(_, tile)| query.kinds.is_empty() || query.kinds.iter().any(|kind| kind == &tile.kind))
         .filter(|(_, tile)| tile.rating >= query.min_rating)
         .filter(|(_, tile)| words.iter().all(|word| word.matches(tile)))
@@ -156,12 +160,23 @@ pub fn stats(tiles: &[Tile], folders: &HashSet<String>) -> Stats {
     stats
 }
 
-/// Existing tags may be longer than the input limit. Never truncate their identity.
-pub(crate) fn tag_label(tag: &str) -> String {
-    tag.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect()
+/// Parent of a normalized label or key. Legacy tags with empty segments are literal, not paths.
+pub fn tag_parent(tag: &str) -> Option<&str> {
+    let (parent, _) = tag.rsplit_once('/')?;
+    tag.split('/').all(|part| !part.trim().is_empty()).then_some(parent)
 }
 
-fn tag_key(tag: &str) -> String {
+/// Existing tags may be longer than the input limit. Never truncate their identity.
+pub(crate) fn tag_label(tag: &str) -> String {
+    if tag.is_ascii() && !tag.contains(char::is_whitespace) {
+        return tag.to_owned();
+    }
+    let label: String = tag.split_whitespace().collect::<Vec<_>>().join(" ").nfc().collect();
+    if tag_parent(&label).is_some() { label.split('/').map(str::trim).collect::<Vec<_>>().join("/") } else { label }
+}
+
+/// Case-insensitive identity of the complete tag path, including every parent.
+pub fn tag_key(tag: &str) -> String {
     if tag.is_ascii() && !tag.contains(char::is_whitespace) {
         return tag.to_ascii_lowercase();
     }
@@ -186,16 +201,23 @@ pub fn tag_labels<'a>(tags: impl IntoIterator<Item = &'a String>) -> Vec<String>
     distinct_labels(tags.into_iter().map(|tag| tag_label(tag)))
 }
 
-/// Count items, not repeated spellings of a tag on the same item.
+/// Count each live item once per path, including parents implied by its explicit tags.
 pub fn tag_counts(tiles: &[Tile]) -> Vec<(String, usize)> {
     let mut counts: HashMap<String, (String, usize)> = HashMap::new();
     let mut seen = HashSet::new();
     for tile in tiles.iter().filter(|tile| tile.trashed.is_none()) {
         seen.clear();
         for tag in &tile.tags {
-            let key = tag_key(tag);
-            if !key.is_empty() && seen.insert(key.clone()) {
-                counts.entry(key).or_insert_with(|| (tag_label(tag), 0)).1 += 1;
+            let label = tag_label(tag);
+            let mut path = label.as_str();
+            while !path.is_empty() {
+                let key = path.to_lowercase();
+                if !seen.insert(key.clone()) {
+                    break; // This path's parents have already been counted too.
+                }
+                counts.entry(key).or_insert_with(|| (path.to_owned(), 0)).1 += 1;
+                let Some(parent) = tag_parent(path) else { break };
+                path = parent;
             }
         }
     }
@@ -242,7 +264,20 @@ impl Tree {
         };
         let parent: Vec<Option<usize>> =
             (0..folders.len()).map(|at| if loops(at) { None } else { named[at] }).collect();
-        let mut children = vec![Vec::new(); folders.len()];
+        Tree::from_parents(index, parent)
+    }
+
+    pub fn tags(counts: &[(String, usize)]) -> Tree {
+        let index: HashMap<_, _> = counts.iter().enumerate().map(|(at, (tag, _))| (tag_key(tag), at)).collect();
+        let mut parent = vec![None; counts.len()];
+        for (key, &at) in &index {
+            parent[at] = tag_parent(key).and_then(|path| index.get(path).copied());
+        }
+        Tree::from_parents(index, parent)
+    }
+
+    fn from_parents(index: HashMap<String, usize>, parent: Vec<Option<usize>>) -> Tree {
+        let mut children = vec![Vec::new(); parent.len()];
         let mut roots = Vec::new();
         for (at, parent) in parent.iter().enumerate() {
             match parent {
@@ -309,8 +344,17 @@ fn in_view(tile: &Tile, folders: &HashSet<String>, view: &View) -> bool {
         View::Uncategorized => !in_some_folder(tile, folders),
         View::Untagged => untagged(tile),
         View::Folder(id) => tile.folders.iter().any(|folder| folder == id),
-        View::Tag(tag) => !tag.trim().is_empty() && tile.tags.iter().any(|have| same_tag(have, tag)),
+        View::Tag(key) => in_tag_branch(tile, key),
     }
+}
+
+fn in_tag_branch(tile: &Tile, branch: &str) -> bool {
+    !branch.is_empty()
+        && tile.tags.iter().any(|tag| {
+            let key = tag_key(tag);
+            key == branch
+                || (key.strip_prefix(branch).is_some_and(|rest| rest.starts_with('/')) && tag_parent(&key).is_some())
+        })
 }
 
 fn in_some_folder(tile: &Tile, folders: &HashSet<String>) -> bool {
@@ -320,6 +364,8 @@ fn in_some_folder(tile: &Tile, folders: &HashSet<String>) -> bool {
 enum Word {
     Pattern(regex::Regex),
     TagPrefix(String),
+    TagBranch(String),
+    TagExact(String),
     Text { text: String, tag: String },
 }
 
@@ -339,6 +385,8 @@ impl Word {
                         && pattern.is_match(&format!("{}.{}", tile.name, tile.ext)))
             }
             Word::TagPrefix(prefix) => tile.tags.iter().any(|tag| tag_key(tag).starts_with(prefix)),
+            Word::TagBranch(branch) => in_tag_branch(tile, branch),
+            Word::TagExact(key) => tile.tags.iter().any(|tag| tag_key(tag) == *key),
             Word::Text { text, tag } => {
                 tile.name.to_lowercase().contains(text)
                     || tile.notes.to_lowercase().contains(text)
@@ -351,13 +399,67 @@ impl Word {
     }
 }
 
-fn words(text: &str) -> Vec<Word> {
-    text.split_whitespace()
-        .map(|word| match word.strip_prefix('#') {
-            Some(tag) if !tag.is_empty() => Word::TagPrefix(tag_key(tag)),
-            _ => Word::Text { text: word.to_lowercase(), tag: tag_key(word) },
-        })
-        .collect()
+/// An editable search for exactly the branch shown by `View::Tag`, even for literal slash tags.
+pub fn tag_search(tag: &str) -> String {
+    let label = tag_label(tag);
+    let literal_slash = label.contains('/') && tag_parent(&label).is_none();
+    if label.starts_with('=') || label.contains([' ', '"', '\\']) || literal_slash {
+        let escaped = label.replace('\\', "\\\\").replace('"', "\\\"");
+        format!("#\"{escaped}\"")
+    } else if label.contains('/') {
+        format!("#{label}")
+    } else {
+        format!("#{label}/")
+    }
+}
+
+/// Quoting a tag selects a branch; an equals sign outside the quotes requires an explicit tag.
+fn quoted_tag(text: &str) -> Option<(Word, &str)> {
+    let (quoted, exact) = match text.strip_prefix("#=\"") {
+        Some(rest) => (rest, true),
+        None => (text.strip_prefix("#\"")?, false),
+    };
+    let mut chars = quoted.chars();
+    let mut tag = String::new();
+    while let Some(ch) = chars.next() {
+        match ch {
+            '"' => {
+                let key = tag_key(&tag);
+                let word = if exact { Word::TagExact(key) } else { Word::TagBranch(key) };
+                return Some((word, chars.as_str()));
+            }
+            '\\' => tag.push(chars.next()?),
+            _ => tag.push(ch),
+        }
+    }
+    None
+}
+
+fn words(mut text: &str) -> Vec<Word> {
+    let mut words = Vec::new();
+    text = text.trim_start();
+    while !text.is_empty() {
+        if let Some((word, rest)) = quoted_tag(text) {
+            words.push(word);
+            text = rest.trim_start();
+            continue;
+        }
+        let (word, rest) = text.split_once(char::is_whitespace).unwrap_or((text, ""));
+        text = rest.trim_start();
+        let Some(tag) = word.strip_prefix('#').filter(|s| !s.is_empty()) else {
+            words.push(Word::Text { text: word.to_lowercase(), tag: tag_key(word) });
+            continue;
+        };
+        if let Some(exact) = tag.strip_prefix('=').filter(|s| !s.is_empty()) {
+            words.push(Word::TagExact(tag_key(exact)));
+        } else if tag.contains('/') {
+            // A trailing slash selects a whole branch even at the root: #art/ but not #artist.
+            words.push(Word::TagBranch(tag_key(tag.strip_suffix('/').unwrap_or(tag))));
+        } else {
+            words.push(Word::TagPrefix(tag_key(tag)));
+        }
+    }
+    words
 }
 
 fn sort(shown: &mut [usize], tiles: &[Tile], query: &Query) {
@@ -468,6 +570,90 @@ mod tests {
         assert_eq!(run(View::Untagged, ""), ["c"]);
         assert_eq!(stats(&tiles, &folders).untagged, 1);
         assert!(!same_tag("Straße", "STRASSE"));
+    }
+
+    #[test]
+    fn tag_counts_and_views_include_each_item_once_per_branch_but_chips_remain_explicit() {
+        let mut tiles = vec![tile("sea", 1), tile("sky", 2), tile("near", 3), tile("other", 4), tile("gone", 5)];
+        tiles[0].tags = vec![
+            "Cafe\u{301} / Photo / Sea".into(),
+            "café/photo".into(),
+            "café/photo/SEA".into(),
+            "café/sketch".into(),
+        ];
+        tiles[1].tags = vec!["CAFÉ/Photo/sky".into(), "CAFÉ".into()];
+        tiles[2].tags = vec!["café/photograph".into()];
+        tiles[3].tags = vec!["caféine".into()];
+        tiles[4].tags = vec!["café/photo".into()];
+        tiles[4].trashed = Some(9);
+        assert_eq!(tag_labels(&tiles[0].tags), ["Café/Photo/Sea", "café/photo", "café/sketch"]);
+        assert!(same_tag("café/photo/sea", &tiles[0].tags[0]));
+        assert!(!same_tag("café/photo", &tiles[0].tags[0]));
+        let counts = tag_counts(&tiles);
+        assert_eq!(counts.len(), 7);
+        assert_eq!(counts[..2], [("Café".into(), 3), ("Café/Photo".into(), 2)]);
+        let run = |view, text: &str| {
+            let query = Query { view, text: text.into(), ..Query::default() };
+            ids(&tiles, &matching(&tiles, &HashSet::new(), &query))
+        };
+        for (label, count) in &counts {
+            let key = tag_key(label);
+            if let Some(parent) = tag_parent(&key) {
+                assert!(counts.iter().any(|(path, _)| tag_key(path) == parent));
+            }
+            let shown = run(View::Tag(label.clone()), "");
+            assert_eq!(shown.len(), *count, "{label}");
+            assert_eq!(shown, run(View::All, &tag_search(label)));
+        }
+        assert_eq!(tag_search("café"), "#café/");
+        assert_eq!(tag_search("café/photo"), "#café/photo");
+        assert_eq!(run(View::Tag(" CAFE\u{301} / photo ".into()), ""), ["sky", "sea"]);
+        assert_eq!(run(View::All, "#café"), ["other", "near", "sky", "sea"]);
+        assert_eq!(run(View::All, "#café/"), ["near", "sky", "sea"]);
+        assert_eq!(run(View::All, "#CAFE\u{301}/photo"), ["sky", "sea"]);
+        assert_eq!(run(View::All, "#=café"), ["sky"]);
+        assert_eq!(run(View::All, "#=café/photo"), ["sea"]);
+        assert!(run(View::All, "#=café/sketch/photo").is_empty());
+    }
+
+    #[test]
+    fn tag_search_quotes_literal_labels_and_works_alongside_other_terms() {
+        let labels = ["multi word", "two words/deep blue", "=blue", r#"say "hi"\there"#];
+        let mut tiles = [tile("explicit", 1), tile("child", 2), tile("other", 3)];
+        tiles[0].tags = labels.map(String::from).into();
+        tiles[1].tags = labels.map(|label| format!("{label}/night")).into();
+        tiles[2].tags = labels.map(|label| format!("{label}ish")).into();
+        let run = |text: &str| {
+            let query = Query { text: text.into(), ..Query::default() };
+            ids(&tiles, &matching(&tiles, &HashSet::new(), &query))
+        };
+        for label in labels {
+            assert_eq!(run(&tag_search(label)), ["child", "explicit"], "{label}");
+        }
+        assert_eq!(tag_search("multi word"), "#\"multi word\"");
+        assert_eq!(run(r#" child  #"multi word"   #"=blue" "#), ["child"]);
+        assert_eq!(run(r#"#="multi word" #"two words/deep blue""#), ["explicit"]);
+    }
+
+    #[test]
+    fn malformed_slash_tags_are_distinct_literals_not_branches() {
+        let labels = ["AC/DC", "AC//DC", "AC/ /DC", "AC/", "/AC"];
+        let tiles = labels.map(|label| {
+            let mut tile = tile(label, 1);
+            tile.tags = vec![label.into()];
+            tile
+        });
+        let counts = tag_counts(&tiles);
+        assert_eq!(counts.len(), labels.len() + 1);
+        assert!(counts.contains(&("AC".into(), 1)));
+        assert!(!same_tag("AC//DC", "AC/DC"));
+        for label in &labels[1..] {
+            assert_eq!(tag_parent(label), None);
+            let query = Query { text: tag_search(label), ..Query::default() };
+            assert_eq!(ids(&tiles, &matching(&tiles, &HashSet::new(), &query)), [*label]);
+        }
+        let query = Query { view: View::Tag("AC".into()), ..Query::default() };
+        assert_eq!(ids(&tiles, &matching(&tiles, &HashSet::new(), &query)), ["AC/DC"]);
     }
 
     #[test]

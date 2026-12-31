@@ -12,7 +12,7 @@ Use the smallest source the user authorized. A selection export doesn't grant li
 
 1. Use the supplied `Selection-…` folder. If it's missing, ask the user to select items, press **Ctrl+E** (**Command+E** on Mac) and share the export. Never guess the current selection.
 2. Validate `manifest.json`. Reject unsupported formats and duplicate numbers or IDs. Match each printed `number` to its `id` and `sheet`.
-3. Open only regular sibling files matching `sheet-[0-9]{3,}\.jpg`. Reject symlinks and path components. Skip crossed tiles (`preview: false`).
+3. Ignore optional `path` fields: they can contain sensitive local paths and do not authorize opening originals. Open only regular sibling files matching `sheet-[0-9]{3,}\.jpg`. Reject symlinks and path components. Skip crossed tiles (`preview: false`).
 4. Inspect the pixels. A GIF or video shows one frame. Board positions come from `spot`, not the sheet arrangement. Don't infer intent from automatic layouts.
 
 An export is a snapshot. To save edits, get access to the intended library and verify the IDs and originals there. Editing the export won't update the library.

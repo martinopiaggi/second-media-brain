@@ -125,6 +125,7 @@ impl Gallery {
         self.store = Store::open(&catalog.library);
         self.prefs.library = Some(catalog.library.clone());
         self.prefs.expanded.clear();
+        self.collapsed_tags.clear();
         self.status = format!("Opened {}", catalog.library.display()).into();
         self.save_prefs();
         let (appearance, problem) = stored_appearance(&self.store);
