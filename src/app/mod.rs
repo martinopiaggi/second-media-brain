@@ -167,7 +167,7 @@ impl Gallery {
         let sidebar = cx.new(|cx| Sidebar::new(&this, window, cx));
         let grid = cx.new(|cx| Grid::new(&this, thumbs.clone(), focus.clone(), cx));
         let inspector = cx.new(|cx| Inspector::new(&this, thumbs.clone(), window, cx));
-        let color_code = cx.new(|cx| TextInput::new("#1e88e5", window, cx));
+        let color_code = cx.new(|cx| TextInput::new("Hex or RGB", window, cx));
         let subscriptions = vec![
             cx.subscribe_in(&color_code, window, |this, _, event: &InputEvent, window, cx| {
                 this.on_color_code(*event, window, cx)
@@ -832,7 +832,6 @@ impl Gallery {
             return;
         }
         match confirm.action {
-            Confirm::Export(selection) => self.choose_export_folder(selection, cx),
             Confirm::DeleteForever(ids) | Confirm::EmptyTrash(ids) => self.delete_forever(ids, cx),
             Confirm::DeleteFolder(id) => {
                 let ids: Vec<String> = match self.tree.find(&id) {

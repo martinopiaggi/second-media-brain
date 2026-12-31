@@ -9,7 +9,7 @@
 - **Collect**: Drag and drop files, paste from your clipboard or save media with the [browser extension](extension/README.md) or [Telegram bot](telegram/README.md).
 - **Find**: Search titles, notes and custom fields. Filter by colour, tag or rating.
 - **Arrange**: Put references on a board and float it above another app.
-- **Review**: Export numbered contact sheets or ask an [agent](.agents/skills/second-media-brain/SKILL.md) to tag and organize your collection.
+- **Review**: Export contact sheets with numbers or item names. Ask an [agent](.agents/skills/second-media-brain/SKILL.md) to tag and organize your collection.
 - **Keep your files**: Your originals are in `files/`, and their metadata is in plain JSON files under `metadata/items/`. You can read both without the app.
 
 ## Quick Start

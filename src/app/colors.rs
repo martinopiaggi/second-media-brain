@@ -120,7 +120,7 @@ impl Gallery {
                     Some(rgb) => self.set_color(Some(rgb), cx),
                     None if text.is_empty() => self.set_color(None, cx),
                     None => {
-                        self.status = format!("{text} isn't a colour: try #1e88e5, #f00 or rgb(30, 136, 229)").into();
+                        self.status = format!("{text} isn't a colour. Enter a hex or RGB value.").into();
                         cx.notify();
                     }
                 }

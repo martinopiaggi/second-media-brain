@@ -24,6 +24,8 @@ pub struct Prefs {
     /// Folders open in the sidebar.
     pub expanded: BTreeSet<String>,
     pub tags_open: bool,
+    pub include_export_paths: bool,
+    pub use_export_names: bool,
     /// Native blur belongs to this desktop, not the library shared with other devices.
     pub frosted: bool,
     /// Elastic board motion is a display preference, never a change to the saved layout.
@@ -62,6 +64,8 @@ impl Default for Prefs {
             library: None,
             expanded: BTreeSet::new(),
             tags_open: true,
+            include_export_paths: false,
+            use_export_names: false,
             frosted: true,
             wobbly_windows: true,
             float: Float::default(),
@@ -125,6 +129,8 @@ mod tests {
         assert_eq!(prefs.layout, Layout::Masonry);
         assert!(!prefs.captions);
         assert!(prefs.tags_open);
+        assert!(!prefs.include_export_paths);
+        assert!(!prefs.use_export_names);
         assert!(prefs.frosted);
         assert!(prefs.wobbly_windows);
         assert_eq!(prefs.waterfall_strength(), 100);

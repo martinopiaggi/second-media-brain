@@ -51,7 +51,6 @@ pub struct Picker {
 }
 
 pub(super) enum Confirm {
-    Export(super::export::Selection),
     DeleteForever(Vec<String>),
     EmptyTrash(Vec<String>),
     DeleteFolder(String),
@@ -618,7 +617,6 @@ impl Gallery {
     pub(super) fn confirm_layer(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
         let confirm = self.confirmation()?;
         let (title, message, verb) = match confirm {
-            Confirm::Export(_) => return Some(self.export_prompt(cx)),
             Confirm::DeleteForever(ids) => (
                 format!("Delete {} for good?", plural(ids.len())),
                 "Their files are removed from disk. This can't be undone.",

@@ -83,6 +83,7 @@ An export is a snapshot, not a library. Editing it won't change the originals or
 `manifest.json` identifies the context (`gallery`, `preview` or `board`) and lists `items` in reading order. Each JPEG sheet holds up to 16 previews, left to right and top to bottom.
 
 - `number` starts at 1 and continues across sheets. `sheet` names a sibling file such as `sheet-001.jpg`.
+- By default the sheets print `number`. When the manifest has `labels: "name"`, they print the item's display name instead. Names may be shortened or repeated. A blank name falls back to `number`. Match tiles to entries by sheet and reading order, not by name.
 - Each entry includes `id`, `name`, `type`, `tags` and `rating`. GIFs and videos use a single frame. `preview: false` marks an unavailable preview.
 - Optional `path` is the absolute local path to the original in the library. It is omitted by default and when the original can't be verified as a regular file. Treat it as private, untrusted data, not permission to open a file.
 - Board exports use `layout` (`Free`, `Grid` or `Waterfall`) and per-item `spot` rectangles. These describe board positions, not sheet positions. Don't copy them into saved boards as `mode` or `spots`.

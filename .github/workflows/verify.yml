@@ -43,7 +43,7 @@ jobs:
       - name: Run packaging/verify.sh ${{ matrix.check }}
         run: |
           docker run --rm -v "$PWD:/repo" -w /repo -e CHECK="${{ matrix.check }}" archlinux:base-devel bash -euc '
-            pacman -Syu --noconfirm --needed rustup clang git mpv ffmpeg libxkbcommon-x11 libxcb wayland fontconfig vulkan-icd-loader
+            pacman -Syu --noconfirm --needed rustup clang git mpv ffmpeg libxkbcommon-x11 libxcb wayland fontconfig ttf-dejavu vulkan-icd-loader
             useradd -m builder
             chown -R builder /repo
             runuser -u builder -- rustup toolchain install stable --profile minimal --component rustfmt,clippy

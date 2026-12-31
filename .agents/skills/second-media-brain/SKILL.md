@@ -11,7 +11,7 @@ Use the smallest source the user authorized. A selection export doesn't grant li
 ## Review a selection
 
 1. Use the supplied `Selection-…` folder. If it's missing, ask the user to select items, press **Ctrl+E** (**Command+E** on Mac) and share the export. Never guess the current selection.
-2. Validate `manifest.json`. Reject unsupported formats and duplicate numbers or IDs. Match each printed `number` to its `id` and `sheet`.
+2. Validate `manifest.json`. Reject unsupported formats and duplicate numbers or IDs. Match each printed `number` to its `id` and `sheet`. With `labels: "name"`, use the manifest order on each sheet (left to right, then top to bottom). Printed names can repeat or be shortened.
 3. Ignore optional `path` fields: they can contain sensitive local paths and do not authorize opening originals. Open only regular sibling files matching `sheet-[0-9]{3,}\.jpg`. Reject symlinks and path components. Skip crossed tiles (`preview: false`).
 4. Inspect the pixels. A GIF or video shows one frame. Board positions come from `spot`, not the sheet arrangement. Don't infer intent from automatic layouts.
 
@@ -27,4 +27,4 @@ Read the [library reference](references/library.md) and the library's `FORMAT.md
 
 ## Report results
 
-Cite printed numbers or item IDs. Distinguish visual evidence from metadata. Report the scope, missing files and conflicts. Without image access, describe metadata only and don't save visual judgments.
+Cite manifest numbers or item IDs. Distinguish visual evidence from metadata. Report the scope, missing files and conflicts. Without image access, describe metadata only and don't save visual judgments.

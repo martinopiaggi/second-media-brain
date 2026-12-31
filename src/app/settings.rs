@@ -11,7 +11,7 @@ use super::{
     theme::*,
 };
 
-/// The library's shared appearance and this device's display preferences.
+/// The library's shared appearance and this device's preferences.
 pub struct Settings {
     gallery: WeakEntity<Gallery>,
     accent: Entity<TextInput>,
@@ -23,7 +23,7 @@ pub struct Settings {
 impl Settings {
     /// `current` is the accent now: the gallery making this can't be read until it is done.
     pub fn new(gallery: &Entity<Gallery>, current: [u8; 3], window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let accent = cx.new(|cx| TextInput::new("#rrggbb", window, cx));
+        let accent = cx.new(|cx| TextInput::new("Hex code", window, cx));
         accent.update(cx, |input, cx| input.set_text(to_hex(current), cx));
         let subscriptions = vec![
             cx.observe_in(gallery, window, |this, gallery, window, cx| {
@@ -54,7 +54,6 @@ impl Settings {
         }
     }
 
-    /// A code typed in the accent field: `#e8798a` or `e8798a`. Anything else puts the current one back.
     fn on_accent(&mut self, event: InputEvent, window: &mut Window, cx: &mut Context<Self>) {
         let Some(gallery) = self.gallery.upgrade() else { return };
         let current = to_hex(gallery.read(cx).appearance.accent);
@@ -69,7 +68,7 @@ impl Settings {
                     None => {
                         self.accent.update(cx, |input, cx| input.set_text(current, cx));
                         gallery.update(cx, |gallery, cx| {
-                            gallery.status = format!("{text} isn't a colour code: try #e8798a").into();
+                            gallery.status = "Enter a six-digit hex colour code".into();
                             cx.notify();
                         });
                     }
@@ -81,6 +80,15 @@ impl Settings {
             let focus: FocusHandle = gallery.read(cx).focus_handle(cx);
             window.focus(&focus, cx);
         }
+    }
+
+    fn toggle(&self, setting: fn(&mut super::Prefs) -> &mut bool, cx: &mut Context<Self>) {
+        let _ = self.gallery.update(cx, |gallery, cx| {
+            let enabled = setting(&mut gallery.prefs);
+            *enabled = !*enabled;
+            gallery.save_prefs();
+            cx.notify();
+        });
     }
 
     fn set_strength(&self, strength: u8, cx: &mut Context<Self>) {
@@ -320,16 +328,29 @@ impl Render for Settings {
                     "wobbly-windows",
                     "Wobbly windows on boards",
                     gallery.prefs.wobbly_windows,
-                    cx.listener(|this, _, _, cx| {
-                        let _ = this.gallery.update(cx, |gallery, cx| {
-                            gallery.prefs.wobbly_windows = !gallery.prefs.wobbly_windows;
-                            gallery.save_prefs();
-                            cx.notify();
-                        });
-                    }),
+                    cx.listener(|this, _, _, cx| this.toggle(|prefs| &mut prefs.wobbly_windows, cx)),
                 )
                 .debug_selector(|| "wobbly-windows".into())
                 .tooltip(hint("Let images flex as you move them, then spring back into shape.")),
+            )
+            .child(
+                checkbox(
+                    "export-use-names",
+                    "Use item names instead of numbers on contact sheets",
+                    gallery.prefs.use_export_names,
+                    cx.listener(|this, _, _, cx| this.toggle(|prefs| &mut prefs.use_export_names, cx)),
+                )
+                .debug_selector(|| "export-use-names".into()),
+            )
+            .child(
+                checkbox(
+                    "export-include-paths",
+                    "Include original file paths in contact sheet manifests",
+                    gallery.prefs.include_export_paths,
+                    cx.listener(|this, _, _, cx| this.toggle(|prefs| &mut prefs.include_export_paths, cx)),
+                )
+                .debug_selector(|| "export-include-paths".into())
+                .tooltip(hint("Paths in manifest.json can reveal your username and folders when shared.")),
             )
             .child(div().flex().flex_row().justify_end().child(button(
                 "settings-done",

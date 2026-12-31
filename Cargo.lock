@@ -5042,6 +5042,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "cc",
+ "cosmic-text",
  "dirs",
  "futures",
  "getrandom 0.3.4",

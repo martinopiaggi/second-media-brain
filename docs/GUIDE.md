@@ -134,9 +134,13 @@ You can't undo navigation, search, settings, folder creation or permanent deleti
 ## Visual review
 
 1. Select items in the gallery or on a docked board. Press **Ctrl+E**. In preview this exports only the current item.
-2. Choose **Omit paths** (Enter) for sharing, or **Include paths** to add the absolute paths of available originals to `manifest.json`. Paths can reveal your username and folders. The app asks every time.
-3. Choose a folder **outside the library**. The app creates a `Selection-…` folder with numbered JPEG sheets and `manifest.json`. Nothing is uploaded.
-4. Check the folder before sharing it. Videos and GIFs show one frame. A cross means no preview was available.
+2. Choose a folder **outside the library**. The app creates a `Selection-…` folder with JPEG contact sheets and `manifest.json`. Nothing is uploaded.
+3. Check the folder before sharing it. Videos and GIFs show one frame. A cross means no preview was available.
+
+Two independent options under **Settings → On this device** apply to future exports from any library. Both are off by default.
+
+- **Use item names instead of numbers on contact sheets** prints each item's display name under its preview. Long names wrap to two lines and may be shortened. The manifest keeps full names and item numbers even when names repeat.
+- **Include original file paths in contact sheet manifests** adds absolute paths to `manifest.json`. Leave it off when sharing: paths can reveal your username and folders.
 
 The export includes thumbnails, titles (possibly filenames), tags, ratings, types, IDs and board positions when applicable. It never copies original files, notes, URLs or search text. The JPEG sheets don't print paths. It's a snapshot: editing or deleting it doesn't change your library.
 
@@ -146,7 +150,7 @@ Extract `Second-Media-Brain-skill.zip` into your agent's skills directory. Pi al
 
 For review only, grant access to **just the export folder**. The skill doesn't restrict filesystem access. Hosted models may receive anything you share.
 
-> Compare the lighting in these sheets. Cite the printed numbers and suggest tags.
+> Compare the lighting in these sheets. Cite the manifest numbers and suggest tags.
 
 To save changes, grant access to the intended library. Back up `metadata/` first. Agents can [edit JSON](../.agents/skills/second-media-brain/references/library.md#direct-edits) or [preview a batch of notes and tags](../.agents/skills/second-media-brain/references/library.md#save-a-batch).
 

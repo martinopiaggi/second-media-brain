@@ -54,7 +54,7 @@ impl Inspector {
     pub fn new(gallery: &Entity<Gallery>, thumbs: Entity<Thumbs>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let name = cx.new(|cx| TextInput::new("Name", window, cx));
         let notes = cx.new(|cx| TextInput::new("Add a note", window, cx));
-        let tag = cx.new(|cx| TextInput::new("Add a tag, e.g. art/lighting", window, cx));
+        let tag = cx.new(|cx| TextInput::new("Add a tag", window, cx));
         let folder_name = cx.new(|cx| TextInput::new("Folder name", window, cx));
         let mut subscriptions = vec![
             cx.observe_in(gallery, window, |this, _, window, cx| {

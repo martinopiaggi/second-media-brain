@@ -20,7 +20,7 @@ Pass `-- "/path/to/library"` to open a library. Append `--check` to validate it 
 
 ## Verify
 
-On Linux, run `bash packaging/verify.sh` as a regular user with Git, Python 3.11+, Node 22+ and the build dependencies. It runs the tests and installs the minimum Rust toolchain for a compatibility check. GitHub also runs **Verify** on `main` and pull requests.
+On Linux, run `bash packaging/verify.sh` as a regular user with Git, Python 3.11+, Node 22+, a system font (`ttf-dejavu` on Arch) and the build dependencies. It runs the tests and installs the minimum Rust toolchain for a compatibility check. GitHub also runs **Verify** on `main` and pull requests.
 
 Before committing, review the staged diff and scan for secrets with `gitleaks git --staged --redact`. Never include credentials, personal identifiers, logs or private media. For Telegram package changes, keep `TELEGRAM_FILES` in `packaging/release.py` and `telegram/.gitignore` in sync.
 

@@ -6,8 +6,11 @@ use std::{
 };
 
 use anyhow::{Context as _, ensure};
-use gpui::{AnyElement, App, Context, FontWeight, div, prelude::*, px};
-use image::{Rgb, RgbImage};
+use cosmic_text::{
+    Align, Attrs, Buffer, Color, Ellipsize, EllipsizeHeightLimit, FontSystem, Metrics, Shaping, SwashCache,
+};
+use gpui::{App, AppContext, Context};
+use image::{Pixel, Rgb, RgbImage, Rgba};
 use second_media_brain::{
     decode::{self, Fit},
     thumbs::BACKDROP,
@@ -15,7 +18,7 @@ use second_media_brain::{
 use second_media_brain_core::{BoardSpot, Library, to_json};
 use serde::Serialize;
 
-use super::{Confirm, Gallery, root, system, theme::*};
+use super::{Gallery, root, system};
 
 const COLUMNS: u32 = 4;
 const PAGE: usize = 16;
@@ -23,9 +26,10 @@ const SIDE: u32 = 320;
 const WIDTH: u32 = SIDE + 16;
 const HEIGHT: u32 = SIDE + 48;
 
-pub(super) struct Selection {
+struct Selection {
     root: PathBuf,
     include_paths: bool,
+    use_names: bool,
     context: &'static str,
     layout: Option<&'static str>,
     items: Vec<Selected>,
@@ -40,6 +44,8 @@ struct Selected {
 #[derive(Serialize)]
 struct Manifest {
     version: u8,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    labels: Option<&'static str>,
     context: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     layout: Option<&'static str>,
@@ -89,60 +95,26 @@ impl Gallery {
                 Some(Selected { spot: spots.get(&id).copied(), id, file })
             })
             .collect();
-        Selection { root: self.library_path(), include_paths: false, context, layout, items }
+        Selection {
+            root: self.library_path(),
+            include_paths: self.prefs.include_export_paths,
+            use_names: self.prefs.use_export_names,
+            context,
+            layout,
+            items,
+        }
     }
 
     pub(super) fn export_selection(&mut self, cx: &mut Context<Self>) {
+        if self.session.opening {
+            return;
+        }
         let selection = self.visual_selection(cx);
         if selection.items.is_empty() {
             self.status = "Select images or videos outside the trash first".into();
             cx.notify();
             return;
         }
-        self.ask(Confirm::Export(selection), cx);
-    }
-
-    pub(super) fn export_prompt(&self, cx: &mut Context<Self>) -> AnyElement {
-        let include = button(
-            "export-include-paths",
-            "Include paths",
-            false,
-            cx.listener(|this, _, _, cx| {
-                if let Some(Confirm::Export(selection)) = this.confirm.as_mut().map(|pending| &mut pending.action) {
-                    selection.include_paths = true;
-                    this.run_confirmed(cx);
-                }
-            }),
-        )
-        .debug_selector(|| "export-include-paths".into());
-        let omit = button(
-            "export-omit-paths",
-            "Omit paths  (Enter)",
-            true,
-            cx.listener(|this, _, _, cx| this.run_confirmed(cx)),
-        );
-        let cancel = button(
-            "export-cancel",
-            "Cancel  (Esc)",
-            false,
-            cx.listener(|this, _, _, cx| {
-                this.dismiss(cx);
-            }),
-        );
-        scrim("confirm")
-            .child(
-                dialog(460.)
-                    .child(div().font_weight(FontWeight::SEMIBOLD).child("Include local file paths?"))
-                    .child(div().text_sm().text_color(paint(DIM)).child(
-                        "Paths to the original files in manifest.json can reveal your username and folders. \
-                         Omit them if you plan to share the export.",
-                    ))
-                    .child(div().flex().flex_row().justify_end().gap(px(8.)).child(cancel).child(include).child(omit)),
-            )
-            .into_any_element()
-    }
-
-    pub(super) fn choose_export_folder(&mut self, selection: Selection, cx: &mut Context<Self>) {
         let generation = self.session.generation;
         let chosen = cx.prompt_for_paths(gpui::PathPromptOptions {
             files: false,
@@ -207,7 +179,14 @@ impl Selection {
             destination.permissions(fs::Permissions::from_mode(0o700));
         }
         let dir = destination.tempdir_in(parent)?;
-        let mut manifest = Manifest { version: 1, context: self.context, layout: self.layout, items: Vec::new() };
+        let mut names = self.use_names.then(NameLabels::new).transpose()?;
+        let mut manifest = Manifest {
+            version: 1,
+            labels: self.use_names.then_some("name"),
+            context: self.context,
+            layout: self.layout,
+            items: Vec::new(),
+        };
         let mut missing = 0;
         for (page, chunk) in self.items.chunks(PAGE).enumerate() {
             let sheet = format!("sheet-{:03}.jpg", page + 1);
@@ -238,7 +217,14 @@ impl Selection {
                 let preview = picture.is_some();
                 missing += usize::from(!preview);
                 let number = manifest.items.len() + 1;
-                draw(&mut canvas, slot as u32, number, picture);
+                let x = slot as u32 % COLUMNS * WIDTH + 8;
+                let y = slot as u32 / COLUMNS * HEIGHT + 8;
+                draw_picture(&mut canvas, x, y, picture);
+                if let Some(names) = names.as_mut().filter(|_| !item.name.trim().is_empty()) {
+                    names.draw(&mut canvas, x, y + SIDE, &item.name);
+                } else {
+                    draw_number(&mut canvas, x, y + SIDE, number);
+                }
                 manifest.items.push(Entry {
                     number,
                     sheet: sheet.clone(),
@@ -263,9 +249,7 @@ impl Selection {
     }
 }
 
-fn draw(canvas: &mut RgbImage, slot: u32, number: usize, picture: Option<decode::Bgra>) {
-    let x = slot % COLUMNS * WIDTH + 8;
-    let y = slot / COLUMNS * HEIGHT + 8;
+fn draw_picture(canvas: &mut RgbImage, x: u32, y: u32, picture: Option<decode::Bgra>) {
     let mut tile = RgbImage::from_pixel(SIDE, SIDE, Rgb(BACKDROP));
     if let Some(mut picture) = picture {
         decode::flatten(&mut picture, BACKDROP);
@@ -290,6 +274,45 @@ fn draw(canvas: &mut RgbImage, slot: u32, number: usize, picture: Option<decode:
         }
     }
     image::imageops::replace(canvas, &tile, x.into(), y.into());
+}
+
+struct NameLabels {
+    fonts: FontSystem,
+    cache: SwashCache,
+    buffer: Buffer,
+}
+
+impl NameLabels {
+    const LINE_HEIGHT: i32 = 19;
+
+    fn new() -> anyhow::Result<Self> {
+        let fonts = FontSystem::new();
+        ensure!(!fonts.db().is_empty(), "no system fonts available for item names; switch to numbered sheets");
+        let mut buffer = Buffer::new_empty(Metrics::new(16., Self::LINE_HEIGHT as f32));
+        buffer.set_size(Some(SIDE as f32), None);
+        buffer.set_ellipsize(Ellipsize::End(EllipsizeHeightLimit::Lines(2)));
+        Ok(Self { fonts, cache: SwashCache::new(), buffer })
+    }
+
+    fn draw(&mut self, canvas: &mut RgbImage, x: u32, y: u32, name: &str) {
+        const FOOTER: i32 = (HEIGHT - SIDE - 8) as i32;
+        let text = name.split_whitespace().collect::<Vec<_>>().join(" ");
+        let mut buffer = self.buffer.borrow_with(&mut self.fonts);
+        buffer.set_text(&text, &Attrs::new(), Shaping::Advanced, Some(Align::Center));
+        let top = (FOOTER - buffer.layout_runs().count() as i32 * Self::LINE_HEIGHT) / 2;
+        buffer.draw(&mut self.cache, Color::rgb(244, 244, 245), |dx, dy, _, _, color| {
+            let dy = dy + top;
+            if (0..SIDE as i32).contains(&dx) && (0..FOOTER).contains(&dy) {
+                let pixel = canvas.get_pixel_mut(x + dx as u32, y + dy as u32);
+                let mut blended = pixel.to_rgba();
+                blended.blend(&Rgba(color.as_rgba()));
+                *pixel = blended.to_rgb();
+            }
+        });
+    }
+}
+
+fn draw_number(canvas: &mut RgbImage, x: u32, y: u32, number: usize) {
     let label = number.to_string();
     let mut left = x + (SIDE - label.len() as u32 * 18) / 2;
     for digit in label.bytes() {
@@ -297,7 +320,7 @@ fn draw(canvas: &mut RgbImage, slot: u32, number: usize, picture: Option<decode:
         for row in 0..21 {
             for col in 0..15 {
                 if rows[row as usize / 3] & (16 >> (col / 3)) != 0 {
-                    canvas.put_pixel(left + col, y + SIDE + 9 + row, Rgb([244, 244, 245]));
+                    canvas.put_pixel(left + col, y + 9 + row, Rgb([244, 244, 245]));
                 }
             }
         }

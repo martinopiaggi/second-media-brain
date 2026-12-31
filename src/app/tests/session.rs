@@ -10,7 +10,7 @@ fn a_filter_scopes_exports_and_trash_even_when_nothing_matches(cx: &mut TestAppC
     let gallery = gallery(&root, cx);
     cx.simulate_keystrokes("ctrl-a ctrl-f");
     cx.simulate_input("Red");
-    cx.simulate_keystrokes("enter ctrl-e enter");
+    cx.simulate_keystrokes("enter ctrl-e");
     cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
     cx.run_until_parked();
     let folder = std::fs::read_dir(out.path()).unwrap().next().unwrap().unwrap().path();
@@ -42,7 +42,11 @@ fn switching_libraries_rejects_a_late_export_destination(cx: &mut TestAppContext
     let out = tempfile::tempdir().unwrap();
     let (root, cx) = open(&first, cx);
     let gallery = gallery(&root, cx);
-    cx.simulate_keystrokes("ctrl-a ctrl-e enter");
+    gallery.update(cx, |g, _| g.session.opening = true);
+    cx.simulate_keystrokes("ctrl-a ctrl-e");
+    assert!(!cx.did_prompt_for_paths());
+    gallery.update(cx, |g, _| g.session.opening = false);
+    cx.simulate_keystrokes("ctrl-e");
     assert!(cx.did_prompt_for_paths());
     gallery.update_in(cx, |g, window, cx| g.switch_library(catalog::load(second.path(), None).unwrap(), window, cx));
     cx.simulate_path_prompt_response(|_| Some(vec![out.path().to_owned()]));
