@@ -95,33 +95,25 @@ fn hwnd(window: &gpui::Window) -> Option<windows::Win32::Foundation::HWND> {
     Some(windows::Win32::Foundation::HWND(handle.hwnd.get() as *mut _))
 }
 
-/// Paints the title bar dark or light, as the appearance is: Windows otherwise follows the system, whatever the
-/// app wears.
-#[cfg(not(target_os = "macos"))]
-pub fn title_bar(window: &gpui::Window, dark: bool) {
-    #[cfg(windows)]
-    {
-        use windows::{
-            Win32::Graphics::Dwm::{DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute},
-            core::BOOL,
-        };
-        let Some(hwnd) = hwnd(window) else { return };
-        let dark = BOOL::from(dark);
-        // SAFETY: the handle is this window's, open while `window` is borrowed, and the attribute is the BOOL its
-        // size says.
-        let painted = unsafe {
-            DwmSetWindowAttribute(
-                hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&raw const dark).cast(),
-                size_of::<BOOL>() as u32,
-            )
-        };
-        // Only the colour of the title bar is at stake: the system's stays.
-        drop(painted);
-    }
-    #[cfg(not(windows))]
-    let _ = (window, dark);
+#[cfg(windows)]
+pub fn title_bar(window: &gpui::Window, dark: bool, background: Option<gpui::Rgba>) {
+    use windows::Win32::Graphics::Dwm::{
+        DWMWA_CAPTION_COLOR, DWMWA_COLOR_DEFAULT, DWMWA_USE_IMMERSIVE_DARK_MODE, DwmSetWindowAttribute,
+    };
+    let Some(hwnd) = hwnd(window) else { return };
+    let set = |attribute, value: u32| {
+        // SAFETY: the window is borrowed and both attributes (BOOL and COLORREF) are 32-bit values.
+        // Older Windows versions keep their defaults for unsupported attributes.
+        let _ = unsafe { DwmSetWindowAttribute(hwnd, attribute, (&raw const value).cast(), size_of::<u32>() as u32) };
+    };
+    set(DWMWA_USE_IMMERSIVE_DARK_MODE, u32::from(dark));
+
+    // Acrylic can leave white buttons on a white title bar. A solid caption lets Windows choose contrasting glyphs.
+    let caption = background.map_or(DWMWA_COLOR_DEFAULT, |rgba| {
+        let [r, g, b, _] = u32::from(rgba).to_be_bytes();
+        u32::from_le_bytes([r, g, b, 0])
+    });
+    set(DWMWA_CAPTION_COLOR, caption);
 }
 
 #[cfg(any(target_os = "linux", target_os = "freebsd"))]

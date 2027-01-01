@@ -253,13 +253,14 @@ impl Gallery {
         let _dark = theme::wear(self.appearance, system_dark);
         #[cfg(target_os = "macos")]
         system::macos::title_bar(window, self.appearance.scheme);
-        #[cfg(not(target_os = "macos"))]
-        system::title_bar(window, _dark);
-        window.set_background_appearance(if self.frosted() && self.can_blur {
+        let blurred = self.frosted() && self.can_blur;
+        window.set_background_appearance(if blurred {
             gpui::WindowBackgroundAppearance::Blurred
         } else {
             gpui::WindowBackgroundAppearance::Opaque
         });
+        #[cfg(windows)]
+        system::title_bar(window, _dark, blurred.then(|| paint(PANEL).to_rgb()));
         window.refresh();
     }
 
